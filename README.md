@@ -37,6 +37,12 @@ src="https://img.shields.io/badge/🔄%20Singularity-88%25-e74c3c?style=flat-squ
 <!--[[[end]]]-->  
 </p>
 
+## Our North Star (this fork)
+
+Make reliable AI-assisted software engineering accessible to independent developers and small teams, including those working with modest hardware and locally hosted models.
+
+Engineering capability should depend less on the ability to purchase increasingly expensive intelligence and more on the ability to combine available intelligence with effective tools, knowledge, and verification.
+
 ## Features
 
 This fork supports opt-in [Oracle documentation context](docs/oracle.md) through
