@@ -25,3 +25,7 @@ tmp.benchmarks/
 .aider.facts.sqlite3-wal
 .aider.facts.sqlite3-shm
 .aider.facts.db*
+
+# Derived repository memory and its lock
+/memory/store.jsonl
+/memory/store.jsonl.lock

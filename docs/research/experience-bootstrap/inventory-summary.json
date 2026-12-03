@@ -1,0 +1,69 @@
+{
+  "fork": {
+    "by_committer_year": {
+      "2026": 92
+    },
+    "commits": 92,
+    "commits_with_paths": 92,
+    "merges": 8,
+    "path_groups": {
+      "context": 30,
+      "dependencies": 8,
+      "edit_and_provider": 32,
+      "verification_and_git": 36
+    },
+    "pr_references": 7,
+    "release_history_changes": 0,
+    "reverts": 0,
+    "roots": 0,
+    "sha256": "4112db2b2c77759b3cc1f5f9513941b45c8bc28e6c8b182c3c961b36cfd1752c",
+    "test_changes": 49
+  },
+  "inherited-upstream": {
+    "by_committer_year": {
+      "2023": 3323,
+      "2024": 6555,
+      "2025": 3178,
+      "2026": 82
+    },
+    "commits": 13138,
+    "commits_with_paths": 13130,
+    "merges": 677,
+    "path_groups": {
+      "context": 307,
+      "dependencies": 358,
+      "edit_and_provider": 2129,
+      "verification_and_git": 1068
+    },
+    "pr_references": 284,
+    "release_history_changes": 619,
+    "reverts": 47,
+    "roots": 2,
+    "sha256": "936092f85ecdc274d5427b3e090524334c65f7ef6429421d9207d5d58f8d916f",
+    "test_changes": 1612
+  },
+  "post-baseline-upstream": {
+    "by_committer_year": {
+      "2025": 1
+    },
+    "commits": 1,
+    "commits_with_paths": 1,
+    "merges": 0,
+    "path_groups": {
+      "context": 0,
+      "dependencies": 0,
+      "edit_and_provider": 0,
+      "verification_and_git": 0
+    },
+    "pr_references": 0,
+    "release_history_changes": 0,
+    "reverts": 0,
+    "roots": 0,
+    "sha256": "664cdc36902846ceb7dcf53936a5f42ce29feec96232273016185a9aaef6bc13",
+    "test_changes": 0
+  },
+  "release_refs": {
+    "outside_inventoried_branches": [],
+    "published_complete": 261
+  }
+}

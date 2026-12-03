@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "started_utc": "2026-12-03T08:12:58+00:00",
+  "target": "https://github.com/pavlosuperhero/aider",
+  "upstream": "https://github.com/Aider-AI/aider",
+  "branch": "feat/issue-5-b1-d1",
+  "checkout": "538cff438cdff6a9b425ff53dc078295e78ddf67",
+  "initial_checkout_shallow": true,
+  "initial_shallow_boundary": "853f64b82e42e8c86f5ba088ed7d4fda8c8e7659",
+  "initial_checkout_dirty": true,
+  "inherited_baseline": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c",
+  "expected_first_fork_commit": "7fbc92a93d8529419f291d6c528e4e141ce854df",
+  "historical_count_checkpoint": "c4dd6b362b8f5919947d78b4139f67f8b3374f68",
+  "oracle": "catalog connection failed; no external embedding queries submitted",
+  "archive_sha256": {
+    "FACTS.md": "0a2c8132a2f012b400d104bfc93fd0b7f5d23b2ac25b8e07e16661938352dc98",
+    "FACTS.yaml": "637233277d07c75aa898a3aeb2f7ebf13f6503012e5a0dfff8e20b12a5d70e8d",
+    "REASONING_BANK.md": "c938e8cce0ed00cc8d548dd7aaca001f73e93f969249c86b1525d355f2e43c5a",
+    "REASONING_BANK.yaml": "5d026f983a3a4d3653e03dff66b411eca2e3d431835cf4fc3f31fecf7bbc3f42"
+  },
+  "resource_usage": {
+    "paid_trials": 0,
+    "tokens": null,
+    "tool_calls": null,
+    "coordinator_model": null,
+    "coordinator_reasoning": null
+  },
+  "inventory_fork_tips": {
+    "refs/heads/docs/north-star": "6403207ec7660026afa5d35d5d9ba658c3c5395f",
+    "refs/heads/docs/reasoningbank-genesis-20261126": "17344acd536a6b4e1b294e023cce7bc8b6973650",
+    "refs/heads/feat/caller-context-cymbal-readrange-facts": "1203d6a5893cd32b5597e9c7cbf8ec7b299d9da7",
+    "refs/heads/feat/issue-5-b1-d1": "538cff438cdff6a9b425ff53dc078295e78ddf67",
+    "refs/heads/feat/local-context-trial": "a02fc4b520a6c51b7bf03742956e43a054acaa7a",
+    "refs/heads/feaure/model-aligment": "5f460de83e4179e6a71de53e80ccd31c59f53c8f",
+    "refs/heads/fix/litellm-183-exceptions-deps": "2443aa3255d345d534097d54f0bf5ee5cc6dc7c2",
+    "refs/heads/main": "f1613e6b4e64f51b42e201ab3edb4e9a0efb037e",
+    "refs/heads/test/aider-oracle-quality": "f4968be1464846d18f4cca970defedcd1782b5a2",
+    "local:refs/heads/codex/5-baseline-tracker": "8bb0f008e68ac4cc5194156d35604f6a04adb786",
+    "local:refs/heads/codex/5-benchmark-report": "8bb0f008e68ac4cc5194156d35604f6a04adb786",
+    "local:refs/heads/codex/5-caller-evidence": "8bb0f008e68ac4cc5194156d35604f6a04adb786",
+    "local:refs/heads/codex/5-cymbal-adapter": "8bb0f008e68ac4cc5194156d35604f6a04adb786",
+    "local:refs/heads/codex/5-project-facts": "8bb0f008e68ac4cc5194156d35604f6a04adb786",
+    "local:refs/heads/codex/5-read-range": "8bb0f008e68ac4cc5194156d35604f6a04adb786",
+    "local:refs/heads/codex/5-verifier-integration": "8bb0f008e68ac4cc5194156d35604f6a04adb786",
+    "local:refs/heads/codex/oracle-context-provider": "a3704a0ab1b3d5ff727b98de16e88cbad8dd8293",
+    "local:refs/heads/main": "f90135b1c78d228ffa117adfe9acff7951427191",
+    "local:refs/remotes/origin/HEAD": "817c5a7bb90750d2e7a89274be279ee9ecc29271",
+    "local:refs/remotes/origin/main": "817c5a7bb90750d2e7a89274be279ee9ecc29271"
+  },
+  "inventory_upstream_tips": {
+    "refs/bootstrap/upstream/debug-works": "466df1f81bce6546b38c172d8fd9ee4cb8678caf",
+    "refs/bootstrap/upstream/main": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c"
+  },
+  "upstream_main": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c",
+  "upstream_roots": [
+    "2eb1513612cc2db03216956997e915a5222af1c5",
+    "41aed411ea2ba2544d10f23ec30d6089056e8953"
+  ],
+  "fork_boundary": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c",
+  "full_counts": {
+    "inherited": 13138,
+    "historical_checkpoint": 13225,
+    "target_checkout": 13227
+  }
+}
