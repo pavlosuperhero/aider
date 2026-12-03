@@ -1,3 +1,35 @@
+# DAEDAL
+
+**D**ependency-**A**ware **E**ngineering, **D**iscovery, **A**nalysis and **L**earning.
+
+**Discover. Understand. Implement. Verify.**
+
+DAEDAL is an independent research and engineering fork of [Aider](https://github.com/Aider-AI/aider). Its purpose is to discover relevant code and dependencies, understand the impact of a change, and implement independently verified solutions with the intelligence and computing resources available to the user.
+
+The name is inspired by Daedalus, the mythological engineer and inventor. DAEDAL builds on Aider's editing and Git workflows; the original project, contributors, licensing and upstream documentation retain their own identity. The name describes this fork's direction, not a claim that every planned capability is already implemented.
+
+## GOD — a shared mission
+
+GRACE, Oracle and DAEDAL form a complementary, independently usable ecosystem:
+
+| Project | Responsibility |
+| --- | --- |
+| [GRACE / EIN-GRACE](https://github.com/pavlosuperhero/reasoning-bank-skill) | Preserve, govern and reuse verified engineering knowledge and experience. |
+| [Oracle RAG](https://github.com/pavlosuperhero/oracle-rag) | Make trustworthy technical knowledge discoverable and independently verifiable. |
+| DAEDAL | Discover relevant code and dependencies, then turn knowledge and experience into verified engineering changes. |
+
+The shared North Star is to democratize engineering capability.
+
+**A person's engineering potential should not be determined by the budget of the company they work for.**
+
+Our purpose goes beyond building a private AI factory or competing with large technology companies. Independent engineers and small teams should be able to access knowledge, preserve their experience and build reliable software with affordable resources, without surrendering control of their code or data. Success includes people adopting, improving or independently implementing these practices, even if they never use our tools.
+
+The projects remain independent. Integration is optional, evidence-driven and subject to each project's actual capabilities and verification requirements.
+
+## Upstream Aider
+
+The following upstream material describes Aider and its community, not measured DAEDAL adoption or performance.
+
 <p align="center">
     <a href="https://aider.chat/"><img src="https://aider.chat/assets/logo.svg" alt="Aider Logo" width="300"></a>
 </p>
@@ -37,7 +69,7 @@ src="https://img.shields.io/badge/🔄%20Singularity-88%25-e74c3c?style=flat-squ
 <!--[[[end]]]-->  
 </p>
 
-## Our North Star (this fork)
+## DAEDAL North Star
 
 Make reliable AI-assisted software engineering accessible to independent developers and small teams, including those working with modest hardware and locally hosted models.
 
