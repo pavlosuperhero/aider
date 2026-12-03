@@ -2311,3 +2311,68 @@ def test_cymbal_extracts_bash_targets_and_extensionless_shebang_scripts(tmp_path
     )
     assert rbenv_subtoken.definitions == (("libexec/rbenv-init", "detect_shell"),)
     assert "unreadable or binary editable file omitted" not in rbenv_subtoken.truncation
+
+
+def test_cymbal_excludes_c_cpp_macro_names_ts_and_regex_and_lookup(tmp_path, monkeypatch):
+    import aider.cymbal_callers as cc
+
+    header_src = (
+        "#define FMT_ENABLE_IF(...) enable_if_t<(__VA_ARGS__), int> = 0\n"
+        "template <typename T, FMT_ENABLE_IF(sizeof(T) > 0)>\n"
+        "int format_unsigned_sign(T v) { return (int)v; }\n"
+    )
+    (tmp_path / "printf.hpp").write_text(header_src, encoding="utf-8")
+    (tmp_path / "chrono.hpp").write_text(
+        "template <typename T, FMT_ENABLE_IF(sizeof(T) > 1)>\n"
+        "int chrono_helper(T v) { return (int)v; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.cpp").write_text(
+        '#include "printf.hpp"\n'
+        "int run(unsigned x) { return format_unsigned_sign(x); }\n",
+        encoding="utf-8",
+    )
+
+    for mode in ("tree_sitter", "regex_fallback"):
+        with monkeypatch.context() as mp:
+            if mode == "regex_fallback":
+                mp.setattr(cc, "_extract_c_cpp_ts_targets", lambda path, source, words: [])
+            extracted = cc._extract_c_cpp_targets("printf.hpp", header_src, None)
+            symbols = {item.symbol for item in extracted}
+            assert "FMT_ENABLE_IF" not in symbols
+            assert "format_unsigned_sign" in symbols
+
+    runner = FakeCymbalRunner(
+        refs={
+            "format_unsigned_sign": {
+                "definitions": [
+                    {"file": "printf.hpp", "line": 3, "name": "format_unsigned_sign"}
+                ],
+                "references": [
+                    {
+                        "file": "consumer.cpp",
+                        "line": 2,
+                        "kind": "call",
+                        "snippet": "int run(unsigned x) { return format_unsigned_sign(x); }",
+                    }
+                ],
+            },
+            "FMT_ENABLE_IF": {
+                "definitions": [{"file": "printf.hpp", "line": 1, "name": "FMT_ENABLE_IF"}],
+                "references": [{"file": "chrono.hpp", "line": 1, "kind": "call"}],
+            },
+        },
+        impact={"format_unsigned_sign": {"direct_callers": []}},
+    )
+    res = find_callers_with_backend(
+        tmp_path,
+        "fix unsigned sign enable formatting",
+        ["printf.hpp"],
+        ["chrono.hpp", "consumer.cpp"],
+        backend=BACKEND_CYMBAL,
+        runner=runner,
+    )
+    assert all(sym != "FMT_ENABLE_IF" for _, sym in res.definitions)
+    assert ("printf.hpp", "format_unsigned_sign") in res.definitions
+    assert [e.path for e in res.excerpts] == ["consumer.cpp"]
+    assert not any("FMT_ENABLE_IF" in argv for argv, *_ in runner.calls)

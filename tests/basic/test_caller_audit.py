@@ -1268,3 +1268,181 @@ def test_coder_finish_audit_tail_omitted_on_no_evidence_and_when_quiet(project, 
         line.startswith("Audit response tail: ") and "MISMATCH_CHECK: ok VERDICT: PASS" in line
         for line in verbose_outputs
     )
+
+
+def test_auditor_coarse_status_out_param_regression_and_prompt_contract():
+    from aider.caller_audit import _AUDITOR_SYSTEM_PROMPT
+
+    prompt_lower = _AUDITOR_SYSTEM_PROMPT.lower()
+    assert "rc != 0" in prompt_lower
+    assert "< 0" in prompt_lower
+    assert "errno == 0" in prompt_lower
+    assert "out-parameter" in prompt_lower
+    assert "specific error code" in prompt_lower
+    assert "never sufficient for pass" in prompt_lower
+    # Keep held-out calibration symbols out of the system prompt.
+    for held_out in ("cfg_load_port", "out_port", "listen_port", "net_boot"):
+        assert held_out not in _AUDITOR_SYSTEM_PROMPT
+
+    coarse_excerpt = FakeExcerpt(
+        path="src/net_boot.c",
+        start_line=41,
+        symbol="cfg_load_port",
+        code=(
+            "int rc = cfg_load_port(env_port, &listen_port);\n"
+            "if (rc != 0) {\n"
+            "    log_boot_failure(env_port);\n"
+            "    return 1;\n"
+            "}\n"
+            "bind_listener(listen_port);\n"
+        ),
+    )
+    diff_text = (
+        "--- a/src/cfg_port.c\n"
+        "+++ b/src/cfg_port.c\n"
+        "@@ -4,4 +4,11 @@ int cfg_load_port(const char *raw, int *out_port) {\n"
+        "+    for (const char *p = raw; *p; ++p) {\n"
+        "+        if (*p < '0' || *p > '9') {\n"
+        "+            *out_port = -1;\n"
+        "+            return -22;\n"
+        "+        }\n"
+        "+    }\n"
+    )
+    captured = []
+
+    def fake_complete(messages):
+        captured.append(messages)
+        return (
+            "1. CALLER_EXPECTS: Caller only checks `rc != 0` and never inspects "
+            "`-22` or `*out_port = -1`.\n"
+            '2. TRACE_REALISTIC: `cfg_load_port("8080", &listen_port)` -> 0; '
+            '`"80x"` -> -22, `*out_port = -1`.\n'
+            "3. MISMATCH_CHECK: Coarse `rc != 0` check does not verify `-22` or "
+            "`*out_port = -1`.\n"
+            "VERDICT: UNKNOWN: coarse `rc != 0` check does not verify `-22` "
+            "or `*out_port = -1`"
+        )
+
+    auditor = IsolatedCallerAuditor(fake_complete)
+    auditor.begin_turn([coarse_excerpt])
+    verdict = auditor.audit(
+        diff_text,
+        task="Update cfg_load_port to reject non-numeric port strings with an error code.",
+    )
+    assert verdict.status == "UNKNOWN"
+    assert "rc != 0" in verdict.reason
+    assert len(captured) == 1
+    assert "*out_port = -1;" in captured[0][1]["content"]
+    assert "if (rc != 0)" in captured[0][1]["content"]
+
+    # Concrete contradictions remain eligible for FAIL and fully checked behavior for PASS.
+    strict_excerpt = FakeExcerpt(
+        path="src/net_boot.c",
+        start_line=41,
+        symbol="cfg_load_port",
+        code=(
+            "int rc = cfg_load_port(env_port, &listen_port);\n"
+            "if (rc == -22 && listen_port == -1) return 1;\n"
+            "bind_listener(listen_port);\n"
+        ),
+    )
+    pass_auditor = IsolatedCallerAuditor(
+        lambda msgs: (
+            "1. CALLER_EXPECTS: Caller explicitly checks `rc == -22` and `listen_port == -1`.\n"
+            "2. TRACE_REALISTIC: `\"80x\"` -> rc=-22, *out_port=-1.\n"
+            "3. MISMATCH_CHECK: Exact code and sentinel match caller checks.\n"
+            "VERDICT: PASS"
+        )
+    )
+    pass_auditor.begin_turn([strict_excerpt])
+    assert pass_auditor.audit(diff_text, task="Reject non-numeric port strings.").status == "PASS"
+
+    fail_auditor = IsolatedCallerAuditor(
+        lambda msgs: (
+            "1. CALLER_EXPECTS: Caller checks `rc == -22`.\n"
+            "2. TRACE_REALISTIC: `\"80x\"` -> returns -1 instead of -22.\n"
+            "3. MISMATCH_CHECK: Return code mismatch breaks caller branch.\n"
+            "VERDICT: FAIL: \"80x\" -> returns -1 -> skips rc == -22 check -> return -22"
+        )
+    )
+    fail_auditor.begin_turn([strict_excerpt])
+    fail_verdict = fail_auditor.audit(
+        diff_text.replace("return -22;", "return -1;"),
+        task="Reject non-numeric port strings.",
+    )
+    assert fail_verdict.status == "FAIL"
+    assert "-22" in fail_verdict.reason
+
+
+def test_auditor_deterministic_gates_independent_and_zero_calls_even_with_supplementary():
+    complete_fn = Mock(return_value="VERDICT: PASS")
+    auditor = IsolatedCallerAuditor(complete_fn, max_audits=6)
+    sup_facts = [{"kind": "project-fact", "source": "fact_1", "content": "Port must be numeric."}]
+    sup_ranges = [
+        {
+            "kind": "read-range",
+            "source": "src/cfg_port.c:1-10",
+            "content": "int cfg_load_port();",
+        }
+    ]
+
+    # 1. NO_EVIDENCE: 0 model calls even when supplementary facts/read-ranges are attached.
+    auditor.begin_turn((), facts=sup_facts, read_ranges=sup_ranges)
+    v_no_ev = auditor.audit("+int x = 1;")
+    assert v_no_ev == AuditVerdict("UNKNOWN", "NO_EVIDENCE")
+
+    # 2. INCOMPLETE (empty excerpts): 0 model calls.
+    auditor.begin_turn(
+        (), facts=sup_facts, read_ranges=sup_ranges, caller_evidence_status="INCOMPLETE"
+    )
+    v_inc_empty = auditor.audit("+int x = 1;")
+    assert v_inc_empty == AuditVerdict(
+        "UNKNOWN", "INCOMPLETE: caller evidence incomplete (no excerpts)"
+    )
+
+    # 3. INCOMPLETE (flagged excerpt): 0 model calls.
+    inc_excerpt = FakeExcerpt(
+        "pkg/consumer.py", 12, "format_price", "raw = format_price(1050)", incomplete=True
+    )
+    auditor.begin_turn([inc_excerpt], facts=sup_facts, read_ranges=sup_ranges)
+    v_inc_flag = auditor.audit("+int x = 1;")
+    assert v_inc_flag == AuditVerdict("UNKNOWN", "INCOMPLETE: caller evidence")
+
+    # 4. INCOMPLETE (report-level status with clean excerpt): 0 model calls.
+    auditor.begin_turn(
+        [SAMPLE_EXCERPT],
+        facts=sup_facts,
+        read_ranges=sup_ranges,
+        caller_evidence_status="INCOMPLETE",
+    )
+    v_inc_status = auditor.audit("+int x = 1;")
+    assert v_inc_status == AuditVerdict("UNKNOWN", "INCOMPLETE: caller evidence")
+
+    # 5. SEARCH_ERROR: ERROR status and 0 model calls.
+    auditor.begin_turn([SAMPLE_EXCERPT], facts=sup_facts, read_ranges=sup_ranges, search_error=True)
+    v_err = auditor.audit("+int x = 1;")
+    assert v_err == AuditVerdict("ERROR", "SEARCH_ERROR")
+
+    complete_fn.assert_not_called()
+    assert auditor.audits_run == 0
+
+    # CallerContractHook format gate remains distinct from semantic authorization on exhaustion.
+    strict_hook = CallerContractHook(enabled=True, max_rejections=0, advisory=False)
+    strict_hook.begin_turn([SAMPLE_EXCERPT], facts=sup_facts, read_ranges=sup_ranges)
+    strict_io = Mock()
+    assert strict_hook(EDIT_BLOCK, io=strict_io) == ResponseHookResult()
+    assert strict_hook.blocked is True
+    assert strict_hook.format_present is False
+    strict_io.tool_output.assert_called_once_with(
+        "Local caller contract check: BLOCKED (enforcement exhausted)"
+    )
+
+    advisory_hook = CallerContractHook(enabled=True, max_rejections=0, advisory=True)
+    advisory_hook.begin_turn([SAMPLE_EXCERPT], facts=sup_facts, read_ranges=sup_ranges)
+    advisory_io = Mock()
+    assert advisory_hook(EDIT_BLOCK, io=advisory_io) is None
+    assert advisory_hook.blocked is False
+    assert advisory_hook.format_present is False
+    advisory_io.tool_output.assert_called_once_with(
+        "Local caller contract check: ENFORCEMENT_EXHAUSTED"
+    )

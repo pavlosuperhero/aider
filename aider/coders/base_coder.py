@@ -11,6 +11,7 @@ import mimetypes
 import os
 import platform
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -460,6 +461,11 @@ class Coder:
         self._unreviewed_paths = {}
         self._pending_test_paths = set()
         self._tested_ordinary_edits = None
+        self._trial_editor_call_ordinal = 0
+        self._trial_proposal_ordinal = 0
+        self._trial_turn_audit_verdict = None
+        self._trial_turn_audit_binding = None
+        self._trial_turn_blocked = False
         self.local_callers_audit = local_callers_audit
         self.oracle_provider = oracle_provider
         self.response_hooks = tuple(response_hooks)
@@ -1477,6 +1483,7 @@ class Coder:
             self.local_caller_contract_hook.set_supplementary_evidence(combined)
         if getattr(self, "local_caller_auditor", None) is not None:
             self.local_caller_auditor.set_supplementary_evidence(combined)
+        return combined
 
     def _reset_local_caller_state(
         self,
@@ -2499,6 +2506,13 @@ class Coder:
 
         self.add_assistant_reply_to_cur_messages()
 
+        if not interrupted:
+            self._trial_editor_call_ordinal += 1
+        editor_call_ordinal = self._trial_editor_call_ordinal
+        turn_base_rev = os.getenv("AIDER_TRIAL_BASE_REV") or (
+            self.repo.get_head_commit_sha() if self.repo is not None else None
+        )
+
         if exhausted:
             if self.cur_messages and self.cur_messages[-1]["role"] == "user":
                 self.cur_messages += [
@@ -2525,7 +2539,15 @@ class Coder:
 
         if not interrupted:
             # Resolve model requests before file mentions, edit parsing or shell suggestions.
+            if getattr(self, "local_caller_contract_hook", None) is not None:
+                self.local_caller_contract_hook.blocked = False
             if self.handle_response_hooks(content):
+                if getattr(getattr(self, "local_caller_contract_hook", None), "blocked", False):
+                    self._record_trial_proposal(
+                        outcome="blocked",
+                        editor_call_ordinal=editor_call_ordinal,
+                        base_rev=turn_base_rev,
+                    )
                 return
             if not self.allows_edits and self._reflect_on_file_mentions(content):
                 return
@@ -2558,111 +2580,177 @@ class Coder:
         if auditing:
             self.shell_commands = []
         shell_command_count = len(self.shell_commands)
+        self._trial_turn_blocked = False
+        self._trial_turn_audit_verdict = None
+        self._trial_turn_audit_binding = None
         edited = self._apply_updates()
         if edited is None:
-            return
-
-        if edited:
-            self.aider_edited_files.update(edited)
-            if defer_commit:
-                self._tested_ordinary_edits = None
-                self._pending_test_paths.update(self.abs_root_path(path) for path in edited if path)
-        if auditing and edited:
-            edited = set(self._audit_originals)
-        if edited and not auditing and not defer_commit:
-            self._finish_ordinary_edits(edited)
-
-        if self.reflected_message:
-            return
-
-        if self.allows_edits and not edited and self._reflect_on_file_mentions(content):
-            # A new response will follow. Drop commands from the superseded reply.
-            del self.shell_commands[shell_command_count:]
-            return
-
-        if defer_commit and not edited and self._tested_ordinary_edits is not None:
-            paths, tested_head, tested_diff = self._tested_ordinary_edits
-            self._tested_ordinary_edits = None
-            if (
-                self.repo.get_head_commit_sha() == tested_head
-                and self.repo.get_diffs(paths) == tested_diff
-            ):
-                self._finish_ordinary_edits(paths)
-            else:
-                self.io.tool_warning("Files changed after testing. Edits remain uncommitted.")
-
-        if edited and self.auto_lint:
-            lint_errors = self.lint_edited(edited)
-            if not auditing and not defer_commit:
-                self.auto_commit(edited, context="Ran the linter")
-            self.lint_outcome = not lint_errors
-            if lint_errors:
-                ok = self.io.confirm_ask("Attempt to fix lint errors?")
-                if ok:
-                    self.reflected_message = lint_errors
-                    return
-                if auditing:
-                    self.io.tool_warning("Lint failed. Edits remain uncommitted.")
-                    return
-
-        if not auditing or not self._audit_originals:
-            self._share_shell_output()
-
-        test_errors = None
-        if edited and self.auto_test:
-            self.test_hook_continuation = None
-            test_errors = self.commands.cmd_test(self.test_cmd)
-            self.test_outcome = not test_errors
-            continuation, self.test_hook_continuation = self.test_hook_continuation, None
-            verified_paths = []
-            if defer_commit and not test_errors:
-                verified_paths = sorted(
-                    path
-                    for path in self.aider_edited_files
-                    if path and self.abs_root_path(path) in self._pending_test_paths
+            if self._trial_turn_blocked:
+                self._record_trial_proposal(
+                    outcome="blocked",
+                    editor_call_ordinal=editor_call_ordinal,
+                    base_rev=turn_base_rev,
                 )
-            if continuation:
-                if verified_paths:
-                    diff = self.repo.get_diffs(verified_paths)
-                    if diff is not None:
+            return
+
+        turn_edited = set(edited) if (edited and not self.dry_run) else set()
+        snapshot_base_rev = self._resolve_trial_base_rev(turn_base_rev)
+        pre_check_snapshot = None
+        if turn_edited:
+            post_edit_base_rev = os.getenv("AIDER_TRIAL_BASE_REV") or (
+                self.repo.get_head_commit_sha() if self.repo is not None else turn_base_rev
+            )
+            snapshot_base_rev = self._resolve_trial_base_rev(post_edit_base_rev)
+            if self._trial_proposal_tracing_enabled():
+                pre_check_snapshot = self._capture_trial_proposal_snapshot(
+                    edited_paths=turn_edited,
+                    base_rev=snapshot_base_rev,
+                )
+                snapshot_base_rev = pre_check_snapshot["base_rev"]
+        try:
+            if edited:
+                self.aider_edited_files.update(edited)
+                if defer_commit:
+                    self._tested_ordinary_edits = None
+                    self._pending_test_paths.update(
+                        self.abs_root_path(path) for path in edited if path
+                    )
+            if auditing and edited:
+                edited = set(self._audit_originals)
+            if edited and not auditing and not defer_commit:
+                self._finish_ordinary_edits(edited)
+
+            if self.reflected_message:
+                return
+
+            if self.allows_edits and not edited and self._reflect_on_file_mentions(content):
+                # A new response will follow. Drop commands from the superseded reply.
+                del self.shell_commands[shell_command_count:]
+                return
+
+            if defer_commit and not edited and self._tested_ordinary_edits is not None:
+                paths, tested_head, tested_diff = self._tested_ordinary_edits
+                self._tested_ordinary_edits = None
+                if (
+                    self.repo.get_head_commit_sha() == tested_head
+                    and self.repo.get_diffs(paths) == tested_diff
+                ):
+                    self._finish_ordinary_edits(paths)
+                else:
+                    self.io.tool_warning(
+                        "Files changed after testing. Edits remain uncommitted."
+                    )
+
+            if edited and self.auto_lint:
+                lint_errors = self.lint_edited(edited)
+                if not auditing and not defer_commit:
+                    self.auto_commit(edited, context="Ran the linter")
+                self.lint_outcome = not lint_errors
+                if lint_errors:
+                    ok = self.io.confirm_ask("Attempt to fix lint errors?")
+                    if ok:
+                        self.reflected_message = lint_errors
+                        return
+                    if auditing:
+                        self.io.tool_warning("Lint failed. Edits remain uncommitted.")
+                        return
+
+            if not auditing or not self._audit_originals:
+                self._share_shell_output()
+
+            test_errors = None
+            if edited and self.auto_test:
+                self.test_hook_continuation = None
+                verified_paths = []
+                guard_paths = []
+                pre_test_head = None
+                pre_test_diff = None
+                if defer_commit:
+                    verified_paths = sorted(
+                        path
+                        for path in self.aider_edited_files
+                        if path and self.abs_root_path(path) in self._pending_test_paths
+                    )
+                    guard_paths = verified_paths
+                elif auditing and self.repo is not None and not self.dry_run:
+                    guard_paths = sorted(self._audit_originals)
+                if guard_paths and self.repo is not None:
+                    pre_test_head = self.repo.get_head_commit_sha()
+                    pre_test_diff = self.repo.get_diffs(guard_paths)
+                test_errors = self.commands.cmd_test(self.test_cmd)
+                self.test_outcome = not test_errors
+                continuation, self.test_hook_continuation = self.test_hook_continuation, None
+                test_mutated = False
+                if (
+                    (defer_commit or auditing)
+                    and not test_errors
+                    and guard_paths
+                    and self.repo is not None
+                ):
+                    if (
+                        self.repo.get_head_commit_sha() != pre_test_head
+                        or self.repo.get_diffs(guard_paths) != pre_test_diff
+                    ):
+                        test_mutated = True
+                        verified_paths = []
+                        self.io.tool_warning(
+                            "Files changed during testing. Edits remain uncommitted."
+                        )
+                elif not defer_commit or test_errors:
+                    verified_paths = []
+                if continuation:
+                    if verified_paths and pre_test_diff is not None:
                         self._tested_ordinary_edits = (
                             verified_paths,
-                            self.repo.get_head_commit_sha(),
-                            diff,
+                            pre_test_head,
+                            pre_test_diff,
                         )
-                self.reflected_message = continuation
-                if defer_commit:
-                    self.response_hook_pending = True
-                return
-            if verified_paths:
-                self._finish_ordinary_edits(verified_paths)
-            if test_errors:
-                ok = self.io.confirm_ask("Attempt to fix test errors?")
-                if ok:
-                    self.reflected_message = test_errors
+                    self.reflected_message = continuation
+                    if defer_commit:
+                        self.response_hook_pending = True
                     return
-                if auditing or defer_commit:
-                    self.io.tool_warning("Tests failed. Edits remain uncommitted.")
-                if defer_commit:
+                if verified_paths:
+                    self._finish_ordinary_edits(verified_paths)
+                if test_mutated:
                     return
+                if test_errors:
+                    ok = self.io.confirm_ask("Attempt to fix test errors?")
+                    if ok:
+                        self.reflected_message = test_errors
+                        return
+                    if auditing or defer_commit:
+                        self.io.tool_warning("Tests failed. Edits remain uncommitted.")
+                    if defer_commit:
+                        return
 
-        if (
-            auditing
-            and (edited or self._audit_originals)
-            and not test_errors
-            and self.test_outcome is not False
-            and not self.dry_run
-        ):
-            self._finish_local_caller_audit()
+            if (
+                auditing
+                and (edited or self._audit_originals)
+                and not test_errors
+                and self.test_outcome is not False
+                and not self.dry_run
+            ):
+                self._finish_local_caller_audit(base_rev=snapshot_base_rev)
 
-        # A completed edit does not need a second model call just to add context.
-        if (
-            self.allows_edits
-            and edited
-            and not self.reflected_message
-            and not self._audit_originals
-        ):
-            self.check_for_file_mentions(content)
+            # A completed edit does not need a second model call just to add context.
+            if (
+                self.allows_edits
+                and edited
+                and not self.reflected_message
+                and not self._audit_originals
+            ):
+                self.check_for_file_mentions(content)
+        finally:
+            if turn_edited:
+                self._record_trial_proposal(
+                    outcome="applied",
+                    editor_call_ordinal=editor_call_ordinal,
+                    edited_paths=turn_edited,
+                    audit_verdict=self._trial_turn_audit_verdict,
+                    audit_binding=self._trial_turn_audit_binding,
+                    base_rev=snapshot_base_rev,
+                    snapshot=pre_check_snapshot,
+                )
 
     def _finish_ordinary_edits(self, edited):
         saved_message = self.auto_commit(edited)
@@ -2682,16 +2770,55 @@ class Coder:
                 dict(role="assistant", content="Ok"),
             ]
 
-    def _finish_local_caller_audit(self):
+    def _finish_local_caller_audit(self, *, base_rev=None):
+        audit_input_sha256 = None
+        audited_candidate_sha256 = None
+        effective_base = self._resolve_trial_base_rev(base_rev)
         try:
-            self._sync_local_caller_supplementary_evidence()
+            supplementary = self._sync_local_caller_supplementary_evidence()
             patch = self._get_local_caller_audit_diff()
-            if self._last_audited_diff is not None and patch == self._last_audited_diff:
+            audit_head = self.repo.get_head_commit_sha() if self.repo else None
+            audit_key = (
+                audit_head,
+                patch,
+                self._local_caller_task,
+                supplementary,
+                self._local_caller_excerpts,
+                self._local_caller_search_error,
+                self._local_caller_evidence_status,
+                self.caller_advisory,
+            )
+            if self._last_audited_diff is not None and audit_key == self._last_audited_diff:
                 return
+            audit_input_sha256 = self._sha256_text(patch)
+            audited_candidate_sha256 = self._sha256_nonempty(
+                self._capture_trial_candidate_diff(base_rev=effective_base)
+            )
             verdict = self.local_caller_auditor.audit(
                 patch, task=self._local_caller_task, io=self.io
             )
-            self._last_audited_diff = patch
+            current_head = self.repo.get_head_commit_sha() if self.repo else None
+            post_patch = self._get_local_caller_audit_diff()
+            post_audit_candidate_sha256 = self._sha256_nonempty(
+                self._capture_trial_candidate_diff(base_rev=effective_base)
+            )
+            audit_candidate_stable = (
+                current_head == audit_head
+                and patch == post_patch
+                and audited_candidate_sha256 == post_audit_candidate_sha256
+            )
+            verdict_upper = str(verdict.status).strip().upper() if verdict.status else None
+            audit_authorized = bool(verdict_upper == "PASS" and audit_candidate_stable)
+            self._trial_turn_audit_verdict = verdict.status
+            self._trial_turn_audit_binding = {
+                "audit_input_sha256": audit_input_sha256,
+                "audited_candidate_sha256": audited_candidate_sha256,
+                "post_audit_candidate_sha256": post_audit_candidate_sha256,
+                "audit_candidate_stable": audit_candidate_stable,
+                "audit_authorized": audit_authorized,
+            }
+            if audit_candidate_stable:
+                self._last_audited_diff = audit_key
             tail = getattr(self.local_caller_auditor, "last_response_tail", "")
             if verdict.status in ("PASS", "FAIL", "UNKNOWN") and tail:
                 if self.verbose or os.getenv("AIDER_TRIAL_USAGE"):
@@ -2705,10 +2832,18 @@ class Coder:
                     self.reflected_message = self.local_caller_auditor.build_continuation(verdict)
                     self.response_hook_pending = True
                 return
-            if patch != self._get_local_caller_audit_diff():
+            if not audit_candidate_stable:
                 self.io.tool_warning("Files changed during verification. Edits remain uncommitted.")
                 return
         except (OSError, UnicodeError) as err:
+            self._trial_turn_audit_verdict = "ERROR"
+            self._trial_turn_audit_binding = {
+                "audit_input_sha256": audit_input_sha256,
+                "audited_candidate_sha256": audited_candidate_sha256,
+                "post_audit_candidate_sha256": None,
+                "audit_candidate_stable": False,
+                "audit_authorized": False,
+            }
             self.io.tool_warning(f"Local caller audit: ERROR - {err}. Edits remain uncommitted.")
             return
         saved_message = self.auto_commit(set(self._audit_originals))
@@ -2718,6 +2853,243 @@ class Coder:
             saved_message = getattr(self.gpt_prompts, "files_content_gpt_edits_no_repo", None)
         self.move_back_cur_messages(saved_message)
         self._share_shell_output()
+
+    @staticmethod
+    def _trial_proposal_tracing_enabled():
+        return bool(os.getenv("AIDER_TRIAL_PROPOSAL_TRACE") or os.getenv("AIDER_TRIAL_USAGE"))
+
+    @staticmethod
+    def _sha256_text(text):
+        if text is None:
+            return None
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _sha256_nonempty(text):
+        if not text or not text.strip():
+            return None
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def _resolve_trial_base_rev(self, base_rev=None):
+        env_base_rev = os.getenv("AIDER_TRIAL_BASE_REV")
+        if env_base_rev:
+            return env_base_rev
+        if base_rev:
+            return base_rev
+        if self.repo is not None:
+            try:
+                return self.repo.get_head_commit_sha()
+            except Exception:
+                return None
+        return None
+
+    def _capture_trial_candidate_diff(self, *, base_rev=None):
+        repo_root = getattr(self.repo, "root", None) if self.repo is not None else None
+        if not repo_root or not isinstance(repo_root, (str, os.PathLike)):
+            return ""
+        effective_base = self._resolve_trial_base_rev(base_rev) or "HEAD"
+        try:
+            return subprocess.check_output(
+                ["git", "diff", effective_base],
+                cwd=repo_root,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    @staticmethod
+    def _classify_trial_audit_decision(verdict):
+        if not verdict:
+            return "not_run"
+        upper = str(verdict).strip().upper()
+        if upper == "PASS":
+            return "pass"
+        if upper == "FAIL":
+            return "fail"
+        if upper == "UNKNOWN":
+            return "abstain"
+        if upper == "ERROR":
+            return "error"
+        return upper.lower()
+
+    @staticmethod
+    def _normalize_trial_rel_path(path, repo_root):
+        raw = str(path or "").strip()
+        if not raw:
+            return ""
+        if os.path.isabs(raw) and repo_root:
+            try:
+                raw = os.path.relpath(raw, repo_root)
+            except ValueError:
+                pass
+        raw = os.path.normpath(raw).replace(os.sep, "/")
+        if raw.startswith("./"):
+            raw = raw[2:]
+        return "" if raw == "." else raw
+
+    def _capture_trial_proposal_snapshot(self, edited_paths=(), *, base_rev=None):
+        repo_root = getattr(self.repo, "root", None) if self.repo is not None else self.root
+        effective_base_rev = self._resolve_trial_base_rev(base_rev)
+        effective_base = effective_base_rev or "HEAD"
+
+        candidate_diff = ""
+        git_paths = []
+        changed_status_lines = []
+        if self.repo is not None and repo_root and isinstance(repo_root, (str, os.PathLike)):
+            candidate_diff = self._capture_trial_candidate_diff(base_rev=effective_base)
+            try:
+                raw_paths = subprocess.check_output(
+                    ["git", "diff", "--name-only", "--no-renames", "-z", effective_base],
+                    cwd=repo_root,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                git_paths = [p for p in raw_paths.split("\0")[:-1] if p]
+            except (OSError, subprocess.SubprocessError):
+                git_paths = []
+            try:
+                raw_status = subprocess.check_output(
+                    [
+                        "git",
+                        "status",
+                        "--porcelain",
+                        "--no-renames",
+                        "-z",
+                        "--untracked-files=all",
+                    ],
+                    cwd=repo_root,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                changed_status_lines = [line for line in raw_status.split("\0")[:-1] if line]
+            except (OSError, subprocess.SubprocessError):
+                changed_status_lines = []
+
+        changed_paths = []
+        seen = set()
+        for path in git_paths:
+            norm = self._normalize_trial_rel_path(path, repo_root)
+            if norm and norm not in seen:
+                seen.add(norm)
+                changed_paths.append(norm)
+        for path in sorted(str(p) for p in (edited_paths or ()) if p):
+            norm = self._normalize_trial_rel_path(path, repo_root)
+            if norm and norm not in seen:
+                seen.add(norm)
+                changed_paths.append(norm)
+
+        return {
+            "base_rev": effective_base_rev,
+            "candidate_diff": candidate_diff,
+            "candidate_sha256": self._sha256_nonempty(candidate_diff),
+            "changed_paths": changed_paths,
+            "changed_status_lines": changed_status_lines,
+        }
+
+    def _record_trial_proposal(
+        self,
+        *,
+        outcome,
+        editor_call_ordinal,
+        edited_paths=(),
+        audit_verdict=None,
+        audit_binding=None,
+        base_rev=None,
+        snapshot=None,
+    ):
+        self._trial_proposal_ordinal += 1
+        if not self._trial_proposal_tracing_enabled():
+            return None
+
+        if outcome == "blocked":
+            effective_base_rev = self._resolve_trial_base_rev(base_rev)
+            candidate_diff = ""
+            candidate_sha256 = None
+            changed_paths = []
+            changed_status_lines = []
+        else:
+            if snapshot is None:
+                snapshot = self._capture_trial_proposal_snapshot(
+                    edited_paths=edited_paths,
+                    base_rev=base_rev,
+                )
+            effective_base_rev = snapshot.get("base_rev") or self._resolve_trial_base_rev(base_rev)
+            candidate_diff = snapshot["candidate_diff"]
+            candidate_sha256 = snapshot["candidate_sha256"]
+            changed_paths = list(snapshot["changed_paths"])
+            changed_status_lines = list(snapshot["changed_status_lines"])
+
+        verdict_str = str(audit_verdict).strip().upper() if audit_verdict else None
+        audit_decision = self._classify_trial_audit_decision(verdict_str)
+        binding = audit_binding or {}
+        audit_input_sha256 = binding.get("audit_input_sha256")
+        audited_candidate_sha256 = binding.get("audited_candidate_sha256")
+        post_audit_candidate_sha256 = binding.get("post_audit_candidate_sha256")
+        audit_candidate_stable = binding.get("audit_candidate_stable")
+        audit_authorized = bool(binding.get("audit_authorized", False))
+        if (
+            audit_authorized
+            and candidate_sha256 is not None
+            and audited_candidate_sha256 is not None
+            and audited_candidate_sha256 != candidate_sha256
+        ):
+            audit_authorized = False
+
+        record = {
+            "schema_version": 1,
+            "is_proposal": True,
+            "proposal_ordinal": self._trial_proposal_ordinal,
+            "editor_call_ordinal": int(editor_call_ordinal),
+            "outcome": str(outcome),
+            "base_rev": effective_base_rev,
+            "candidate_diff": candidate_diff,
+            "candidate_sha256": candidate_sha256,
+            "changed_paths": changed_paths,
+            "changed_status_lines": changed_status_lines,
+            "audit_verdict": verdict_str,
+            "audit_decision": audit_decision,
+            "audit_input_sha256": audit_input_sha256,
+            "audited_candidate_sha256": audited_candidate_sha256,
+            "post_audit_candidate_sha256": post_audit_candidate_sha256,
+            "audit_candidate_stable": audit_candidate_stable,
+            "audit_authorized": audit_authorized,
+        }
+
+        trace_path = os.getenv("AIDER_TRIAL_PROPOSAL_TRACE")
+        if trace_path:
+            try:
+                trace_file = Path(trace_path)
+                trace_file.parent.mkdir(parents=True, exist_ok=True)
+                with trace_file.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(record, sort_keys=True) + "\n")
+            except OSError as err:
+                self.io.tool_warning(f"Failed to record trial proposal trace: {err}")
+
+        if os.getenv("AIDER_TRIAL_USAGE"):
+            compact = {
+                "schema_version": 1,
+                "is_proposal": True,
+                "proposal_ordinal": record["proposal_ordinal"],
+                "editor_call_ordinal": record["editor_call_ordinal"],
+                "outcome": record["outcome"],
+                "base_rev": record["base_rev"],
+                "candidate_sha256": record["candidate_sha256"],
+                "changed_paths": record["changed_paths"],
+                "audit_verdict": record["audit_verdict"],
+                "audit_decision": record["audit_decision"],
+                "audit_input_sha256": record["audit_input_sha256"],
+                "audited_candidate_sha256": record["audited_candidate_sha256"],
+                "post_audit_candidate_sha256": record["post_audit_candidate_sha256"],
+                "audit_candidate_stable": record["audit_candidate_stable"],
+                "audit_authorized": record["audit_authorized"],
+            }
+            self.io.tool_output(f"Trial proposal: {json.dumps(compact, sort_keys=True)}")
+
+        return record
 
     def reply_completed(self):
         pass
@@ -3465,6 +3837,8 @@ class Coder:
             edits = self.get_edits()
             edits = self.apply_edits_dry_run(edits)
             if self.edit_hooks and self.handle_edit_hooks(edits, shell_commands_before):
+                if edits:
+                    self._trial_turn_blocked = True
                 return None
             contract = self.local_caller_contract_hook
             if (
@@ -3475,6 +3849,7 @@ class Coder:
                 and not contract.advisory
             ):
                 contract.blocked = True
+                self._trial_turn_blocked = True
                 self.shell_commands = shell_commands_before
                 self.io.tool_warning(
                     "Local caller contract check: BLOCKED (unverified edit format)"
@@ -3489,6 +3864,7 @@ class Coder:
                         and self.repo.is_dirty(path)
                         and self._audit_file_text(path) != self._unreviewed_paths[path]
                     ):
+                        self._trial_turn_blocked = True
                         self.shell_commands = shell_commands_before
                         self.io.tool_warning(
                             f"Review and commit or discard the previous unverified edit to {path}"

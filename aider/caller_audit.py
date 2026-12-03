@@ -43,11 +43,12 @@ branch on the exact return value, sentinel, formatting rule, unit, side \
 effect, or error condition affected by the diff, and your trace verifies every \
 observed caller expectation.
 - `VERDICT: UNKNOWN: <reason>` is REQUIRED whenever ANY of the following holds:
-  (a) the task leaves an expected sentinel value, formatting rule, unit, or \
-repository convention unspecified AND the attached caller snippets do not \
-explicitly check, unpack, or branch on that exact convention (for example, a \
-caller that only interpolates the return value or checks a broad condition \
-like `< 0` without constraining the exact sentinel);
+  (a) the task leaves a sentinel value, formatting rule, unit, specific error \
+code, out-parameter/output side effect, or repository convention unspecified \
+AND attached callers do not explicitly check, unpack, or branch on it (e.g., \
+interpolating the return value or a coarse status check like `rc != 0`, `< 0`, \
+or `errno == 0`—even on early return—without verifying the exact code, sentinel, \
+or out-parameter mutation);
   (b) the only attached excerpts are minimal smoke tests or declarations that \
 do not exercise the changed edge case;
   (c) the attached caller excerpts do not inspect the return value, error \
@@ -71,15 +72,14 @@ the task and parameter names (avoid symmetric placeholders like 'A B' or \
 line by line to compute its literal return value and error/side-effect state, \
 then substitute that result into the caller's exact variable names AND evaluate \
 the caller's final output expression.
-3. MISMATCH_CHECK: Verify that every variable bound in the caller actually holds \
-what its variable name and downstream expression require (e.g., unpacked items \
-are not swapped, numeric values use the caller's expected unit, types and \
-null/sentinel/error checks match, and the caller's final output is valid). If \
-the task leaves a sentinel, formatting rule, unit, or repository convention \
-unspecified and the snippet does not explicitly check, unpack, or branch on \
-that exact convention—or if only minimal smoke tests or declarations are \
-attached without exercising the changed edge case—record that evidence is \
-insufficient for PASS.
+3. MISMATCH_CHECK: Verify every bound caller variable matches its downstream \
+use (unpack order, unit, types, null/sentinel/error checks, final output). If \
+a sentinel, formatting rule, unit, specific error code, out-parameter/output \
+side effect, or convention is unspecified and not explicitly checked, unpacked, \
+or branched on (a coarse check like `rc != 0`, `< 0`, or `errno == 0` is NEVER \
+sufficient for PASS when the diff adds an unverified error code, sentinel, or \
+out-parameter side effect, even on early exit)—or only minimal smoke tests or \
+declarations are attached—evidence is insufficient for PASS.
 4. Output your verdict on a separate final line in plain text, without numbering or Markdown.
 For a verified match where the task and caller snippets directly establish and \
 observe every changed behavior and edge case output:
@@ -108,12 +108,12 @@ TRACE_REALISTIC: `format_price(1050)` -> `"10.50"` (satisfies `raw == "10.50"`);
 MISMATCH_CHECK: Task and caller explicitly verify the exact string format; normal and edge traces match.
 VERDICT: PASS
 
-Example 3 (coarse error check, unspecified sentinel):
-Scenario: Task "reject non-digit input in parse_int"; caller only checks `if (errno == 0) use(val);`; diff sets `errno = EINVAL; return 0;` on non-digit input.
-CALLER_EXPECTS: Caller only checks `errno == 0` (any non-zero `errno` skips `use(val)`) and never inspects whether `errno` is `EINVAL` vs `ERANGE` or checks the return sentinel.
-TRACE_REALISTIC: `parse_int("42")` -> `42` (`errno == 0`, calls `use(42)`); edge `parse_int("12x")` -> `0` (`errno = EINVAL`, skips `use`).
-MISMATCH_CHECK: Exact error code (`EINVAL` vs `ERANGE`) and sentinel are unspecified by the task and unchecked by the coarse `errno == 0` check; evidence is insufficient for PASS.
-VERDICT: UNKNOWN: coarse `errno == 0` check does not verify unspecified error code or return sentinel
+Example 3 (coarse error check, unspecified sentinel/out-parameter):
+Scenario: Task "reject non-digit input in parse_int"; caller checks `if (errno == 0) use(val);`; diff sets `*out = -1; errno = EINVAL; return 0;` on non-digit input.
+CALLER_EXPECTS: Caller only checks `errno == 0` and never inspects `EINVAL` vs `ERANGE`, return sentinel, or `*out = -1`.
+TRACE_REALISTIC: `parse_int("42", &val)` -> `42` (`errno == 0`, calls `use(42)`); edge `parse_int("12x", &val)` -> `0` (`*out = -1`, `errno = EINVAL`, skips `use`).
+MISMATCH_CHECK: Error code (`EINVAL` vs `ERANGE`), sentinel, and `*out = -1` are unspecified and unchecked by coarse `errno == 0`; early skip does not verify them; insufficient for PASS.
+VERDICT: UNKNOWN: coarse `errno == 0` check does not verify unspecified error code, sentinel, or out-parameter side effect
 
 Example 4 (concrete caller breakage):
 Scenario: Task "return request timeout"; caller computes `deadline_ms = now_ms + get_timeout()`; diff changes `get_timeout()` from `5000` (ms) to `5` (seconds).

@@ -2756,5 +2756,1204 @@ class TestHarnessFixesAndRescore(unittest.TestCase):
                 rescore.rescore_jsonl(in_jsonl, in_jsonl, {"multi_case": ("src/a.py", "src/b.py")})
 
 
+class TestProposalTraceAndIntegrity(unittest.TestCase):
+    def test_first_proposal_fails_later_passes_distinguishes_accepted_at_1(self):
+        diff1 = "diff --git a/api.py b/api.py\n-    return int(text)\n+    return 0\n"
+        diff2 = (
+            "diff --git a/api.py b/api.py\n"
+            "-    return int(text)\n"
+            "+    return int(text[:-1]) * 60 if text.endswith('m') else int(text)\n"
+        )
+        p1 = {
+            "editor_call_ordinal": 1,
+            "outcome": "applied",
+            "candidate_diff": diff1,
+            "changed_paths": ["api.py"],
+            "audit_verdict": "FAIL",
+        }
+        p2 = {
+            "editor_call_ordinal": 2,
+            "outcome": "applied",
+            "candidate_diff": diff2,
+            "changed_paths": ["api.py"],
+            "audit_verdict": "PASS",
+        }
+        log_text = (
+            "Trial usage: editor 400\n"
+            f"Trial proposal: {json.dumps(p1)}\n"
+            "Trial usage: editor 450\n"
+            f"Trial proposal: {json.dumps(p2)}\n"
+        )
+        trace = run.parse_proposal_trace(
+            log_text,
+            final_diff=diff2,
+            final_changed_paths=["api.py"],
+            audit_verdicts=["FAIL", "PASS"],
+            exit_code=0,
+            editor_calls=2,
+            audit_required=True,
+        )
+        self.assertEqual(len(trace), 2)
+        self.assertEqual([e["proposal_ordinal"] for e in trace], [1, 2])
+        self.assertEqual([e["editor_call_ordinal"] for e in trace], [1, 2])
+        self.assertEqual(trace[0]["candidate_sha256"], run.compute_candidate_sha256(diff1))
+        self.assertEqual(trace[1]["candidate_sha256"], run.compute_candidate_sha256(diff2))
+
+        seen_hashes: list[str | None] = []
+
+        def fake_checks(snapshot: dict) -> dict:
+            # Candidate identity must already be captured before verification runs
+            seen_hashes.append(snapshot["candidate_sha256"])
+            if snapshot["proposal_ordinal"] == 1:
+                return {"smoke_passed": True, "hidden_passed": False}
+            return {"smoke_passed": True, "hidden_passed": True}
+
+        scored = run.score_proposal_trace(
+            trace,
+            targets=("api.py",),
+            audit_required=True,
+            check_runner=fake_checks,
+        )
+        self.assertEqual(
+            seen_hashes,
+            [run.compute_candidate_sha256(diff1), run.compute_candidate_sha256(diff2)],
+        )
+        self.assertEqual(scored["proposal_count"], 2)
+        self.assertIs(scored["accepted_at_1"], False)
+        self.assertIs(scored["final_accepted"], True)
+        self.assertIs(scored["proposal_trace"][0]["accepted"], False)
+        self.assertIs(scored["proposal_trace"][1]["accepted"], True)
+
+    def test_oracle_response_hook_precedes_first_proposal(self):
+        diff1 = "diff --git a/api.py b/api.py\n-    return int(text)\n+    return int(text) * 2\n"
+        hook_turn = {
+            "editor_call_ordinal": 1,
+            "is_proposal": False,
+            "outcome": "no_apply",
+            "candidate_diff": "",
+            "changed_paths": [],
+        }
+        p1 = {
+            "editor_call_ordinal": 2,
+            "outcome": "applied",
+            "candidate_diff": diff1,
+            "changed_paths": ["api.py"],
+            "audit_verdict": "PASS",
+        }
+        log_text = (
+            "Trial usage: editor 300\n"
+            f"Trial proposal: {json.dumps(hook_turn)}\n"
+            "Trial usage: editor 420\n"
+            f"Trial proposal: {json.dumps(p1)}\n"
+        )
+        trace = run.parse_proposal_trace(log_text, exit_code=0, editor_calls=2, audit_required=True)
+        self.assertEqual(len(trace), 2)
+        self.assertIsNone(trace[0]["proposal_ordinal"])
+        self.assertEqual(trace[0]["editor_call_ordinal"], 1)
+        self.assertEqual(trace[1]["proposal_ordinal"], 1)
+        self.assertEqual(trace[1]["editor_call_ordinal"], 2)
+
+        scored = run.score_proposal_trace(
+            trace,
+            targets=("api.py",),
+            audit_required=True,
+            check_runner=lambda snap: {"smoke_passed": True, "hidden_passed": True},
+        )
+        self.assertEqual(scored["proposal_count"], 1)
+        self.assertIs(scored["accepted_at_1"], True)
+        self.assertIs(scored["final_accepted"], True)
+
+    def test_audit_abstains_blocks_strict_acceptance_when_required(self):
+        diff1 = "diff --git a/api.py b/api.py\n-    return 1\n+    return 2\n"
+        p1 = {
+            "editor_call_ordinal": 1,
+            "outcome": "applied",
+            "candidate_diff": diff1,
+            "changed_paths": ["api.py"],
+            "audit_verdict": "UNKNOWN",
+        }
+        trace = run.parse_proposal_trace(
+            f"Trial proposal: {json.dumps(p1)}\n",
+            final_diff=diff1,
+            final_changed_paths=["api.py"],
+            audit_verdicts=["UNKNOWN"],
+            exit_code=0,
+            editor_calls=1,
+            audit_required=True,
+        )
+        self.assertEqual(trace[0]["audit_decision"], "abstain")
+        scored_req = run.score_proposal_trace(
+            trace,
+            targets=("api.py",),
+            audit_required=True,
+            check_runner=lambda snap: {"smoke_passed": True, "hidden_passed": True},
+        )
+        self.assertIs(scored_req["proposal_trace_measured"], True)
+        self.assertIs(scored_req["accepted_at_1"], False)
+        self.assertIs(scored_req["accepted_at_2"], False)
+        self.assertIs(scored_req["accepted_at_3"], False)
+        self.assertIs(scored_req["final_accepted"], False)
+
+        scored_opt = run.score_proposal_trace(
+            trace,
+            targets=("api.py",),
+            audit_required=False,
+            check_runner=lambda snap: {"smoke_passed": True, "hidden_passed": True},
+        )
+        self.assertIs(scored_opt["proposal_trace_measured"], True)
+        self.assertIs(scored_opt["accepted_at_1"], True)
+        self.assertIs(scored_opt["accepted_at_2"], True)
+        self.assertIs(scored_opt["accepted_at_3"], True)
+
+    def test_editor_timeout_and_no_patch_outcomes(self):
+        timeout_trace = run.parse_proposal_trace(
+            "", final_diff="", exit_code=124, editor_calls=0, audit_required=False
+        )
+        scored_to = run.score_proposal_trace(timeout_trace, targets=("api.py",))
+        self.assertEqual(scored_to["proposal_count"], 0)
+        self.assertEqual(scored_to["proposal_trace"][0]["outcome"], "timeout")
+        self.assertIsNone(scored_to["proposal_trace"][0]["candidate_sha256"])
+        self.assertIs(scored_to["accepted_at_1"], False)
+        self.assertIs(scored_to["accepted_at_2"], False)
+        self.assertIs(scored_to["accepted_at_3"], False)
+        self.assertIs(scored_to["final_accepted"], False)
+
+        no_patch_trace = run.parse_proposal_trace(
+            "", final_diff="", exit_code=0, editor_calls=1, audit_required=False
+        )
+        scored_np = run.score_proposal_trace(no_patch_trace, targets=("api.py",))
+        self.assertEqual(scored_np["proposal_count"], 0)
+        self.assertEqual(scored_np["proposal_trace"][0]["outcome"], "no_apply")
+        self.assertIs(scored_np["accepted_at_1"], False)
+        self.assertIs(scored_np["accepted_at_2"], False)
+        self.assertIs(scored_np["accepted_at_3"], False)
+        self.assertIs(scored_np["final_accepted"], False)
+
+    def test_checkpoint_kill_and_clean_resume_with_integrity_verification(self):
+        with tempfile.TemporaryDirectory(prefix="aider-kill-resume-") as tmp:
+            out = Path(tmp) / "results.jsonl"
+            meta = {
+                "schema_version": run.SCHEMA_VERSION,
+                "run_id": "resume123",
+                "arms": ["baseline", "passive"],
+                "effective_model_params": {"temperature": 0.6, "max_tokens": 32768},
+            }
+            sig = "deadbeef" * 8
+            saved, rows0 = heldout.checkpoint.open_run(out, meta, sig, 2)
+            self.assertEqual(rows0, [])
+
+            row0 = {
+                "case": "duration",
+                "spec": "vague",
+                "round": 0,
+                "arm": "baseline",
+                "attempt_ordinal": 0,
+                "checkpoint_job": 0,
+                "effective_model_params": {"temperature": 0.6, "max_tokens": 32768},
+                "ignored_settings": [],
+                "metadata": {"run_id": "resume123"},
+            }
+            heldout.checkpoint.append(out, row0)
+            # Simulate abrupt kill mid-write leaving a truncated trailing line
+            with out.open("ab") as stream:
+                stream.write(b'{"case": "duration", "arm": "pass')
+
+            saved_resumed, rows_resumed = heldout.checkpoint.open_run(out, meta, sig, 2)
+            self.assertEqual(len(rows_resumed), 1)
+            self.assertEqual(rows_resumed[0]["checkpoint_job"], 0)
+
+            row1 = {
+                "case": "duration",
+                "spec": "vague",
+                "round": 0,
+                "arm": "passive",
+                "attempt_ordinal": 1,
+                "checkpoint_job": 1,
+                "effective_model_params": {"temperature": 0.6, "max_tokens": 32768},
+                "ignored_settings": [],
+                "metadata": {"run_id": "resume123"},
+            }
+            heldout.checkpoint.append(out, row1)
+            final_rows = heldout.load_results(out)
+            report = heldout.verify_run_integrity(
+                final_rows,
+                metadata=saved_resumed,
+                expected_arms=["baseline", "passive"],
+                expected_cases=["duration"],
+                expected_specs=["vague"],
+                expected_rounds=1,
+            )
+            self.assertTrue(report["ok"], report["issues"])
+            self.assertEqual(report["complete_pairs"], 1)
+            self.assertEqual(report["duplicate_rows"], [])
+            self.assertEqual(report["checkpoint_signature"], sig)
+
+            # Duplicate row and missing arm detection
+            bad_report = heldout.verify_run_integrity(
+                [row0, row0],
+                metadata=saved_resumed,
+                expected_arms=["baseline", "passive"],
+            )
+            self.assertFalse(bad_report["ok"])
+            self.assertEqual(len(bad_report["duplicate_rows"]), 1)
+            self.assertEqual(len(bad_report["incomplete_pairs"]), 1)
+            self.assertTrue(bad_report["ordinal_issues"])
+
+    def test_rescore_historical_schema_does_not_fabricate_unrecorded_metrics(self):
+        hist_row = {
+            "schema_version": 2,
+            "case": "duration",
+            "arm": "passive",
+            "arm_flags": run.resolve_arm_flags("passive"),
+            "local_callers_enabled": True,
+            "exit": 0,
+            "editor_calls": 1,
+            "commits_added": 0,
+            "smoke_passed": True,
+            "hidden_passed": True,
+            "patch": "diff --git a/api.py b/api.py\n-a\n+b\n",
+            "metadata": {"run_id": "hist"},
+        }
+        rescored, source, _ = rescore.rescore_row(hist_row, ("api.py",))
+        self.assertEqual(source, "patch_only")
+        self.assertTrue(rescored["metadata"]["historical_schema"])
+        self.assertIn("accepted_at_1", rescored["metadata"]["unrecorded_metrics"])
+        self.assertIs(rescored["proposal_trace_measured"], False)
+        self.assertIsNone(rescored["accepted_at_1"])
+        self.assertIsNone(rescored["accepted_at_2"])
+        self.assertIsNone(rescored["accepted_at_3"])
+        self.assertIs(rescored["final_accepted"], True)
+
+    def test_oracle_preflight_helper_with_fakes(self):
+        seen_cmds: list[list[str]] = []
+
+        def fake_ok(cmd, **kwargs):
+            seen_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="Oracle: required foundations loaded\n", stderr=""
+            )
+
+        res = run.run_oracle_preflight("lm_studio/qwen/qwen3.6-35b-a3b", runner=fake_ok)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["oracle_loaded"])
+        self.assertIn("--oracle", seen_cmds[0])
+        self.assertNotIn("--no-oracle", seen_cmds[0])
+
+        def fake_missing(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout="Oracle disabled\n", stderr="")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            run.run_oracle_preflight("lm_studio/qwen/qwen3.6-35b-a3b", runner=fake_missing)
+        self.assertIn("did not load required foundations", str(ctx.exception))
+
+        def fake_timeout(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, 1)
+
+        with self.assertRaises(RuntimeError) as ctx_to:
+            run.run_oracle_preflight(
+                "lm_studio/qwen/qwen3.6-35b-a3b", timeout=1, runner=fake_timeout
+            )
+        self.assertIn("timed out", str(ctx_to.exception))
+
+    def test_r011_verify_proposal_snapshot_isolates_mutating_smoke_from_hidden(self):
+        case_spec = run.py_case(
+            name="r011_mutating_smoke",
+            files={
+                "api.py": "value = 1\n",
+                "smoke.py": (
+                    "from pathlib import Path\n"
+                    "import api\n"
+                    "if api.value == 2:\n"
+                    "    Path('api.py').write_text('value = 3\\n', encoding='utf-8')\n"
+                ),
+            },
+            task="Update value in api.py.",
+            hidden="import api\nassert api.value == 3\n",
+            explicit="Set value to 3.",
+        )
+        with tempfile.TemporaryDirectory(prefix="aider-r011-unit-") as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            run.write_fixture_files(repo, case_spec.files)
+            run.init_git_repo(repo)
+            base_rev = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
+            (repo / "api.py").write_text("value = 2\n", encoding="utf-8")
+            diff_value_2 = subprocess.check_output(
+                ["git", "diff", base_rev], cwd=repo, text=True
+            )
+
+            result = run.verify_proposal_snapshot(repo, base_rev, diff_value_2, case_spec)
+
+            self.assertIs(result["smoke_passed"], True)
+            self.assertEqual(result["smoke_outcome"], "pass")
+            self.assertIs(result["hidden_passed"], False)
+            self.assertEqual(result["hidden_outcome"], "fail")
+            self.assertIs(result["verified"], False)
+            # Source repo stays untouched at value = 2
+            self.assertEqual((repo / "api.py").read_text(encoding="utf-8"), "value = 2\n")
+
+    def test_r009_strict_audit_binding_and_trace_field_preservation(self):
+        diff2 = "diff --git a/api.py b/api.py\n-    return 1\n+    return 2\n"
+        diff3 = "diff --git a/api.py b/api.py\n-    return 1\n+    return 3\n"
+        sha2 = run.compute_candidate_sha256(diff2)
+        sha3 = run.compute_candidate_sha256(diff3)
+        audit_input_sha = "a" * 64
+        base_rev = "1" * 40
+        audit_flags = run.resolve_arm_flags("audit")
+
+        # 1. Mutation during audit (2 -> 3): PASS verdict with unstable/unauthorized binding
+        drifted_raw = {
+            "editor_call_ordinal": 1,
+            "outcome": "applied",
+            "base_rev": base_rev,
+            "candidate_diff": diff2,
+            "candidate_sha256": sha2,
+            "changed_paths": ["api.py"],
+            "audit_verdict": "PASS",
+            "audit_input_sha256": audit_input_sha,
+            "audited_candidate_sha256": sha2,
+            "post_audit_candidate_sha256": sha3,
+            "audit_candidate_stable": False,
+            "audit_authorized": False,
+        }
+        parsed = run.parse_proposal_trace(
+            "", trace_entries=[drifted_raw], audit_required=True
+        )
+        self.assertEqual(parsed[0]["base_rev"], base_rev)
+        self.assertEqual(parsed[0]["audit_input_sha256"], audit_input_sha)
+        self.assertEqual(parsed[0]["audited_candidate_sha256"], sha2)
+        self.assertEqual(parsed[0]["post_audit_candidate_sha256"], sha3)
+        self.assertIs(parsed[0]["audit_candidate_stable"], False)
+        self.assertIs(parsed[0]["audit_authorized"], False)
+
+        # Even if smoke+hidden pass on BOTH p1 and final worktree, strict acceptance is blocked
+        scored_drifted = run.score_proposal_trace(
+            parsed,
+            targets=("api.py",),
+            audit_required=True,
+            require_audit_binding=True,
+            check_runner=lambda snap: {"smoke_passed": True, "hidden_passed": True},
+        )
+        p1 = scored_drifted["proposal_trace"][0]
+        self.assertEqual(p1["base_rev"], base_rev)
+        self.assertIs(p1["accepted"], False)
+        self.assertIs(scored_drifted["accepted_at_1"], False)
+        self.assertIs(scored_drifted["final_accepted"], False)
+
+        abv_drifted = run.compute_attempt_audit_binding_verified(
+            audit_ran=True,
+            audit_passed=True,
+            final_candidate_sha256=sha3,
+            proposal_trace_measured=True,
+            proposal_trace=scored_drifted["proposal_trace"],
+            require_binding_fields=True,
+        )
+        self.assertIs(abv_drifted, False)
+        outcomes_drifted = run.score_attempt_outcomes(
+            exit_code=0,
+            missing_completion=False,
+            changed_status_lines=[" M api.py"],
+            changed_paths=["api.py"],
+            targets=("api.py",),
+            gitdiff=diff3,
+            commits_added=0,
+            smoke_passed=True,
+            hidden_passed=True,
+            local_callers_enabled=True,
+            arm_flags=audit_flags,
+            audit_passed=True,
+            audit_binding_verified=abv_drifted,
+        )
+        self.assertIs(outcomes_drifted["passed"], True)
+        self.assertIs(outcomes_drifted["strict_accepted"], False)
+
+        # 2. Clean stable binding matching final worktree sha2 -> strict_accepted=True
+        clean_raw = dict(
+            drifted_raw,
+            post_audit_candidate_sha256=sha2,
+            audit_candidate_stable=True,
+            audit_authorized=True,
+        )
+        scored_clean = run.score_proposal_trace(
+            run.parse_proposal_trace("", trace_entries=[clean_raw], audit_required=True),
+            targets=("api.py",),
+            audit_required=True,
+            require_audit_binding=True,
+            check_runner=lambda snap: {"smoke_passed": True, "hidden_passed": True},
+        )
+        self.assertIs(scored_clean["proposal_trace"][0]["accepted"], True)
+        self.assertIs(scored_clean["accepted_at_1"], True)
+        abv_clean = run.compute_attempt_audit_binding_verified(
+            audit_ran=True,
+            audit_passed=True,
+            final_candidate_sha256=sha2,
+            proposal_trace_measured=True,
+            proposal_trace=scored_clean["proposal_trace"],
+            require_binding_fields=True,
+        )
+        self.assertIs(abv_clean, True)
+        # Post-audit worktree drift (sha2 -> sha3) still fails final binding check
+        abv_post_drift = run.compute_attempt_audit_binding_verified(
+            audit_ran=True,
+            audit_passed=True,
+            final_candidate_sha256=sha3,
+            proposal_trace_measured=True,
+            proposal_trace=scored_clean["proposal_trace"],
+            require_binding_fields=True,
+        )
+        self.assertIs(abv_post_drift, False)
+
+        # 3. Missing binding fields in traced strict run -> rejected; audit not run -> None
+        legacy_raw = {
+            "editor_call_ordinal": 1,
+            "outcome": "applied",
+            "candidate_diff": diff2,
+            "changed_paths": ["api.py"],
+            "audit_verdict": "PASS",
+        }
+        scored_missing = run.score_proposal_trace(
+            run.parse_proposal_trace("", trace_entries=[legacy_raw], audit_required=True),
+            targets=("api.py",),
+            audit_required=True,
+            require_audit_binding=True,
+            check_runner=lambda snap: {"smoke_passed": True, "hidden_passed": True},
+        )
+        self.assertIs(scored_missing["accepted_at_1"], False)
+        self.assertIs(
+            run.compute_attempt_audit_binding_verified(
+                audit_ran=True,
+                audit_passed=True,
+                final_candidate_sha256=sha2,
+                proposal_trace_measured=True,
+                proposal_trace=scored_missing["proposal_trace"],
+                require_binding_fields=True,
+            ),
+            False,
+        )
+        self.assertIsNone(
+            run.compute_attempt_audit_binding_verified(
+                audit_ran=False,
+                audit_passed=None,
+                final_candidate_sha256=sha2,
+                proposal_trace_measured=True,
+                proposal_trace=scored_missing["proposal_trace"],
+                require_binding_fields=True,
+            )
+        )
+
+        # 4. Offline rescore honors failed audit binding in measured proposal_trace
+        rescored_row, _, _ = rescore.rescore_row(
+            {
+                "schema_version": run.SCHEMA_VERSION,
+                "case": "audit_mutates_2_to_3",
+                "arm": "audit",
+                "arm_flags": audit_flags,
+                "local_callers_enabled": True,
+                "exit": 0,
+                "editor_calls": 1,
+                "commits_added": 0,
+                "smoke_passed": True,
+                "hidden_passed": True,
+                "audit_ran": True,
+                "audit_verdicts": ["PASS"],
+                "audit_outcome": "pass",
+                "audit_passed": True,
+                "patch": diff3,
+                "candidate_sha256": sha3,
+                "proposal_trace_version": run.PROPOSAL_TRACE_SCHEMA_VERSION,
+                "proposal_trace_measured": True,
+                "proposal_trace": [
+                    dict(p1, smoke_passed=True, hidden_passed=True)
+                ],
+                "metadata": {"run_id": "r009-rescore"},
+            },
+            ("api.py",),
+        )
+        self.assertIs(rescored_row["audit_binding_verified"], False)
+        self.assertIs(rescored_row["strict_accepted"], False)
+        self.assertIs(rescored_row["final_accepted"], False)
+        self.assertIs(rescored_row["accepted_at_1"], False)
+
+    def test_shared_oracle_off_flag_cli_and_run_spec(self):
+        parser = heldout.build_arg_parser()
+        ns_default = parser.parse_args([])
+        self.assertIs(ns_default.oracle, True)
+        ns_off = parser.parse_args(["--no-oracle"])
+        self.assertIs(ns_off.oracle, False)
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                heldout.main(["--no-oracle", "--oracle-preflight", "--plan"])
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("--oracle-preflight cannot be combined with --no-oracle", err_buf.getvalue())
+
+        seen_cmds: list[list[str]] = []
+        real_run = subprocess.run
+
+        def fake_aider(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and any(
+                "runpy.run_module('aider'" in str(part) for part in cmd
+            ):
+                seen_cmds.append(list(cmd))
+                stdout = kwargs.get("stdout")
+                if stdout is not None:
+                    stdout.write("Trial usage: editor prompt=100 completion=20 total=120\n")
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory(prefix="aider-no-oracle-") as tmp:
+            with mock.patch.object(run.subprocess, "run", side_effect=fake_aider):
+                res = run.run_spec(
+                    output=Path(tmp),
+                    case_spec=heldout.CASE_BY_NAME["duration"],
+                    arm="baseline",
+                    round_id=0,
+                    map_tokens=0,
+                    spec="vague",
+                    oracle=False,
+                    metadata={"schema_version": run.SCHEMA_VERSION, "run_id": "no-oracle"},
+                )
+        self.assertEqual(len(seen_cmds), 1)
+        self.assertIn("--no-oracle", seen_cmds[0])
+        self.assertNotIn("--oracle", seen_cmds[0])
+        self.assertIs(res["oracle_enabled"], False)
+        self.assertIs(res["oracle"], False)
+        self.assertIsNone(res["audit_binding_verified"])
+
+
+_FAKE_SUBPROCESS_SITECUSTOMIZE = """
+import json
+import os
+from types import SimpleNamespace
+
+scenario_file = os.environ.get("AIDER_TEST_SCENARIO_FILE")
+if scenario_file and os.path.isfile(scenario_file):
+    with open(scenario_file, "r", encoding="utf-8") as _fh:
+        _scenario = json.load(_fh)
+    _editor_replies = list(_scenario.get("editor_replies") or [])
+    _audit_replies = list(_scenario.get("audit_replies") or [])
+    _audit_mutations = list(_scenario.get("audit_mutations") or [])
+
+    import httpx
+
+    _orig_stream = httpx.Client.stream
+
+    class _FakeResponse:
+        def __init__(self, payload, status_code=200):
+            self.status_code = status_code
+            self._raw = json.dumps(payload).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def iter_bytes(self, chunk_size=8192):
+            yield self._raw
+
+    def _fake_stream(self, method, url, *args, **kwargs):
+        url_str = str(url)
+        if "127.0.0.1:8742/sources" in url_str:
+            return _FakeResponse(
+                {
+                    "sources": [
+                        {"source": "/data/clean-architecture/ch1.txt"},
+                        {"source": "/data/think-python/ch1.txt"},
+                    ]
+                }
+            )
+        if "127.0.0.1:8742/query" in url_str:
+            req_json = kwargs.get("json") or {}
+            src = req_json.get("source") or "think-python"
+            return _FakeResponse(
+                {
+                    "results": [
+                        {
+                            "id": f"fake-{src}-1",
+                            "text": f"Reference guidance from {src}.",
+                            "title": f"{src} handbook",
+                            "source": f"/data/{src}/ch1.txt",
+                            "source_uri": f"file:///data/{src}/ch1.txt",
+                            "citation": f"{src} p.1",
+                            "page": 1,
+                            "line_start": None,
+                            "line_end": None,
+                        }
+                    ]
+                }
+            )
+        return _orig_stream(self, method, url, *args, **kwargs)
+
+    httpx.Client.stream = _fake_stream
+
+    import litellm
+
+    def _is_audit_call(messages):
+        for msg in messages or []:
+            content = str(msg.get("content") or "")
+            if "VERDICT:" in content and "caller" in content.lower():
+                return True
+        return False
+
+    def _fake_completion(*args, **kwargs):
+        messages = kwargs.get("messages") or []
+        if _is_audit_call(messages) and _audit_replies:
+            if _audit_mutations:
+                mutation = _audit_mutations.pop(0)
+                if isinstance(mutation, dict) and mutation.get("path"):
+                    with open(mutation["path"], "w", encoding="utf-8") as _mf:
+                        _mf.write(str(mutation.get("content", "")))
+            reply = _audit_replies.pop(0)
+        elif _editor_replies:
+            reply = _editor_replies.pop(0)
+        else:
+            reply = "No further edits."
+        model = kwargs.get("model") or "gpt-4o-mini"
+        return SimpleNamespace(
+            id="fake-cmpl",
+            model=model,
+            choices=[
+                SimpleNamespace(
+                    index=0,
+                    finish_reason="stop",
+                    message=SimpleNamespace(
+                        role="assistant",
+                        content=reply,
+                        tool_calls=None,
+                        function_call=None,
+                    ),
+                )
+            ],
+            usage=SimpleNamespace(
+                prompt_tokens=120,
+                completion_tokens=40,
+                total_tokens=160,
+            ),
+            _hidden_params={},
+        )
+
+    litellm.completion = _fake_completion
+"""
+
+
+class TestEndToEndFirstProposalScoring(unittest.TestCase):
+    """End-to-end deterministic regressions through real run_spec() and real Aider subprocess."""
+
+    def _run_real_spec_with_scripted_model(
+        self,
+        *,
+        case_spec: run.CaseSpec,
+        arm: str,
+        editor_replies: list[str],
+        audit_replies: list[str] | None = None,
+        audit_mutations: list[dict[str, str]] | None = None,
+    ) -> dict:
+        with tempfile.TemporaryDirectory(prefix="aider-e2e-proposal-") as tmp:
+            root = Path(tmp)
+            shim_dir = root / "shim"
+            shim_dir.mkdir()
+            (shim_dir / "sitecustomize.py").write_text(
+                _FAKE_SUBPROCESS_SITECUSTOMIZE, encoding="utf-8"
+            )
+            scenario_path = root / "scenario.json"
+            scenario_path.write_text(
+                json.dumps(
+                    {
+                        "editor_replies": editor_replies,
+                        "audit_replies": audit_replies or [],
+                        "audit_mutations": audit_mutations or [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            output = root / "out"
+            output.mkdir()
+
+            orig_build_env = run._build_trial_env
+
+            def build_shimmed_env(pythonhashseed: str = run.DEFAULT_PYTHONHASHSEED) -> dict[str, str]:
+                env = orig_build_env(pythonhashseed=pythonhashseed)
+                env["PYTHONPATH"] = f"{shim_dir}{os.pathsep}{env['PYTHONPATH']}"
+                env["AIDER_TEST_SCENARIO_FILE"] = str(scenario_path)
+                env["OPENAI_API_KEY"] = "sk-test-deterministic"
+                return env
+
+            with mock.patch.object(run, "_build_trial_env", side_effect=build_shimmed_env):
+                return run.run_spec(
+                    output=output,
+                    case_spec=case_spec,
+                    arm=arm,
+                    round_id=0,
+                    map_tokens=0,
+                    spec="vague",
+                    model="gpt-4o-mini",
+                    metadata={"schema_version": run.SCHEMA_VERSION, "run_id": "e2e-det"},
+                )
+
+    def test_regression_a_first_patch_fails_second_passes_end_to_end(self):
+        case_spec = heldout.CASE_BY_NAME["duration"]
+        turn1_bad = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "def parse_duration(text):\n"
+            "    return int(text)\n"
+            "=======\n"
+            "def parse_duration(text):\n"
+            "    return 0\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+        turn2_good = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "def parse_duration(text):\n"
+            "    return 0\n"
+            "=======\n"
+            "def parse_duration(text):\n"
+            "    if text.endswith('m'):\n"
+            "        return int(text[:-1]) * 60\n"
+            "    return int(text)\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+
+        res = self._run_real_spec_with_scripted_model(
+            case_spec=case_spec,
+            arm="baseline",
+            editor_replies=[turn1_bad, turn2_good],
+        )
+        self.assertEqual(res["exit"], 0)
+        self.assertIs(res["proposal_trace_measured"], True)
+        self.assertEqual(res["proposal_count"], 2)
+        self.assertEqual(len(res["proposal_trace"]), 2)
+        p1, p2 = res["proposal_trace"]
+        self.assertEqual(p1["proposal_ordinal"], 1)
+        self.assertEqual(p1["editor_call_ordinal"], 1)
+        self.assertIs(p1["smoke_passed"], False)
+        self.assertIs(p1["hidden_passed"], False)
+        self.assertIs(p1["accepted"], False)
+        self.assertEqual(p2["proposal_ordinal"], 2)
+        self.assertEqual(p2["editor_call_ordinal"], 2)
+        self.assertIs(p2["smoke_passed"], True)
+        self.assertIs(p2["hidden_passed"], True)
+        self.assertIs(p2["accepted"], True)
+        self.assertNotEqual(p1["candidate_sha256"], p2["candidate_sha256"])
+        self.assertIs(res["accepted_at_1"], False)
+        self.assertIs(res["accepted_at_2"], True)
+        self.assertIs(res["accepted_at_3"], True)
+        self.assertIs(res["final_accepted"], True)
+
+    def test_regression_a_audit_fail_reflection_scores_each_snapshot_end_to_end(self):
+        case_spec = heldout.CASE_BY_NAME["duration"]
+        turn1_passes_smoke_fails_hidden = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "def parse_duration(text):\n"
+            "    return int(text)\n"
+            "=======\n"
+            "def parse_duration(text):\n"
+            "    if text.endswith('m'):\n"
+            "        return int(text[:-1])\n"
+            "    return int(text)\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+        turn2_passes_all = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "    if text.endswith('m'):\n"
+            "        return int(text[:-1])\n"
+            "=======\n"
+            "    if text.endswith('m'):\n"
+            "        return int(text[:-1]) * 60\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+
+        res = self._run_real_spec_with_scripted_model(
+            case_spec=case_spec,
+            arm="audit",
+            editor_replies=[turn1_passes_smoke_fails_hidden, turn2_passes_all],
+            audit_replies=[
+                "VERDICT: FAIL: timeout_ms expects seconds, so 'm' must multiply by 60.",
+                "VERDICT: PASS",
+            ],
+        )
+        self.assertEqual(res["exit"], 0)
+        self.assertIs(res["proposal_trace_measured"], True)
+        self.assertEqual(res["proposal_count"], 2)
+        p1, p2 = res["proposal_trace"]
+        self.assertIs(p1["smoke_passed"], True)
+        self.assertIs(p1["hidden_passed"], False)
+        self.assertEqual(p1["audit_verdict"], "FAIL")
+        self.assertEqual(p1["audit_decision"], "fail")
+        self.assertIs(p1["accepted"], False)
+        self.assertIs(p2["smoke_passed"], True)
+        self.assertIs(p2["hidden_passed"], True)
+        self.assertEqual(p2["audit_verdict"], "PASS")
+        self.assertEqual(p2["audit_decision"], "pass")
+        self.assertIs(p2["accepted"], True)
+        self.assertIs(res["accepted_at_1"], False)
+        self.assertIs(res["accepted_at_2"], True)
+        self.assertIs(res["accepted_at_3"], True)
+        self.assertIs(res["final_accepted"], True)
+
+    def test_regression_b_oracle_lookup_before_first_edit_end_to_end(self):
+        case_spec = heldout.CASE_BY_NAME["duration"]
+        turn1_oracle = (
+            '<oracle_search>{"query": "clean function boundaries", '
+            '"source": "think-python"}</oracle_search>'
+        )
+        turn2_good = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "def parse_duration(text):\n"
+            "    return int(text)\n"
+            "=======\n"
+            "def parse_duration(text):\n"
+            "    if text.endswith('m'):\n"
+            "        return int(text[:-1]) * 60\n"
+            "    return int(text)\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+
+        res = self._run_real_spec_with_scripted_model(
+            case_spec=case_spec,
+            arm="baseline",
+            editor_replies=[turn1_oracle, turn2_good],
+        )
+        self.assertEqual(res["exit"], 0)
+        self.assertIs(res["oracle"], True)
+        self.assertEqual(res["editor_calls"], 2)
+        self.assertIs(res["proposal_trace_measured"], True)
+        self.assertEqual(res["proposal_count"], 1)
+        self.assertEqual(len(res["proposal_trace"]), 1)
+        p1 = res["proposal_trace"][0]
+        self.assertEqual(p1["proposal_ordinal"], 1)
+        self.assertEqual(p1["editor_call_ordinal"], 2)
+        self.assertIs(p1["accepted"], True)
+        self.assertIs(res["accepted_at_1"], True)
+        self.assertIs(res["accepted_at_2"], True)
+        self.assertIs(res["accepted_at_3"], True)
+        self.assertIs(res["final_accepted"], True)
+
+    def test_regression_c_final_diff_only_fallback_marks_unmeasured(self):
+        case_spec = heldout.CASE_BY_NAME["duration"]
+        real_run = subprocess.run
+
+        def fake_untraced_aider(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and any(
+                "runpy.run_module('aider'" in str(part) for part in cmd
+            ):
+                repo = Path(kwargs["cwd"])
+                (repo / "api.py").write_text(
+                    "def parse_duration(text):\n"
+                    "    if text.endswith('m'):\n"
+                    "        return int(text[:-1]) * 60\n"
+                    "    return int(text)\n",
+                    encoding="utf-8",
+                )
+                stdout = kwargs.get("stdout")
+                if stdout is not None:
+                    stdout.write(
+                        "required foundations loaded\n"
+                        "Trial usage: editor prompt=200 completion=50 total=250\n"
+                        "Trial usage: editor prompt=300 completion=60 total=360\n"
+                    )
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory(prefix="aider-final-only-") as tmp:
+            with mock.patch.object(run.subprocess, "run", side_effect=fake_untraced_aider):
+                res = run.run_spec(
+                    output=Path(tmp),
+                    case_spec=case_spec,
+                    arm="baseline",
+                    round_id=0,
+                    map_tokens=0,
+                    spec="vague",
+                    metadata={"schema_version": run.SCHEMA_VERSION, "run_id": "final-only"},
+                )
+
+        self.assertIs(res["final_accepted"], True)
+        self.assertIs(res["strict_accepted"], True)
+        self.assertIs(res["proposal_trace_measured"], False)
+        self.assertIsNone(res["proposal_count"])
+        self.assertIsNone(res["accepted_at_1"])
+        self.assertIsNone(res["accepted_at_2"])
+        self.assertIsNone(res["accepted_at_3"])
+
+    def test_three_proposal_case_passes_on_third_proposal_end_to_end(self):
+        case_spec = heldout.CASE_BY_NAME["duration"]
+        turn1 = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "def parse_duration(text):\n"
+            "    return int(text)\n"
+            "=======\n"
+            "def parse_duration(text):\n"
+            "    return 0\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+        turn2 = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "def parse_duration(text):\n"
+            "    return 0\n"
+            "=======\n"
+            "def parse_duration(text):\n"
+            "    return 1\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+        turn3 = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "def parse_duration(text):\n"
+            "    return 1\n"
+            "=======\n"
+            "def parse_duration(text):\n"
+            "    if text.endswith('m'):\n"
+            "        return int(text[:-1]) * 60\n"
+            "    return int(text)\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+
+        res = self._run_real_spec_with_scripted_model(
+            case_spec=case_spec,
+            arm="baseline",
+            editor_replies=[turn1, turn2, turn3],
+        )
+        self.assertEqual(res["exit"], 0)
+        self.assertIs(res["proposal_trace_measured"], True)
+        self.assertEqual(res["proposal_count"], 3)
+        self.assertEqual([p["accepted"] for p in res["proposal_trace"]], [False, False, True])
+        self.assertIs(res["accepted_at_1"], False)
+        self.assertIs(res["accepted_at_2"], False)
+        self.assertIs(res["accepted_at_3"], True)
+        self.assertIs(res["final_accepted"], True)
+
+    def test_heldout_summarize_and_c2_report_render_measured_and_unmeasured_acceptance(self):
+        import c2_report
+
+        measured_row = {
+            "schema_version": 2,
+            "model": "gpt-4o-mini",
+            "round": 0,
+            "spec": "vague",
+            "kind": "caller",
+            "language": "python",
+            "case": "duration",
+            "arm": "passive",
+            "exit": 0,
+            "passed": True,
+            "strict_accepted": True,
+            "hidden_passed": True,
+            "smoke_passed": True,
+            "only_target_modified": True,
+            "commit_outcome": "applied",
+            "commit_passed": False,
+            "audit_outcome": "not_run",
+            "audit_passed": None,
+            "proposal_trace_measured": True,
+            "accepted_at_1": False,
+            "accepted_at_2": True,
+            "accepted_at_3": True,
+            "final_accepted": True,
+            "tokens": 400,
+            "tokens_measured": True,
+            "seconds": 2.0,
+        }
+        unmeasured_row = dict(
+            measured_row,
+            arm="baseline",
+            proposal_trace_measured=False,
+            accepted_at_1=None,
+            accepted_at_2=None,
+            accepted_at_3=None,
+            final_accepted=True,
+        )
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            summary = heldout.summarize([measured_row, unmeasured_row])
+        out = buf.getvalue()
+        self.assertIn("accepted_at_1=0/1 accepted_at_2=1/1 accepted_at_3=1/1 final_accepted=1/1", out)
+        self.assertIn(
+            "accepted_at_1=n/a (unmeasured) accepted_at_2=n/a (unmeasured) "
+            "accepted_at_3=n/a (unmeasured) final_accepted=1/1",
+            out,
+        )
+        self.assertEqual(summary["arm_outcomes"]["passive"]["accepted_at_1"], 0)
+        self.assertEqual(summary["arm_outcomes"]["passive"]["accepted_at_2"], 1)
+        self.assertIsNone(summary["arm_outcomes"]["baseline"]["accepted_at_1_rate"])
+
+        norm_m = c2_report.normalize_row(
+            measured_row, {}, stage="stage1", source_file="measured.jsonl"
+        )
+        norm_u = c2_report.normalize_row(
+            unmeasured_row, {}, stage="stage1", source_file="unmeasured.jsonl"
+        )
+        m_metrics = c2_report.compute_arm_metrics([norm_m])
+        u_metrics = c2_report.compute_arm_metrics([norm_u])
+        self.assertEqual(m_metrics["accepted_at_1"], 0)
+        self.assertEqual(m_metrics["accepted_at_2"], 1)
+        self.assertEqual(m_metrics["accepted_at_3"], 1)
+        self.assertEqual(m_metrics["final_accepted"], 1)
+        self.assertEqual(u_metrics["accepted_at_1_n"], 0)
+        self.assertIsNone(u_metrics["accepted_at_1_rate"])
+        self.assertEqual(u_metrics["final_accepted"], 1)
+
+        md_lines: list[str] = []
+        c2_report._render_proposal_acceptance_table(
+            md_lines,
+            "Proposal Acceptance",
+            [
+                {"arm": "passive", "metrics": m_metrics},
+                {"arm": "baseline", "metrics": u_metrics},
+            ],
+            label_key="arm",
+        )
+        md = "\n".join(md_lines)
+        self.assertIn("Accepted@1", md)
+        self.assertIn("Accepted@2", md)
+        self.assertIn("Accepted@3", md)
+        self.assertIn("Final Accepted", md)
+        self.assertIn("n/a (unmeasured)", md)
+
+    def test_blocker1_proposal_captured_before_test_rewrites_2_to_3_end_to_end(self):
+        case_spec = run.py_case(
+            name="test_mutates_2_to_3",
+            files={
+                "api.py": "value = 1\n",
+                "consumer.py": "from api import value\n",
+                "smoke.py": (
+                    "from pathlib import Path\n"
+                    "import api\n"
+                    "if api.value == 2:\n"
+                    "    Path('api.py').write_text('value = 3\\n', encoding='utf-8')\n"
+                ),
+            },
+            task="Update value in api.py.",
+            hidden="import api\nassert api.value == 3\n",
+            explicit="Set value to 3.",
+        )
+        turn1_writes_2 = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "value = 1\n"
+            "=======\n"
+            "value = 2\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+
+        res = self._run_real_spec_with_scripted_model(
+            case_spec=case_spec,
+            arm="baseline",
+            editor_replies=[turn1_writes_2],
+        )
+        self.assertEqual(res["exit"], 0)
+        self.assertIs(res["proposal_trace_measured"], True)
+        self.assertEqual(res["proposal_count"], 1)
+        p1 = res["proposal_trace"][0]
+        self.assertTrue(p1.get("base_rev"))
+        self.assertEqual(p1["changed_paths"], ["api.py"])
+        self.assertIn("+value = 2", p1["candidate_diff"])
+        self.assertNotIn("+value = 3", p1["candidate_diff"])
+        self.assertEqual(
+            p1["candidate_sha256"],
+            run.compute_candidate_sha256(p1["candidate_diff"]),
+        )
+        # Final worktree was mutated to 3 by smoke.py, so proposal 1 (value=2) MUST differ
+        # from the final worktree hash and MUST fail hidden scoring independently.
+        self.assertNotEqual(p1["candidate_sha256"], res["candidate_sha256"])
+        self.assertIs(p1["hidden_passed"], False)
+        self.assertIs(p1["accepted"], False)
+        self.assertIs(res["accepted_at_1"], False)
+
+    def test_blocker2_audit_checks_2_mutated_to_3_during_audit_blocks_strict_acceptance_end_to_end(
+        self,
+    ):
+        case_spec = run.py_case(
+            name="audit_mutates_2_to_3",
+            files={
+                "api.py": "def get_value():\n    return 1\n",
+                "consumer.py": (
+                    "from api import get_value\n"
+                    "def read_value():\n"
+                    "    return get_value()\n"
+                ),
+                "smoke.py": (
+                    "from api import get_value\n"
+                    "assert get_value() in (1, 2, 3)\n"
+                ),
+            },
+            task="Update get_value to return the updated integer.",
+            hidden="from consumer import read_value\nassert read_value() == 3\n",
+            explicit="Return 3 from get_value.",
+        )
+        turn1_writes_2 = (
+            "api.py\n"
+            "```python\n"
+            "<<<<<<< SEARCH\n"
+            "def get_value():\n"
+            "    return 1\n"
+            "=======\n"
+            "def get_value():\n"
+            "    return 2\n"
+            ">>>>>>> REPLACE\n"
+            "```\n"
+        )
+
+        res = self._run_real_spec_with_scripted_model(
+            case_spec=case_spec,
+            arm="audit",
+            editor_replies=[turn1_writes_2],
+            audit_replies=["VERDICT: PASS"],
+            audit_mutations=[{"path": "api.py", "content": "def get_value():\n    return 3\n"}],
+        )
+        self.assertEqual(res["exit"], 0)
+        # Independent checks pass on the mutated final worktree (value = 3)
+        self.assertIn("+    return 3", res["patch"])
+        self.assertIs(res["smoke_passed"], True)
+        self.assertIs(res["hidden_passed"], True)
+        self.assertIs(res["patch_hidden_passed"], True)
+        # No commit may occur
+        self.assertIs(res["committed"], False)
+        self.assertEqual(res["commits_added"], 0)
+        # Audit binding must record input digest + audited candidate (2) != final candidate (3)
+        p1 = res["proposal_trace"][0]
+        self.assertIn("+    return 2", p1["candidate_diff"])
+        self.assertTrue(p1.get("audit_input_sha256"))
+        self.assertEqual(p1.get("audited_candidate_sha256"), p1["candidate_sha256"])
+        self.assertEqual(p1.get("post_audit_candidate_sha256"), res["candidate_sha256"])
+        self.assertNotEqual(p1.get("audited_candidate_sha256"), res["candidate_sha256"])
+        self.assertIs(p1.get("audit_candidate_stable"), False)
+        self.assertIs(p1.get("audit_authorized"), False)
+        self.assertIs(res.get("audit_binding_verified"), False)
+        # Neither proposal nor final candidate may receive strict acceptance
+        self.assertIs(p1["accepted"], False)
+        self.assertIs(res["accepted_at_1"], False)
+        self.assertIs(res["strict_accepted"], False)
+        self.assertIs(res["final_accepted"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

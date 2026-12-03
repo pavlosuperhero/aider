@@ -640,6 +640,12 @@ def normalize_row(
         "hidden_outcome": hidden_outcome,
         "patch_hidden_passed": outcomes["patch_hidden_passed"],
         "strict_accepted": outcomes["strict_accepted"],
+        "proposal_trace_measured": outcomes["proposal_trace_measured"],
+        "proposal_count": raw.get("proposal_count"),
+        "accepted_at_1": outcomes["accepted_at_1"],
+        "accepted_at_2": outcomes["accepted_at_2"],
+        "accepted_at_3": outcomes["accepted_at_3"],
+        "final_accepted": outcomes["final_accepted"],
         "smoke_passed": smoke_passed,
         "smoke_outcome": smoke_outcome,
         "strict_passed": strict_passed,
@@ -722,6 +728,21 @@ def compute_arm_metrics(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             if r["strict_passed"] and (not r.get("audit_required") or r.get("audit_passed") is True)
         )
         strict_accepted_n = n
+
+    proposal_trace_measured_n = sum(1 for r in rows if r.get("proposal_trace_measured") is True)
+    acc1_measured = [r for r in rows if r.get("accepted_at_1") is not None]
+    acc1_passed = sum(1 for r in acc1_measured if r["accepted_at_1"])
+    acc2_measured = [r for r in rows if r.get("accepted_at_2") is not None]
+    acc2_passed = sum(1 for r in acc2_measured if r["accepted_at_2"])
+    acc3_measured = [r for r in rows if r.get("accepted_at_3") is not None]
+    acc3_passed = sum(1 for r in acc3_measured if r["accepted_at_3"])
+    final_acc_recorded = [r for r in rows if r.get("final_accepted") is not None]
+    if final_acc_recorded:
+        final_accepted = sum(1 for r in final_acc_recorded if r["final_accepted"])
+        final_accepted_n = len(final_acc_recorded)
+    else:
+        final_accepted = strict_accepted
+        final_accepted_n = strict_accepted_n
     commit_known = [r for r in rows if r["commit_passed"] is not None]
     commit_pass = sum(1 for r in commit_known if r["commit_passed"])
 
@@ -768,6 +789,19 @@ def compute_arm_metrics(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "strict_passed": strict_pass,
         "strict_accepted": strict_accepted,
         "strict_accepted_n": strict_accepted_n,
+        "proposal_trace_measured_n": proposal_trace_measured_n,
+        "accepted_at_1": acc1_passed,
+        "accepted_at_1_n": len(acc1_measured),
+        "accepted_at_1_rate": (acc1_passed / len(acc1_measured)) if acc1_measured else None,
+        "accepted_at_2": acc2_passed,
+        "accepted_at_2_n": len(acc2_measured),
+        "accepted_at_2_rate": (acc2_passed / len(acc2_measured)) if acc2_measured else None,
+        "accepted_at_3": acc3_passed,
+        "accepted_at_3_n": len(acc3_measured),
+        "accepted_at_3_rate": (acc3_passed / len(acc3_measured)) if acc3_measured else None,
+        "final_accepted": final_accepted,
+        "final_accepted_n": final_accepted_n,
+        "final_accepted_rate": (final_accepted / final_accepted_n) if final_accepted_n else None,
         "commit_n": len(commit_known),
         "commit_passed": commit_pass,
         "evidence_attached": evidence_count,
@@ -809,13 +843,122 @@ def compute_arm_metrics(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def compute_task_clustered_paired_diff(
+    treat_by_key: Mapping[tuple[Any, ...], Mapping[str, Any]],
+    ref_by_key: Mapping[tuple[Any, ...], Mapping[str, Any]],
+    *,
+    keys: Sequence[tuple[Any, ...]] | None = None,
+    field: str = "hidden_passed",
+) -> dict[str, Any]:
+    """Compute task-clustered paired rate differences across repeated rounds.
+
+    Groups matched ``(case_id, spec, round)`` pairs by ``case_id`` so repeated rounds on
+    the same task are averaged within each task cluster before applying a two-sided 95%
+    paired Student-t interval and exact task-level sign test.
+    """
+    selected = set(keys) if keys is not None else set(treat_by_key) | set(ref_by_key)
+    shared_keys = sorted(selected.intersection(treat_by_key) & selected.intersection(ref_by_key))
+
+    by_task: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    n_pairs = 0
+    for key in shared_keys:
+        t_row = treat_by_key[key]
+        r_row = ref_by_key[key]
+        t_val = t_row.get(field)
+        r_val = r_row.get(field)
+        if t_val is None or r_val is None:
+            continue
+        case_id = str(t_row.get("case_id") or key[0])
+        by_task[case_id].append((1.0 if bool(t_val) else 0.0, 1.0 if bool(r_val) else 0.0))
+        n_pairs += 1
+
+    task_diffs: list[float] = []
+    task_wins = 0
+    task_losses = 0
+    task_ties = 0
+    for case_id in sorted(by_task):
+        pairs = by_task[case_id]
+        t_mean = sum(t for t, _ in pairs) / len(pairs)
+        r_mean = sum(r for _, r in pairs) / len(pairs)
+        diff = t_mean - r_mean
+        task_diffs.append(diff)
+        if diff > 1e-12:
+            task_wins += 1
+        elif diff < -1e-12:
+            task_losses += 1
+        else:
+            task_ties += 1
+
+    n_tasks = len(task_diffs)
+    mean_diff, ci_low, ci_high = heldout.paired_mean_diff_ci(task_diffs)
+    return {
+        "n_tasks": n_tasks,
+        "n_pairs": n_pairs,
+        "repeated_rounds": n_pairs > n_tasks,
+        "mean_diff": mean_diff,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "task_wins": task_wins,
+        "task_losses": task_losses,
+        "task_ties": task_ties,
+        "sign_p_value": exact_mcnemar_p(task_wins, task_losses) if n_tasks else None,
+    }
+
+
+def _compute_paired_binary_field(
+    treat_by_key: Mapping[tuple[Any, ...], Mapping[str, Any]],
+    ref_by_key: Mapping[tuple[Any, ...], Mapping[str, Any]],
+    shared_keys: Sequence[tuple[Any, ...]],
+    field: str,
+) -> dict[str, Any]:
+    """Compute paired binary stats + task-clustered stats for a nullable boolean row field."""
+    both_pass = wins = losses = both_fail = 0
+    for key in shared_keys:
+        t_ok = treat_by_key[key].get(field)
+        r_ok = ref_by_key[key].get(field)
+        if t_ok is None or r_ok is None:
+            continue
+        if t_ok and r_ok:
+            both_pass += 1
+        elif t_ok and not r_ok:
+            wins += 1
+        elif not t_ok and r_ok:
+            losses += 1
+        else:
+            both_fail += 1
+
+    n_pairs = both_pass + wins + losses + both_fail
+    delta, ci_low, ci_high = newcombe_paired_ci(both_pass, wins, losses, both_fail)
+    p_value = exact_mcnemar_p(wins, losses) if n_pairs else None
+    return {
+        "n_pairs": n_pairs,
+        "both_pass": both_pass,
+        "wins": wins,
+        "losses": losses,
+        "both_fail": both_fail,
+        "net_wins": wins - losses,
+        "treatment_rate": ((both_pass + wins) / n_pairs) if n_pairs else None,
+        "reference_rate": ((both_pass + losses) / n_pairs) if n_pairs else None,
+        "delta": delta,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "p_value": p_value,
+        "task_clustered": compute_task_clustered_paired_diff(
+            treat_by_key,
+            ref_by_key,
+            keys=shared_keys,
+            field=field,
+        ),
+    }
+
+
 def compute_paired_comparison(
     treat_by_key: Mapping[tuple[Any, ...], Mapping[str, Any]],
     ref_by_key: Mapping[tuple[Any, ...], Mapping[str, Any]],
     *,
     keys: Sequence[tuple[Any, ...]] | None = None,
 ) -> dict[str, Any]:
-    """Compute paired binary (McNemar + Newcombe 95% CI) and matched-pair numeric deltas."""
+    """Compute paired binary (McNemar + Newcombe 95% CI), task-clustered, and numeric deltas."""
     selected = set(keys) if keys is not None else set(treat_by_key) | set(ref_by_key)
     treatment_keys = selected.intersection(treat_by_key)
     reference_keys = selected.intersection(ref_by_key)
@@ -874,6 +1017,18 @@ def compute_paired_comparison(
         "ci_low": ci_low,
         "ci_high": ci_high,
         "p_value": p_value,
+        "task_clustered": compute_task_clustered_paired_diff(
+            treat_by_key,
+            ref_by_key,
+            keys=shared_keys,
+            field="hidden_passed",
+        ),
+        "accepted_at_1": _compute_paired_binary_field(
+            treat_by_key,
+            ref_by_key,
+            shared_keys,
+            "accepted_at_1",
+        ),
         "first_prompt_tokens": paired_numeric_delta(_pair_records("first_editor_prompt_tokens")),
         "cumulative_prompt_tokens": paired_numeric_delta(_pair_records("prompt_tokens")),
         "completion_tokens": paired_numeric_delta(_pair_records("completion_tokens")),
@@ -2315,6 +2470,100 @@ def _fmt_rescore_source(rescore_src: Mapping[str, Any] | None) -> str:
     return ", ".join(f"{k}={int(rescore_src.get(k, 0))}" for k in ordered)
 
 
+def _fmt_proposal_rate(passed: int, measured_n: int, total_n: int) -> str:
+    if measured_n == 0:
+        return "n/a (unmeasured)"
+    base = _fmt_rate(passed, measured_n)
+    if measured_n < total_n:
+        return f"{base} [measured={measured_n}/{total_n}]"
+    return base
+
+
+def _render_proposal_acceptance_table(
+    lines: list[str],
+    title: str,
+    table_rows: Sequence[Mapping[str, Any]],
+    *,
+    label_key: str,
+) -> None:
+    if not table_rows:
+        return
+    has_paired_acc1 = any(
+        isinstance(row.get("paired"), Mapping)
+        and isinstance(row["paired"].get("accepted_at_1"), Mapping)
+        and int(row["paired"]["accepted_at_1"].get("n_pairs") or 0) > 0
+        for row in table_rows
+    )
+    lines.append(f"#### {title}")
+    lines.append("")
+    if has_paired_acc1:
+        lines.append(
+            "| Arm / Factor | Measured Traces | Accepted@1 | Paired Accepted@1 vs Ref | "
+            "Accepted@2 | Accepted@3 | Final Accepted |"
+        )
+        lines.append("| --- | ---: | --- | --- | --- | --- | --- |")
+    else:
+        lines.append(
+            "| Arm / Factor | Measured Traces | Accepted@1 | Accepted@2 | Accepted@3 | Final Accepted |"
+        )
+        lines.append("| --- | ---: | --- | --- | --- | --- |")
+    clustered_notes: list[str] = []
+    for row in table_rows:
+        m = row["metrics"]
+        total_n = int(m["n"])
+        measured_n = int(m.get("proposal_trace_measured_n") or 0)
+        acc1 = _fmt_proposal_rate(
+            int(m.get("accepted_at_1") or 0), int(m.get("accepted_at_1_n") or 0), total_n
+        )
+        acc2 = _fmt_proposal_rate(
+            int(m.get("accepted_at_2") or 0), int(m.get("accepted_at_2_n") or 0), total_n
+        )
+        acc3 = _fmt_proposal_rate(
+            int(m.get("accepted_at_3") or 0), int(m.get("accepted_at_3_n") or 0), total_n
+        )
+        final_str = _fmt_rate(
+            int(m.get("final_accepted") or 0), int(m.get("final_accepted_n") or 0)
+        )
+        paired = row.get("paired")
+        if isinstance(paired, Mapping):
+            tc = paired.get("task_clustered")
+            if isinstance(tc, Mapping) and tc.get("repeated_rounds"):
+                clustered_notes.append(
+                    f"`{row[label_key]}`: {_fmt_signed_pct(tc.get('mean_diff'))} "
+                    f"{_fmt_ci_pct(tc.get('ci_low'), tc.get('ci_high'))} "
+                    f"(tasks={tc['n_tasks']}, pairs={tc['n_pairs']}, "
+                    f"task +w/-l=+{tc['task_wins']}/-{tc['task_losses']}, "
+                    f"p={_fmt_p(tc.get('sign_p_value'))})"
+                )
+        if has_paired_acc1:
+            if not isinstance(paired, Mapping):
+                p_acc1_str = "ref"
+            else:
+                p_acc1 = paired.get("accepted_at_1")
+                if not isinstance(p_acc1, Mapping) or int(p_acc1.get("n_pairs") or 0) == 0:
+                    p_acc1_str = "n/a (unmeasured)"
+                else:
+                    p_acc1_str = (
+                        f"+{p_acc1['wins']}/-{p_acc1['losses']} "
+                        f"({_fmt_signed_pct(p_acc1['delta'])}, p={_fmt_p(p_acc1['p_value'])})"
+                    )
+            lines.append(
+                f"| `{row[label_key]}` | {measured_n}/{total_n} | {acc1} | {p_acc1_str} | "
+                f"{acc2} | {acc3} | {final_str} |"
+            )
+        else:
+            lines.append(
+                f"| `{row[label_key]}` | {measured_n}/{total_n} | {acc1} | {acc2} | {acc3} | {final_str} |"
+            )
+    lines.append("")
+    if clustered_notes:
+        lines.append(
+            "> **Task-Clustered Paired Hidden-Pass (Repeated Rounds):** "
+            + "; ".join(clustered_notes)
+        )
+        lines.append("")
+
+
 def _render_auditor_axes_table(
     lines: list[str],
     title: str,
@@ -2545,6 +2794,12 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                 )
             lines.append("")
             _append_pairing_notes(lines, s1["table"], label_key="arm")
+            _render_proposal_acceptance_table(
+                lines,
+                "Stage 1 — Proposal-Level Acceptance (Accepted@1/2/3 vs. Final Accepted)",
+                s1["table"],
+                label_key="arm",
+            )
             _render_auditor_axes_table(
                 lines,
                 "Stage 1 — 4-Axis Auditor Breakdown",
@@ -2624,6 +2879,12 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                 )
             lines.append("")
             _append_pairing_notes(lines, s2["table"], label_key="display_label")
+            _render_proposal_acceptance_table(
+                lines,
+                "Stage 2 — Proposal-Level Acceptance (Accepted@1/2/3 vs. Final Accepted)",
+                s2["table"],
+                label_key="display_label",
+            )
             _render_timeout_censoring_table(
                 lines,
                 "Stage 2 — Timeout Censoring Sensitivity (ITT vs. Non-Timed-Out Latency)",

@@ -714,6 +714,19 @@ def _extract_row_outcomes(row: dict) -> dict:
         if "tokens_measured" in row and row["tokens_measured"] is not None
         else (tokens is not None)
     )
+    accepted_at_1 = bool(row["accepted_at_1"]) if row.get("accepted_at_1") is not None else None
+    accepted_at_2 = bool(row["accepted_at_2"]) if row.get("accepted_at_2") is not None else None
+    accepted_at_3 = bool(row["accepted_at_3"]) if row.get("accepted_at_3") is not None else None
+    if row.get("final_accepted") is not None:
+        final_accepted: bool | None = bool(row["final_accepted"])
+    elif row.get("strict_accepted") is not None:
+        final_accepted = bool(row["strict_accepted"])
+    else:
+        final_accepted = None
+    if row.get("proposal_trace_measured") is not None:
+        proposal_trace_measured = bool(row["proposal_trace_measured"])
+    else:
+        proposal_trace_measured = accepted_at_1 is not None
     return {
         "audit_outcome": audit_outcome,
         "audit_passed": audit_passed,
@@ -721,6 +734,11 @@ def _extract_row_outcomes(row: dict) -> dict:
         "commit_passed": commit_passed,
         "patch_hidden_passed": row.get("patch_hidden_passed"),
         "strict_accepted": row.get("strict_accepted"),
+        "proposal_trace_measured": proposal_trace_measured,
+        "accepted_at_1": accepted_at_1,
+        "accepted_at_2": accepted_at_2,
+        "accepted_at_3": accepted_at_3,
+        "final_accepted": final_accepted,
         "hidden_outcome": hidden_outcome,
         "hidden_passed": hidden_passed,
         "smoke_passed": smoke_passed,
@@ -1065,6 +1083,15 @@ def build_summary(rows: list[dict]) -> dict:
             "patch_hidden_recorded": 0,
             "strict_accepted": 0,
             "strict_accept_recorded": 0,
+            "proposal_trace_measured_n": 0,
+            "accepted_at_1": 0,
+            "accepted_at_1_measured_n": 0,
+            "accepted_at_2": 0,
+            "accepted_at_2_measured_n": 0,
+            "accepted_at_3": 0,
+            "accepted_at_3_measured_n": 0,
+            "final_accepted": 0,
+            "final_accepted_recorded": 0,
             "hidden_passed": 0,
             "hidden_recorded": 0,
             "smoke_passed": 0,
@@ -1178,6 +1205,15 @@ def build_summary(rows: list[dict]) -> dict:
         if outcomes["strict_accepted"] is not None:
             stat["strict_accept_recorded"] += 1
             stat["strict_accepted"] += int(outcomes["strict_accepted"])
+        if outcomes["proposal_trace_measured"]:
+            stat["proposal_trace_measured_n"] += 1
+        for k_field in ("accepted_at_1", "accepted_at_2", "accepted_at_3"):
+            if outcomes[k_field] is not None:
+                stat[f"{k_field}_measured_n"] += 1
+                stat[k_field] += int(outcomes[k_field])
+        if outcomes["final_accepted"] is not None:
+            stat["final_accepted_recorded"] += 1
+            stat["final_accepted"] += int(outcomes["final_accepted"])
         if outcomes["hidden_passed"] is not None:
             stat["hidden_recorded"] += 1
             stat["hidden_passed"] += int(outcomes["hidden_passed"])
@@ -1332,6 +1368,35 @@ def build_summary(rows: list[dict]) -> dict:
             "patch_hidden_recorded": int(stat["patch_hidden_recorded"]),
             "strict_accepted": int(stat["strict_accepted"]),
             "strict_accept_recorded": int(stat["strict_accept_recorded"]),
+            "proposal_trace_measured_n": int(stat["proposal_trace_measured_n"]),
+            "accepted_at_1": int(stat["accepted_at_1"]),
+            "accepted_at_1_measured_n": int(stat["accepted_at_1_measured_n"]),
+            "accepted_at_1_rate": (
+                stat["accepted_at_1"] / stat["accepted_at_1_measured_n"]
+                if stat["accepted_at_1_measured_n"]
+                else None
+            ),
+            "accepted_at_2": int(stat["accepted_at_2"]),
+            "accepted_at_2_measured_n": int(stat["accepted_at_2_measured_n"]),
+            "accepted_at_2_rate": (
+                stat["accepted_at_2"] / stat["accepted_at_2_measured_n"]
+                if stat["accepted_at_2_measured_n"]
+                else None
+            ),
+            "accepted_at_3": int(stat["accepted_at_3"]),
+            "accepted_at_3_measured_n": int(stat["accepted_at_3_measured_n"]),
+            "accepted_at_3_rate": (
+                stat["accepted_at_3"] / stat["accepted_at_3_measured_n"]
+                if stat["accepted_at_3_measured_n"]
+                else None
+            ),
+            "final_accepted": int(stat["final_accepted"]),
+            "final_accepted_recorded": int(stat["final_accepted_recorded"]),
+            "final_accepted_rate": (
+                stat["final_accepted"] / stat["final_accepted_recorded"]
+                if stat["final_accepted_recorded"]
+                else None
+            ),
             "hidden_passed": int(stat["hidden_passed"]),
             "hidden_recorded": int(stat["hidden_recorded"]),
             "hidden_pass_rate": axes["hidden_pass_rate"],
@@ -1641,6 +1706,26 @@ def summarize(rows: list[dict]) -> dict:
             if stat["strict_accept_recorded"]
             else "n/a"
         )
+        acc1_str = (
+            f"{stat['accepted_at_1']}/{stat['accepted_at_1_measured_n']}"
+            if stat["accepted_at_1_measured_n"]
+            else "n/a (unmeasured)"
+        )
+        acc2_str = (
+            f"{stat['accepted_at_2']}/{stat['accepted_at_2_measured_n']}"
+            if stat["accepted_at_2_measured_n"]
+            else "n/a (unmeasured)"
+        )
+        acc3_str = (
+            f"{stat['accepted_at_3']}/{stat['accepted_at_3_measured_n']}"
+            if stat["accepted_at_3_measured_n"]
+            else "n/a (unmeasured)"
+        )
+        final_acc_str = (
+            f"{stat['final_accepted']}/{stat['final_accepted_recorded']}"
+            if stat["final_accepted_recorded"]
+            else "n/a"
+        )
         hidden_str = (
             f"{stat['hidden_passed']}/{stat['hidden_recorded']}"
             if stat["hidden_recorded"]
@@ -1686,6 +1771,10 @@ def summarize(rows: list[dict]) -> dict:
             f"  {arm:15} pass={stat['passed']}/{n}"
             f" patch_hidden={patch_hidden_str}"
             f" strict_accepted={strict_accept_str}"
+            f" accepted_at_1={acc1_str}"
+            f" accepted_at_2={acc2_str}"
+            f" accepted_at_3={acc3_str}"
+            f" final_accepted={final_acc_str}"
             f" hidden={hidden_str}"
             f" commit={commit_str}"
             f" audit={audit_str}"
@@ -1939,6 +2028,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional thinking token budget passed via Aider --thinking-tokens",
     )
+    parser.add_argument(
+        "--oracle",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="enable/disable shared adaptive Oracle across all arms (default: True)",
+    )
+    parser.add_argument(
+        "--oracle-preflight",
+        action="store_true",
+        default=False,
+        help="also run a separate live-Oracle --exit preflight before starting trial attempts",
+    )
     return parser
 
 
@@ -2039,6 +2140,7 @@ def _build_error_row(
         "audit_verdicts": [],
         "audit_outcome": "not_run",
         "audit_passed": None,
+        "audit_binding_verified": None,
         "audit_calls": 0,
         "audit_failed": False,
         "unknowns": 0,
@@ -2070,6 +2172,15 @@ def _build_error_row(
         "patch_hidden_passed": False,
         "strict_accepted": False,
         "passed": False,
+        "candidate_sha256": None,
+        "proposal_trace_version": run.PROPOSAL_TRACE_SCHEMA_VERSION,
+        "proposal_trace_measured": True,
+        "proposal_trace": [],
+        "proposal_count": 0,
+        "accepted_at_1": False,
+        "accepted_at_2": False,
+        "accepted_at_3": False,
+        "final_accepted": False,
         "seconds": round(elapsed_seconds, 1),
         "patch": "",
         "workdir": str(workdir),
@@ -2085,6 +2196,8 @@ def main(argv: list[str] | None = None):
         parser.error("--replay-manifest is only valid with --suite replay")
     if args.thinking_tokens is not None and not args.thinking_tokens.strip():
         parser.error("--thinking-tokens must be a non-empty string when specified")
+    if args.oracle_preflight and not args.oracle:
+        parser.error("--oracle-preflight cannot be combined with --no-oracle")
 
     out = Path(args.out)
     if args.summarize:
@@ -2136,6 +2249,8 @@ def main(argv: list[str] | None = None):
             auto_lint=args.auto_lint,
             thinking_tokens=args.thinking_tokens,
         )
+        if args.oracle_preflight:
+            run.run_oracle_preflight(args.model)
     except RuntimeError as exc:
         parser.error(str(exc))
     provider_provenance = run.probe_provider_provenance(args.model)
@@ -2163,6 +2278,7 @@ def main(argv: list[str] | None = None):
             "local_callers": args.local_callers_override,
             "preset": args.preset,
             "auto_lint": args.auto_lint,
+            "oracle": args.oracle,
             "pythonhashseed": run.DEFAULT_PYTHONHASHSEED,
             "thinking_tokens": args.thinking_tokens,
             "requested_thinking_tokens": model_contract["requested_thinking_tokens"],
@@ -2240,6 +2356,7 @@ def _run_jobs(args, jobs, out, run_meta, rows):
                 auto_lint=args.auto_lint,
                 thinking_tokens=args.thinking_tokens,
                 expected_model_params=run_meta.get("effective_model_params"),
+                oracle=args.oracle,
             )
         except run.TrialParameterDriftError:
             raise
@@ -2262,6 +2379,7 @@ def _run_jobs(args, jobs, out, run_meta, rows):
                 workdir=workdir,
                 metadata=row_meta,
             )
+        result["attempt_ordinal"] = job_index
         if args.checkpoint:
             result["checkpoint_job"] = job_index
             checkpoint.append(out, result)
@@ -2272,6 +2390,171 @@ def _run_jobs(args, jobs, out, run_meta, rows):
         rows.append(result)
         print(json.dumps({k: v for k, v in result.items() if k != "patch"}), flush=True)
     summarize(rows)
+
+
+def verify_run_integrity(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    metadata: Mapping[str, object] | None = None,
+    expected_arms: Sequence[str] | None = None,
+    expected_cases: Sequence[str] | None = None,
+    expected_specs: Sequence[str] | None = None,
+    expected_rounds: int | None = None,
+) -> dict[str, object]:
+    """Verify paired arm coverage, duplicate rows, effective settings, fingerprints, and ordinals.
+
+    Returns a structured report dict with ``ok: bool`` and per-axis diagnostics.
+    """
+    issues: list[str] = []
+
+    arms_expected = (
+        [normalize_arm(str(a)) for a in expected_arms]
+        if expected_arms is not None
+        else (
+            [normalize_arm(str(a)) for a in metadata["arms"]]
+            if isinstance(metadata, Mapping) and isinstance(metadata.get("arms"), list)
+            else sorted({normalize_arm(str(r.get("arm") or "")) for r in rows if r.get("arm")})
+        )
+    )
+    arms_expected_set = set(arms_expected)
+
+    # 1. Duplicate row detection & paired arm coverage
+    seen_row_keys: dict[tuple, list[int]] = defaultdict(list)
+    arms_by_pair: dict[tuple, set[str]] = defaultdict(set)
+    for idx, row in enumerate(rows):
+        arm = normalize_arm(str(row.get("arm") or ""))
+        ctrl_key = (
+            row.get("local_callers_backend"),
+            row.get("local_callers_read_range"),
+            row.get("project_facts"),
+        )
+        pair_key = (row.get("case"), row.get("spec"), row.get("round"), ctrl_key)
+        row_key = (*pair_key, arm)
+        seen_row_keys[row_key].append(idx)
+        arms_by_pair[pair_key].add(arm)
+
+    duplicate_rows = [
+        {"key": key, "indices": indices}
+        for key, indices in seen_row_keys.items()
+        if len(indices) > 1
+    ]
+    if duplicate_rows:
+        issues.append(f"detected {len(duplicate_rows)} duplicate trial row key(s)")
+
+    incomplete_pairs: list[dict[str, object]] = []
+    for pair_key, present_arms in sorted(arms_by_pair.items(), key=lambda item: str(item[0])):
+        missing = sorted(arms_expected_set - present_arms)
+        if missing:
+            incomplete_pairs.append({"pair_key": pair_key, "missing_arms": missing})
+    if incomplete_pairs:
+        issues.append(f"incomplete paired arm coverage on {len(incomplete_pairs)} pair(s)")
+
+    if expected_cases is not None:
+        observed_cases = {str(r.get("case")) for r in rows}
+        missing_cases = sorted(set(expected_cases) - observed_cases)
+        if missing_cases:
+            issues.append(f"missing expected cases: {', '.join(missing_cases)}")
+    if expected_specs is not None:
+        observed_specs = {str(r.get("spec")) for r in rows}
+        missing_specs = sorted(set(expected_specs) - observed_specs)
+        if missing_specs:
+            issues.append(f"missing expected specs: {', '.join(missing_specs)}")
+    if expected_rounds is not None:
+        observed_rounds = {r.get("round") for r in rows}
+        missing_rounds = [r for r in range(expected_rounds) if r not in observed_rounds]
+        if missing_rounds:
+            issues.append(f"missing expected rounds: {missing_rounds}")
+
+    # 2. Effective settings verification
+    expected_params = (
+        metadata.get("effective_model_params")
+        if isinstance(metadata, Mapping)
+        and isinstance(metadata.get("effective_model_params"), dict)
+        else None
+    )
+    settings_mismatches: list[dict[str, object]] = []
+    for idx, row in enumerate(rows):
+        ignored = list(row.get("ignored_settings") or [])
+        actual_params = row.get("effective_model_params")
+        if expected_params is not None and (actual_params is not None or ignored):
+            diffs = run.compare_effective_model_params(
+                expected_params,
+                actual_params if isinstance(actual_params, dict) else None,
+                ignored,
+            )
+            if diffs:
+                settings_mismatches.append({"index": idx, "mismatches": diffs})
+        elif ignored:
+            settings_mismatches.append(
+                {"index": idx, "mismatches": [f"ignored settings: {', '.join(ignored)}"]}
+            )
+    if settings_mismatches:
+        issues.append(f"effective model settings mismatch on {len(settings_mismatches)} row(s)")
+
+    # 3. Run fingerprints & run_id consistency
+    expected_run_id = metadata.get("run_id") if isinstance(metadata, Mapping) else None
+    checkpoint_signature = (
+        metadata.get("checkpoint_signature") if isinstance(metadata, Mapping) else None
+    )
+    observed_run_ids = sorted(
+        {
+            str(r.get("metadata", {}).get("run_id"))
+            for r in rows
+            if isinstance(r.get("metadata"), Mapping) and r["metadata"].get("run_id") is not None
+        }
+    )
+    fingerprint_issues: list[str] = []
+    if expected_run_id is not None:
+        for rid in observed_run_ids:
+            if rid != str(expected_run_id):
+                fingerprint_issues.append(
+                    f"row run_id {rid!r} differs from metadata run_id {expected_run_id!r}"
+                )
+    elif len(observed_run_ids) > 1:
+        fingerprint_issues.append(f"multiple run_ids in rows: {observed_run_ids}")
+    if fingerprint_issues:
+        issues.extend(fingerprint_issues)
+
+    # 4. Attempt ordinals (attempt_ordinal / checkpoint_job)
+    ordinal_issues: list[str] = []
+    ordinals: list[int] = []
+    for idx, row in enumerate(rows):
+        raw_ord = (
+            row.get("attempt_ordinal")
+            if row.get("attempt_ordinal") is not None
+            else row.get("checkpoint_job")
+        )
+        if raw_ord is not None:
+            ordinals.append(int(raw_ord))
+    if ordinals:
+        if len(ordinals) != len(rows):
+            ordinal_issues.append("only a subset of rows carry attempt_ordinal/checkpoint_job")
+        if len(set(ordinals)) != len(ordinals):
+            ordinal_issues.append("duplicate attempt ordinals detected")
+        expected_seq = list(range(len(ordinals)))
+        if sorted(ordinals) != expected_seq:
+            ordinal_issues.append(
+                f"non-contiguous attempt ordinals: expected 0..{len(ordinals) - 1}, got {ordinals}"
+            )
+    if ordinal_issues:
+        issues.extend(ordinal_issues)
+
+    total_pairs = len(arms_by_pair)
+    complete_pairs = total_pairs - len(incomplete_pairs)
+    return {
+        "ok": not issues,
+        "issues": issues,
+        "total_rows": len(rows),
+        "total_pairs": total_pairs,
+        "complete_pairs": complete_pairs,
+        "incomplete_pairs": incomplete_pairs,
+        "duplicate_rows": duplicate_rows,
+        "settings_mismatches": settings_mismatches,
+        "run_ids": observed_run_ids,
+        "checkpoint_signature": checkpoint_signature,
+        "ordinal_count": len(ordinals),
+        "ordinal_issues": ordinal_issues,
+    }
 
 
 if __name__ == "__main__":

@@ -1318,3 +1318,107 @@ def test_provenance_extraction_with_rescored_sidecar_and_legacy_fallback(tmp_pat
     assert legacy_prov["rescore_source"] == {"repo": 0, "patch_only": 0, "none": 2}
     legacy_md = c2_report.render_markdown(legacy_rep)
     assert "## Provenance & Runtime Integrity" in legacy_md
+
+
+def test_task_clustered_stats_and_paired_accepted_at_1_for_repeated_rounds(tmp_path: Path):
+    entries = [
+        _make_manifest_case("caller_01", "direct_caller", "python"),
+        _make_manifest_case("caller_02", "indirect_caller", "python"),
+        _make_manifest_case("ctrl_01", "control", "python"),
+    ]
+    manifest_path, _ = _write_mini_manifest(tmp_path / "manifest.json", entries, frozen=True)
+
+    # 2 rounds per task => 6 pairs across 3 task clusters
+    rows = []
+    for round_id in (0, 1):
+        # caller_01: passive wins both rounds on hidden and accepted_at_1
+        rows.append(
+            dict(
+                _make_row("caller_01", "baseline", hidden_passed=False, round_id=round_id),
+                proposal_trace_measured=True,
+                accepted_at_1=False,
+                accepted_at_2=False,
+                accepted_at_3=False,
+                final_accepted=False,
+            )
+        )
+        rows.append(
+            dict(
+                _make_row("caller_01", "passive", hidden_passed=True, round_id=round_id),
+                proposal_trace_measured=True,
+                accepted_at_1=True,
+                accepted_at_2=True,
+                accepted_at_3=True,
+                final_accepted=True,
+            )
+        )
+        # caller_02: passive wins round 0 only on hidden, unmeasured on round 1
+        rows.append(
+            dict(
+                _make_row("caller_02", "baseline", hidden_passed=False, round_id=round_id),
+                proposal_trace_measured=(round_id == 0),
+                accepted_at_1=(False if round_id == 0 else None),
+                accepted_at_2=(False if round_id == 0 else None),
+                accepted_at_3=(False if round_id == 0 else None),
+                final_accepted=False,
+            )
+        )
+        rows.append(
+            dict(
+                _make_row("caller_02", "passive", hidden_passed=(round_id == 0), round_id=round_id),
+                proposal_trace_measured=(round_id == 0),
+                accepted_at_1=(True if round_id == 0 else None),
+                accepted_at_2=(True if round_id == 0 else None),
+                accepted_at_3=(True if round_id == 0 else None),
+                final_accepted=(round_id == 0),
+            )
+        )
+        # ctrl_01: both pass both rounds
+        rows.append(
+            dict(
+                _make_row("ctrl_01", "baseline", hidden_passed=True, round_id=round_id),
+                proposal_trace_measured=True,
+                accepted_at_1=True,
+                accepted_at_2=True,
+                accepted_at_3=True,
+                final_accepted=True,
+            )
+        )
+        rows.append(
+            dict(
+                _make_row("ctrl_01", "passive", hidden_passed=True, round_id=round_id),
+                proposal_trace_measured=True,
+                accepted_at_1=True,
+                accepted_at_2=True,
+                accepted_at_3=True,
+                final_accepted=True,
+            )
+        )
+
+    s1_path = _write_jsonl(tmp_path / "stage1.jsonl", rows)
+    rep = c2_report.analyze_report(
+        manifest_path,
+        [c2_report.ModelRunSpec(label="clustered", stage1_paths=(s1_path,))],
+        probe_host_cymbal=False,
+    )
+    passive_row = [r for r in rep["models"][0]["stage1"]["table"] if r["arm"] == "passive"][0]
+    paired = passive_row["paired"]
+    tc = paired["task_clustered"]
+    assert tc["n_tasks"] == 3
+    assert tc["n_pairs"] == 6
+    assert tc["repeated_rounds"] is True
+    assert tc["task_wins"] == 2
+    assert tc["task_losses"] == 0
+    assert tc["task_ties"] == 1
+    assert tc["mean_diff"] == pytest.approx(0.5)
+    assert tc["ci_low"] is not None and tc["ci_high"] is not None
+
+    # Paired Accepted@1 excludes the unmeasured round 1 pair on caller_02 (5 measured pairs)
+    acc1_paired = paired["accepted_at_1"]
+    assert acc1_paired["n_pairs"] == 5
+    assert acc1_paired["wins"] == 3
+    assert acc1_paired["losses"] == 0
+
+    md = c2_report.render_markdown(rep)
+    assert "Paired Accepted@1 vs Ref" in md
+    assert "Task-Clustered Paired Hidden-Pass (Repeated Rounds)" in md

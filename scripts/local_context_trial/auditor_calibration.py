@@ -1,10 +1,12 @@
 """Held-out calibration harness for IsolatedCallerAuditor.
 
 Clean Architecture separation:
-- Domain models & pure evaluation (`CalibrationCase`, `CalibrationRow`,
-  `CALIBRATION_CASES`, `build_calibration_plan`, `run_calibration`,
-  `evaluate_calibration_results`) depend only on stdlib and Aider's pure
-  auditor/caller DTOs (`IsolatedCallerAuditor`, `CallerExcerpt`).
+- Domain models, fixture-suite validation & pure evaluation (`CalibrationCase`,
+  `CalibrationRow`, `LoadedCalibrationSuite`, `SuiteValidationError`,
+  `CALIBRATION_CASES`, `serialize_calibration_cases`, `compute_suite_sha256`,
+  `freeze_suite_payload`, `load_calibration_suite`, `build_calibration_plan`,
+  `run_calibration`, `evaluate_calibration_results`) depend only on stdlib and
+  Aider's pure auditor/caller DTOs (`IsolatedCallerAuditor`, `CallerExcerpt`).
 - External LLM I/O (`_build_model_adapter`) is isolated in the outer CLI
   adapter so `--plan`, `--dry-run`, and unit tests execute with zero network
   or LiteLLM calls.
@@ -34,6 +36,59 @@ from aider.local_callers import CallerExcerpt  # noqa: E402
 
 ExpectedVerdict = Literal["PASS", "FAIL", "UNKNOWN"]
 CompleteFn = Callable[[list[dict]], str | None]
+
+BUILTIN_V1_SUITE_ID = "v1_dev_regression"
+SUITE_SCHEMA_VERSION = 1
+VALID_EXPECTED_VERDICTS: frozenset[str] = frozenset({"PASS", "FAIL", "UNKNOWN"})
+PROMPT_EXAMPLE_SYMBOLS: tuple[str, ...] = (
+    "format_price",
+    "yajl_parse_integer",
+    "get_timeout",
+    "Error::fmt",
+    "Version::fmt",
+    "parse_int",
+    "deadline_ms",
+)
+_ALLOWED_CASE_KEYS: frozenset[str] = frozenset(
+    {
+        "case_id",
+        "category",
+        "expected_verdict",
+        "task",
+        "excerpts",
+        "diff_text",
+        "caller_evidence_status",
+        "deterministic_gate",
+        "description",
+    }
+)
+_ALLOWED_EXCERPT_KEYS: frozenset[str] = frozenset(
+    {
+        "path",
+        "start_line",
+        "symbol",
+        "code",
+        "truncation",
+        "ambiguity",
+        "limitations",
+    }
+)
+
+
+class SuiteValidationError(ValueError):
+    """Raised when an auditor calibration fixture suite fails validation."""
+
+
+@dataclass(frozen=True)
+class LoadedCalibrationSuite:
+    """Validated calibration suite together with its provenance and digest."""
+
+    suite_id: str
+    suite_version: str
+    suite_path: str
+    suite_sha256: str
+    frozen: bool
+    cases: tuple[CalibrationCase, ...]
 
 
 @dataclass(frozen=True)
@@ -421,6 +476,396 @@ CALIBRATION_CASES: tuple[CalibrationCase, ...] = (
 )
 
 
+_BUILTIN_V1_CASE_IDS: frozenset[str] = frozenset(
+    case.case_id for case in CALIBRATION_CASES
+)
+
+
+def serialize_calibration_cases(
+    cases: Sequence[CalibrationCase],
+) -> list[dict[str, object]]:
+    """Serialize CalibrationCase objects into canonical JSON-serializable dicts."""
+    serialized: list[dict[str, object]] = []
+    for case in cases:
+        serialized_excerpts: list[dict[str, object]] = []
+        for excerpt in case.excerpts:
+            entry: dict[str, object] = {
+                "path": excerpt.path,
+                "start_line": excerpt.start_line,
+                "symbol": excerpt.symbol,
+                "code": excerpt.code,
+                "truncation": list(excerpt.truncation),
+            }
+            if excerpt.ambiguity:
+                entry["ambiguity"] = list(excerpt.ambiguity)
+            extra_limitations = [
+                item
+                for item in excerpt.limitations
+                if item not in excerpt.truncation and item not in excerpt.ambiguity
+            ]
+            if extra_limitations:
+                entry["limitations"] = extra_limitations
+            serialized_excerpts.append(entry)
+
+        serialized.append(
+            {
+                "case_id": case.case_id,
+                "category": case.category,
+                "expected_verdict": case.expected_verdict,
+                "task": case.task,
+                "excerpts": serialized_excerpts,
+                "diff_text": case.diff_text,
+                "caller_evidence_status": case.caller_evidence_status,
+                "deterministic_gate": case.deterministic_gate,
+                "description": case.description,
+            }
+        )
+    return serialized
+
+
+def compute_suite_sha256(
+    suite_id: str,
+    cases: Sequence[CalibrationCase],
+    *,
+    schema_version: int = SUITE_SCHEMA_VERSION,
+) -> str:
+    """Compute a deterministic canonical SHA-256 hex digest for a calibration suite."""
+    if not isinstance(suite_id, str) or not suite_id.strip():
+        raise SuiteValidationError("suite_id must be a non-empty string")
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int):
+        raise SuiteValidationError(
+            f"schema_version must be an integer, got {schema_version!r}"
+        )
+    canonical_payload = {
+        "schema_version": schema_version,
+        "suite_id": suite_id,
+        "cases": serialize_calibration_cases(cases),
+    }
+    canonical_json = json.dumps(
+        canonical_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+
+def freeze_suite_payload(
+    suite_id: str,
+    cases: Sequence[CalibrationCase],
+    *,
+    description: str = "",
+) -> dict[str, object]:
+    """Return a frozen JSON-ready calibration suite payload with its canonical digest."""
+    if not isinstance(description, str):
+        raise SuiteValidationError("description must be a string")
+    return {
+        "schema_version": SUITE_SCHEMA_VERSION,
+        "suite_id": suite_id,
+        "frozen": True,
+        "description": description,
+        "suite_sha256": compute_suite_sha256(
+            suite_id,
+            cases,
+            schema_version=SUITE_SCHEMA_VERSION,
+        ),
+        "cases": serialize_calibration_cases(cases),
+    }
+
+
+def load_builtin_v1_suite() -> LoadedCalibrationSuite:
+    """Return the built-in v1 development regression suite with canonical digest."""
+    return LoadedCalibrationSuite(
+        suite_id=BUILTIN_V1_SUITE_ID,
+        suite_version="v1",
+        suite_path="builtin:v1",
+        suite_sha256=compute_suite_sha256(BUILTIN_V1_SUITE_ID, CALIBRATION_CASES),
+        frozen=True,
+        cases=CALIBRATION_CASES,
+    )
+
+
+def _require_nonempty_str(value: object, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise SuiteValidationError(f"{field_name} must be a non-empty string")
+    return value
+
+
+def _parse_str_tuple(value: object, field_name: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise SuiteValidationError(f"{field_name} must be a list of strings")
+    return tuple(value)
+
+
+def _deserialize_excerpt(raw: object, *, case_id: str, index: int) -> CallerExcerpt:
+    if not isinstance(raw, dict):
+        raise SuiteValidationError(
+            f"Case {case_id!r} excerpt[{index}] must be a JSON object"
+        )
+    unknown = sorted(set(raw.keys()) - _ALLOWED_EXCERPT_KEYS)
+    if unknown:
+        raise SuiteValidationError(
+            f"Case {case_id!r} excerpt[{index}] has unknown keys: {unknown}"
+        )
+
+    path = _require_nonempty_str(raw.get("path"), f"case {case_id!r} excerpt[{index}].path")
+    start_line = raw.get("start_line")
+    if isinstance(start_line, bool) or not isinstance(start_line, int) or start_line < 1:
+        raise SuiteValidationError(
+            f"case {case_id!r} excerpt[{index}].start_line must be an integer >= 1"
+        )
+    symbol = _require_nonempty_str(
+        raw.get("symbol"), f"case {case_id!r} excerpt[{index}].symbol"
+    )
+    code = raw.get("code")
+    if not isinstance(code, str):
+        raise SuiteValidationError(
+            f"case {case_id!r} excerpt[{index}].code must be a string"
+        )
+    truncation = _parse_str_tuple(
+        raw.get("truncation"), f"case {case_id!r} excerpt[{index}].truncation"
+    )
+    ambiguity = _parse_str_tuple(
+        raw.get("ambiguity"), f"case {case_id!r} excerpt[{index}].ambiguity"
+    )
+    limitations = _parse_str_tuple(
+        raw.get("limitations"), f"case {case_id!r} excerpt[{index}].limitations"
+    )
+    return CallerExcerpt(
+        path=path,
+        start_line=start_line,
+        symbol=symbol,
+        code=code,
+        truncation=truncation,
+        ambiguity=ambiguity,
+        limitations=limitations,
+    )
+
+
+def _deserialize_case(raw: object, *, index: int) -> CalibrationCase:
+    if not isinstance(raw, dict):
+        raise SuiteValidationError(f"cases[{index}] must be a JSON object")
+    unknown = sorted(set(raw.keys()) - _ALLOWED_CASE_KEYS)
+    if unknown:
+        raise SuiteValidationError(f"cases[{index}] has unknown keys: {unknown}")
+
+    case_id = _require_nonempty_str(raw.get("case_id"), f"cases[{index}].case_id")
+    category = _require_nonempty_str(
+        raw.get("category"), f"case {case_id!r}.category"
+    )
+    expected_verdict = raw.get("expected_verdict")
+    if (
+        not isinstance(expected_verdict, str)
+        or expected_verdict not in VALID_EXPECTED_VERDICTS
+    ):
+        raise SuiteValidationError(
+            f"case {case_id!r}.expected_verdict must be one of "
+            f"{sorted(VALID_EXPECTED_VERDICTS)}, got {expected_verdict!r}"
+        )
+    task = _require_nonempty_str(raw.get("task"), f"case {case_id!r}.task")
+    diff_text = _require_nonempty_str(
+        raw.get("diff_text"), f"case {case_id!r}.diff_text"
+    )
+
+    raw_excerpts = raw.get("excerpts")
+    if not isinstance(raw_excerpts, list):
+        raise SuiteValidationError(f"case {case_id!r}.excerpts must be a list")
+    excerpts = tuple(
+        _deserialize_excerpt(item, case_id=case_id, index=idx)
+        for idx, item in enumerate(raw_excerpts)
+    )
+
+    caller_evidence_status = raw.get("caller_evidence_status")
+    if caller_evidence_status is not None:
+        caller_evidence_status = _require_nonempty_str(
+            caller_evidence_status, f"case {case_id!r}.caller_evidence_status"
+        )
+
+    deterministic_gate = raw.get("deterministic_gate", False)
+    if not isinstance(deterministic_gate, bool):
+        raise SuiteValidationError(
+            f"case {case_id!r}.deterministic_gate must be a boolean"
+        )
+    if deterministic_gate and expected_verdict != "UNKNOWN":
+        raise SuiteValidationError(
+            f"case {case_id!r} has deterministic_gate=True but "
+            f"expected_verdict={expected_verdict!r} (must be 'UNKNOWN')"
+        )
+
+    description = raw.get("description", "")
+    if not isinstance(description, str):
+        raise SuiteValidationError(f"case {case_id!r}.description must be a string")
+
+    return CalibrationCase(
+        case_id=case_id,
+        category=category,
+        expected_verdict=expected_verdict,  # type: ignore[arg-type]
+        task=task,
+        excerpts=excerpts,
+        diff_text=diff_text,
+        caller_evidence_status=caller_evidence_status,
+        deterministic_gate=deterministic_gate,
+        description=description,
+    )
+
+
+def _check_no_prompt_example_overlap(cases: Sequence[CalibrationCase]) -> None:
+    for case in cases:
+        corpus_parts = [case.case_id, case.task, case.diff_text, case.description]
+        for excerpt in case.excerpts:
+            corpus_parts.extend([excerpt.path, excerpt.symbol, excerpt.code])
+        corpus = "\n".join(corpus_parts)
+        for forbidden in PROMPT_EXAMPLE_SYMBOLS:
+            if forbidden in corpus:
+                raise SuiteValidationError(
+                    f"Calibration case {case.case_id!r} reuses auditor prompt "
+                    f"example symbol {forbidden!r}"
+                )
+
+
+def load_calibration_suite(
+    suite_path: str | Path,
+    *,
+    require_frozen: bool = True,
+    expected_sha256: str | None = None,
+    expected_suite_id: str | None = None,
+    disallow_v1_overlap: bool = True,
+    suite_version: Literal["v1", "v2"] = "v2",
+) -> LoadedCalibrationSuite:
+    """Load, validate, and digest-verify an external JSON calibration fixture suite."""
+    path = Path(suite_path)
+    if not path.is_file():
+        raise SuiteValidationError(f"Calibration suite file not found: {path}")
+
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SuiteValidationError(
+            f"Unable to read calibration suite file {path}: {exc}"
+        ) from exc
+
+    try:
+        raw = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise SuiteValidationError(
+            f"Invalid JSON in calibration suite {path}: {exc}"
+        ) from exc
+
+    if not isinstance(raw, dict):
+        raise SuiteValidationError(
+            f"Calibration suite {path} must decode to a JSON object"
+        )
+
+    schema_version = raw.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != SUITE_SCHEMA_VERSION
+    ):
+        raise SuiteValidationError(
+            f"Unsupported calibration suite schema_version {schema_version!r} "
+            f"(expected {SUITE_SCHEMA_VERSION})"
+        )
+
+    suite_id = _require_nonempty_str(raw.get("suite_id"), "suite_id")
+    if expected_suite_id is not None and suite_id != expected_suite_id:
+        raise SuiteValidationError(
+            f"Calibration suite_id mismatch: expected {expected_suite_id!r}, "
+            f"got {suite_id!r}"
+        )
+    if disallow_v1_overlap and suite_id == BUILTIN_V1_SUITE_ID:
+        raise SuiteValidationError(
+            f"External suite cannot reuse built-in v1 suite_id {BUILTIN_V1_SUITE_ID!r}"
+        )
+
+    frozen = raw.get("frozen")
+    if not isinstance(frozen, bool):
+        raise SuiteValidationError("Calibration suite 'frozen' field must be a boolean")
+    if require_frozen and not frozen:
+        raise SuiteValidationError(
+            f"Calibration suite {suite_id!r} is not frozen (frozen=false)"
+        )
+
+    description = raw.get("description", "")
+    if not isinstance(description, str):
+        raise SuiteValidationError("Calibration suite 'description' field must be a string")
+
+    raw_cases = raw.get("cases")
+    if not isinstance(raw_cases, list) or not raw_cases:
+        raise SuiteValidationError(
+            "Calibration suite 'cases' field must be a non-empty list"
+        )
+
+    cases: list[CalibrationCase] = []
+    seen_ids: set[str] = set()
+    for idx, raw_case in enumerate(raw_cases):
+        case = _deserialize_case(raw_case, index=idx)
+        if case.case_id in seen_ids:
+            raise SuiteValidationError(
+                f"Duplicate case_id {case.case_id!r} in calibration suite {suite_id!r}"
+            )
+        if disallow_v1_overlap and case.case_id in _BUILTIN_V1_CASE_IDS:
+            raise SuiteValidationError(
+                f"Calibration case {case.case_id!r} overlaps built-in v1 suite"
+            )
+        seen_ids.add(case.case_id)
+        cases.append(case)
+
+    case_tuple = tuple(cases)
+    _check_no_prompt_example_overlap(case_tuple)
+
+    computed_sha256 = compute_suite_sha256(
+        suite_id,
+        case_tuple,
+        schema_version=schema_version,
+    )
+    declared_sha256 = raw.get("suite_sha256")
+    if declared_sha256 is None:
+        if require_frozen:
+            raise SuiteValidationError(
+                f"Frozen calibration suite {suite_id!r} is missing required 'suite_sha256'"
+            )
+    else:
+        if not isinstance(declared_sha256, str) or declared_sha256 != computed_sha256:
+            raise SuiteValidationError(
+                f"Calibration suite SHA-256 mismatch for {suite_id!r}: "
+                f"declared {declared_sha256!r}, computed {computed_sha256!r}"
+            )
+
+    if expected_sha256 is not None:
+        if not isinstance(expected_sha256, str) or not expected_sha256.strip():
+            raise SuiteValidationError(
+                "expected_sha256 must be a non-empty SHA-256 hex string"
+            )
+        normalized_expected = expected_sha256.strip().lower()
+        if normalized_expected != computed_sha256:
+            raise SuiteValidationError(
+                f"Expected suite SHA-256 mismatch for {suite_id!r}: "
+                f"expected {normalized_expected}, got {computed_sha256}"
+            )
+
+    return LoadedCalibrationSuite(
+        suite_id=suite_id,
+        suite_version=suite_version,
+        suite_path=str(path),
+        suite_sha256=computed_sha256,
+        frozen=frozen,
+        cases=case_tuple,
+    )
+
+
+def _suite_provenance(suite: LoadedCalibrationSuite) -> dict[str, object]:
+    """Return canonical suite provenance fields for report payloads."""
+    return {
+        "suite_id": suite.suite_id,
+        "suite_version": suite.suite_version,
+        "suite_path": suite.suite_path,
+        "suite_sha256": suite.suite_sha256,
+        "suite_frozen": suite.frozen,
+    }
+
+
 def prompt_sha256() -> str:
     """Return a stable SHA-256 hex digest of the production auditor system prompt."""
     return hashlib.sha256(_AUDITOR_SYSTEM_PROMPT.encode("utf-8")).hexdigest()
@@ -428,16 +873,36 @@ def prompt_sha256() -> str:
 
 def build_calibration_plan(
     cases: Sequence[CalibrationCase] = CALIBRATION_CASES,
+    *,
+    suite: LoadedCalibrationSuite | None = None,
 ) -> dict[str, object]:
     """Return a zero-LLM-call summary of the held-out calibration suite.
 
     Preconditions:
-        cases is a sequence of CalibrationCase objects.
+        cases is a sequence of CalibrationCase objects (or suite is provided).
     Postconditions:
-        Returned dict contains JSON-serializable counts and case identifiers
-        with no external I/O performed.
+        Returned dict contains JSON-serializable counts, suite provenance, and
+        case identifiers with no external I/O performed.
     """
-    by_expected_counts = Counter(case.expected_verdict for case in cases)
+    if suite is not None:
+        active_suite = suite
+        active_cases: Sequence[CalibrationCase] = suite.cases
+    elif tuple(cases) == CALIBRATION_CASES:
+        active_suite = load_builtin_v1_suite()
+        active_cases = active_suite.cases
+    else:
+        case_tuple = tuple(cases)
+        active_suite = LoadedCalibrationSuite(
+            suite_id="custom",
+            suite_version="custom",
+            suite_path="in_memory",
+            suite_sha256=compute_suite_sha256("custom", case_tuple),
+            frozen=False,
+            cases=case_tuple,
+        )
+        active_cases = case_tuple
+
+    by_expected_counts = Counter(case.expected_verdict for case in active_cases)
     ordered_expected = {
         verdict: by_expected_counts[verdict]
         for verdict in ("UNKNOWN", "PASS", "FAIL")
@@ -447,12 +912,13 @@ def build_calibration_plan(
         if verdict not in ordered_expected:
             ordered_expected[verdict] = by_expected_counts[verdict]
 
-    deterministic_gates = [case.case_id for case in cases if case.deterministic_gate]
-    llm_cases = [case.case_id for case in cases if not case.deterministic_gate]
+    deterministic_gates = [case.case_id for case in active_cases if case.deterministic_gate]
+    llm_cases = [case.case_id for case in active_cases if not case.deterministic_gate]
 
     return {
         "mode": "plan",
-        "total_cases": len(cases),
+        **_suite_provenance(active_suite),
+        "total_cases": len(active_cases),
         "prompt_sha256": prompt_sha256(),
         "cases": [
             {
@@ -462,7 +928,7 @@ def build_calibration_plan(
                 "deterministic_gate": case.deterministic_gate,
                 "description": case.description,
             }
-            for case in cases
+            for case in active_cases
         ],
         "by_expected": ordered_expected,
         "deterministic_gates": deterministic_gates,
@@ -704,6 +1170,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run all held-out calibration cases via Model.from_settings_only(MODEL).",
     )
     parser.add_argument(
+        "--suite",
+        choices=("v1", "v2"),
+        default=None,
+        help=(
+            "Calibration suite selector: 'v1' uses the built-in development "
+            "regression suite (default when --suite-file is omitted); 'v2' "
+            "requires --suite-file and enforces frozen unseen-suite validation."
+        ),
+    )
+    parser.add_argument(
+        "--suite-file",
+        type=str,
+        default=None,
+        help=(
+            "Path to an external frozen JSON calibration fixture suite "
+            "(defaults --suite to 'v2'; conflicts with --suite v1)."
+        ),
+    )
+    parser.add_argument(
+        "--expected-suite-sha256",
+        type=str,
+        default=None,
+        help=(
+            "Optional SHA-256 hex digest pin verified against the loaded suite's "
+            "canonical digest."
+        ),
+    )
+    parser.add_argument(
+        "--allow-unfrozen",
+        action="store_true",
+        help=(
+            "Allow loading an unfrozen external fixture suite for local drafting "
+            "(default requires frozen=true and valid suite_sha256)."
+        ),
+    )
+    parser.add_argument(
         "--out",
         type=str,
         default=None,
@@ -724,20 +1226,66 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_cli_suite(args: argparse.Namespace) -> LoadedCalibrationSuite:
+    """Resolve and validate the calibration suite requested via CLI flags."""
+    suite_arg: str | None = args.suite
+    suite_file: str | None = args.suite_file
+    expected_sha256: str | None = args.expected_suite_sha256
+    allow_unfrozen: bool = bool(args.allow_unfrozen)
+
+    if suite_arg == "v1" and suite_file is not None:
+        raise SuiteValidationError(
+            "--suite v1 conflicts with --suite-file; use --suite v2 with "
+            "--suite-file or omit --suite-file for the built-in v1 suite"
+        )
+    if suite_arg == "v2" and suite_file is None:
+        raise SuiteValidationError("--suite v2 requires --suite-file PATH")
+
+    if suite_file is not None:
+        return load_calibration_suite(
+            suite_file,
+            require_frozen=not allow_unfrozen,
+            expected_sha256=expected_sha256,
+            disallow_v1_overlap=True,
+            suite_version="v2",
+        )
+
+    suite = load_builtin_v1_suite()
+    if expected_sha256 is not None:
+        if not expected_sha256.strip():
+            raise SuiteValidationError(
+                "--expected-suite-sha256 must be a non-empty SHA-256 hex string"
+            )
+        normalized_expected = expected_sha256.strip().lower()
+        if normalized_expected != suite.suite_sha256:
+            raise SuiteValidationError(
+                f"Expected suite SHA-256 mismatch for {suite.suite_id!r}: "
+                f"expected {normalized_expected}, got {suite.suite_sha256}"
+            )
+    return suite
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for --plan, --dry-run, and live --model calibration runs."""
     args = build_parser().parse_args(argv)
+    try:
+        suite = _resolve_cli_suite(args)
+    except SuiteValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    provenance = _suite_provenance(suite)
     timestamp_utc = datetime.now(timezone.utc).isoformat()
 
     if args.plan:
-        payload = build_calibration_plan(CALIBRATION_CASES)
+        payload = build_calibration_plan(suite.cases, suite=suite)
         print(json.dumps(payload, indent=2))
         if args.out:
             _write_json_report(args.out, payload)
         return 0
 
     if args.dry_run:
-        gate_cases = tuple(case for case in CALIBRATION_CASES if case.deterministic_gate)
+        gate_cases = tuple(case for case in suite.cases if case.deterministic_gate)
 
         def forbidden_complete(_messages: list[dict]) -> str | None:
             raise RuntimeError("Backend must not be invoked during --dry-run")
@@ -761,6 +1309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload: dict[str, object] = {
             "mode": "dry_run",
             "timestamp_utc": timestamp_utc,
+            **provenance,
             "prompt_sha256": prompt_sha256(),
             "summary": summary,
             "rows": [row.to_dict() for row in rows],
@@ -773,7 +1322,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     complete_fn, effective_params = _build_model_adapter(args.model)
     model_label = str(effective_params.get("model") or args.model)
     rows = run_calibration(
-        CALIBRATION_CASES,
+        suite.cases,
         complete_fn=complete_fn,
         model_label=model_label,
     )
@@ -785,6 +1334,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     payload = {
         "mode": "live",
         "timestamp_utc": timestamp_utc,
+        **provenance,
         "prompt_sha256": prompt_sha256(),
         "model": model_label,
         "effective_completion_params": effective_params,

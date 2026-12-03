@@ -306,6 +306,44 @@ def rescore_row(
         verdicts = row.get("audit_verdicts") or []
         _, audit_passed = run.classify_audit_outcome([str(v) for v in verdicts])
 
+    audit_required = bool(local_callers_enabled) and "--local-callers-audit" in arm_flags
+    audit_ran = (
+        bool(row.get("audit_ran"))
+        or bool(row.get("audit_verdicts"))
+        or (row.get("audit_outcome") not in (None, "not_run"))
+    )
+    candidate_sha256 = row.get("candidate_sha256") or run.compute_candidate_sha256(gitdiff)
+
+    # Historical schema guard: only score proposal-level metrics (accepted_at_1..3)
+    # when the row actually recorded a measured, versioned proposal_trace.
+    has_measured_trace = (
+        isinstance(row.get("proposal_trace"), list)
+        and row.get("proposal_trace_version") is not None
+        and row.get("proposal_trace_measured") is not False
+    )
+    trace_summary: dict | None = None
+    if has_measured_trace:
+        trace_summary = run.score_proposal_trace(
+            row["proposal_trace"],
+            targets=targets,
+            audit_required=audit_required,
+            require_audit_binding=False,
+            changed_status_lines=changed_status_lines,
+        )
+        audit_binding_verified = run.compute_attempt_audit_binding_verified(
+            audit_ran=audit_ran,
+            audit_passed=audit_passed if isinstance(audit_passed, bool) else None,
+            final_candidate_sha256=str(candidate_sha256) if candidate_sha256 else None,
+            proposal_trace_measured=bool(trace_summary["proposal_trace_measured"]),
+            proposal_trace=trace_summary["proposal_trace"],
+            require_binding_fields=False,
+        )
+        if audit_binding_verified is None and isinstance(row.get("audit_binding_verified"), bool):
+            audit_binding_verified = row["audit_binding_verified"]
+    else:
+        raw_abv = row.get("audit_binding_verified")
+        audit_binding_verified = raw_abv if isinstance(raw_abv, bool) else None
+
     outcomes = run.score_attempt_outcomes(
         exit_code=exit_code,
         missing_completion=missing_completion,
@@ -319,13 +357,40 @@ def rescore_row(
         local_callers_enabled=local_callers_enabled,
         arm_flags=arm_flags,
         audit_passed=audit_passed if isinstance(audit_passed, bool) else None,
+        audit_binding_verified=audit_binding_verified,
     )
 
     new_row = dict(row)
     new_row.update(outcomes)
+    if audit_binding_verified is not None or "audit_binding_verified" in row:
+        new_row["audit_binding_verified"] = audit_binding_verified
     existing_meta = row.get("metadata")
     new_meta = dict(existing_meta) if isinstance(existing_meta, dict) else {}
     new_meta["rescore_source"] = rescore_source
+
+    if trace_summary is not None:
+        new_row["proposal_trace"] = trace_summary["proposal_trace"]
+        new_row["proposal_trace_measured"] = trace_summary["proposal_trace_measured"]
+        new_row["proposal_count"] = trace_summary["proposal_count"]
+        new_row["accepted_at_1"] = trace_summary["accepted_at_1"]
+        new_row["accepted_at_2"] = trace_summary["accepted_at_2"]
+        new_row["accepted_at_3"] = trace_summary["accepted_at_3"]
+        new_row["final_accepted"] = outcomes["strict_accepted"]
+    else:
+        new_row["proposal_trace_measured"] = False
+        new_row["accepted_at_1"] = None
+        new_row["accepted_at_2"] = None
+        new_row["accepted_at_3"] = None
+        new_row["final_accepted"] = outcomes["strict_accepted"]
+        if row.get("proposal_trace_version") is None:
+            new_meta["historical_schema"] = True
+        new_meta["unrecorded_metrics"] = [
+            "accepted_at_1",
+            "accepted_at_2",
+            "accepted_at_3",
+            "proposal_trace",
+        ]
+
     new_row["metadata"] = new_meta
 
     diffs: dict[str, tuple[object, object]] = {}
