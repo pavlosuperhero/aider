@@ -1,3 +1,4 @@
 {"event": "initialized", "utc": "2026-12-03T08:12:58+00:00", "detail": "Pinned checkout and archived the Git Markdown and in-progress YAML inputs before conversion."}
 {"event": "resume_checkpoint", "utc": "2026-12-03T10:40:00+00:00", "detail": "Revalidated JSONL, rebuilt cache, ran 6 retrieval checks, wrote REPORT.md. History unavailable locally (shallow, no network). Review and post-baseline pending."}
 {"event": "review_applied", "utc": "2026-12-03T10:48:00+00:00", "detail": "Two review passes applied; F-022 repointed; inventory digests reproduced; coverage.json updated."}
+{"event": "slice_U1", "utc": "2026-12-03T10:52:00+00:00", "detail": "Upstream revert mining: R-024..R-026 added; sources are historical upstream commits."}
