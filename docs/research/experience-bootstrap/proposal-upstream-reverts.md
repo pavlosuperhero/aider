@@ -14,3 +14,9 @@ Evidence strength: observed source change only. No revert gave a reason, so no c
 Open: why each revert happened (issues and PR threads were not read; network discussion lookup is pending). Fix-like commit counts per file for later follow-up chains: repomap.py 55, editblock_coder.py 44, linter.py 25, udiff_coder.py 5, base_coder.py 230.
 
 Status: partial. Resume with the sampled reverts, then repomap.py fix chains.
+
+# Slice U2: repomap.py and editblock_coder.py clusters
+Ranking: git-log filtering by mechanism keywords (token/budget/cache/sqlite/refresh; ellipsis/fuzzy/filename/fence/similar). Fix-like commits counted 104 (repomap) and 49 (editblock) under a broader keyword set than the earlier 55/44. Clusters accepted: R-027 to R-032, all historical observations (diffs read; nothing executed; no issue/PR threads read).
+Rejected: editblock shell-command block chain 2024-08-20 (feature churn, repetitive), 2023-05 tags-cache json/shelve churn (superseded by later SQLite work), 'aider:'-authored refactors without a failure signal.
+Gaps: causes inferred from diffs only; no test outcomes; no measured speedup for R-027.
+Next: repomap mentioned-ident ranking (4ac945d, 2025-03), tree-sitter parser failures, editblock ellipsis handling, then issue threads for R-028 and R-031.
