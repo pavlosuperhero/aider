@@ -1,6 +1,7 @@
 {
-  "inherited_upstream": "inventory pending",
-  "fork": "inventory pending",
-  "post_baseline_upstream": "published refs checked, graph pending",
-  "migration": "archive captured"
+  "inherited_upstream": "inventoried deterministically (13,138 commits, digest reproduced 3 Dec 2026); semantic study limited to proposal-context/edit/verification slices",
+  "fork": "inventoried (92 commits in scope, digest reproduced); records F-/R- cover issue #5 work; issues/PRs #5-#13 not re-read",
+  "post_baseline_upstream": "main at baseline; debug-works +1 commit (466df1f) not analysed",
+  "review": "two read-only passes cover all F- records; episodes checked less deeply; R-021 and R-023 pending evidence",
+  "pending": ["applies_when rules", "fresh live calibration for R-020", "Oracle grounding (catalog unreachable earlier)", "F-010 and F-003 evidence", "deeper upstream thematic mining"]
 }
