@@ -63,3 +63,9 @@ Episodes have no `applies_when` rules, so they surface only as withheld or hypot
 2. Run the independent review of high-risk records (R-020, the verified-repair episode, active Facts).
 3. Add precise `applies_when` rules only where checkable, and re-test the retrieval scenarios.
 4. Process post-baseline upstream (pending).
+
+## Upstream mining slices U1-U3 (final)
+- U1 reverts: R-024..R-026. U2 repomap/editblock: R-027..R-032. U3: R-033..R-036 (mentioned-path boost, elision rule, new-file validation, tree-sitter pin and cache version). All are historical observations from diffs, not verified repairs.
+- R-030 consolidated into R-012 (same issue #1536); R-012 now cites the baseline two-stage handler. Bank: 67 records (26 active and 2 candidate Facts, 3 superseded; 36 Episodes).
+- Evidence gaps: no issue/PR thread read from a primary source; no historical tests run; effects of R-027, R-035 unmeasured.
+- Mining stopped. Remaining upstream scope is listed in coverage.json.

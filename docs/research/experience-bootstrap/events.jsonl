@@ -3,3 +3,4 @@
 {"event": "review_applied", "utc": "2026-12-03T10:48:00+00:00", "detail": "Two review passes applied; F-022 repointed; inventory digests reproduced; coverage.json updated."}
 {"event": "slice_U1", "utc": "2026-12-03T10:52:00+00:00", "detail": "Upstream revert mining: R-024..R-026 added; sources are historical upstream commits."}
 {"event": "slice_U2", "utc": "2026-12-03T10:56:00+00:00", "detail": "Added R-027..R-032 (repomap budget, cache key, cache recovery, PageRank edge; editblock filename and no-fuzzy policy). 6 of max 8 clusters; rest repetitive or noise."}
+{"event": "slice_U3_final", "utc": "2026-12-04T08:55:00+00:00", "detail": "Added R-033..R-036, consolidated R-030 into R-012, strengthened R-012/R-028/R-031. Mining stopped per instruction."}
