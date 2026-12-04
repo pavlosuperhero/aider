@@ -2677,7 +2677,7 @@ class Coder:
                 if guard_paths and self.repo is not None:
                     pre_test_head = self.repo.get_head_commit_sha()
                     pre_test_diff = self.repo.get_diffs(guard_paths)
-                test_errors = self.commands.cmd_test(self.test_cmd)
+                test_errors = self.commands.cmd_test(self.test_cmd, inject=False)
                 self.test_outcome = not test_errors
                 continuation, self.test_hook_continuation = self.test_hook_continuation, None
                 test_mutated = False
