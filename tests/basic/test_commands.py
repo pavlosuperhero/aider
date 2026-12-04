@@ -26,9 +26,21 @@ class TestCommands(TestCase):
         self.tempdir = tempfile.mkdtemp()
         os.chdir(self.tempdir)
 
+        # Isolate from user-level model settings, metadata caches and aider config.
+        self.original_env = dict(os.environ)
+        self.home_dir = tempfile.mkdtemp()
+        os.environ["HOME"] = self.home_dir
+        os.environ["USERPROFILE"] = self.home_dir
+        for key in list(os.environ):
+            if key.startswith("AIDER_"):
+                del os.environ[key]
+
         self.GPT35 = Model("gpt-3.5-turbo")
 
     def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.original_env)
+        shutil.rmtree(self.home_dir, ignore_errors=True)
         os.chdir(self.original_cwd)
         shutil.rmtree(self.tempdir, ignore_errors=True)
 
