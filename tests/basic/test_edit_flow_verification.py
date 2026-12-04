@@ -195,7 +195,7 @@ def test_ordinary_test_mutation_or_head_change_blocks_commit(repo, mutation):
     coder = make_coder([EDIT], test_cmd="test command")
     initial_head = repo.head.commit.hexsha
 
-    def mutating_test(command):
+    def mutating_test(command, **kwargs):
         if mutation == "file":
             Path("a.py").write_text("value = 999\n", encoding="utf-8")
         else:
@@ -219,7 +219,7 @@ def test_ordinary_test_mutation_or_head_change_blocks_commit(repo, mutation):
 def test_ordinary_test_hook_head_change_between_check_and_commit_blocks_commit(repo):
     coder = make_coder([EDIT, "Looks good."], test_cmd="test command")
 
-    def run_test(command):
+    def run_test(command, **kwargs):
         coder.test_hook_continuation = "Review the passing patch."
 
     original_send = coder.send.side_effect
@@ -490,7 +490,7 @@ def test_proposal_snapshot_captured_before_test_rewrites_2_to_3(repo, tmp_path, 
     edit_to_2 = _make_edit(BEFORE, "value = 2\n")
     expected_diff_2 = None
 
-    def mutating_test(_cmd):
+    def mutating_test(_cmd, **kwargs):
         nonlocal expected_diff_2
         # Verify the file on disk is value = 2 before test runs and capture its canonical git diff
         assert (Path(repo.working_dir) / "a.py").read_text(encoding="utf-8") == "value = 2\n"
@@ -718,7 +718,7 @@ def test_auditing_test_mutation_blocks_audit_and_commit_while_preserving_pre_che
 
     edit_to_2 = _make_edit(BEFORE, "value = 2\n")
 
-    def mutating_test(_cmd):
+    def mutating_test(_cmd, **kwargs):
         (Path(repo.working_dir) / "a.py").write_text("value = 3\n", encoding="utf-8")
         return None
 

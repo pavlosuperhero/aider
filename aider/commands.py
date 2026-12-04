@@ -29,6 +29,21 @@ from aider.utils import is_image_file
 from .dump import dump  # noqa: F401
 
 
+MAX_COMMAND_OUTPUT_CHARS = 8000
+_OUTPUT_HEAD_CHARS = 1000
+
+
+def bound_command_output(output, limit=MAX_COMMAND_OUTPUT_CHARS):
+    """Return output capped for model context, keeping the head and the (usually
+    more informative) tail. The full output remains in the terminal and in hooks."""
+    if output is None or len(output) <= limit:
+        return output
+    head = output[:_OUTPUT_HEAD_CHARS]
+    tail = output[-(limit - _OUTPUT_HEAD_CHARS) :]
+    omitted = len(output) - len(head) - len(tail)
+    return f"{head}\n... [{omitted} characters omitted; full output was shown in the terminal] ...\n{tail}"
+
+
 class SwitchCoder(Exception):
     def __init__(self, placeholder=None, **kwargs):
         self.kwargs = kwargs
@@ -1020,7 +1035,7 @@ class Commands:
 
         self.io.tool_output(combined_output)
 
-    def cmd_test(self, args):
+    def cmd_test(self, args, inject=True):
         "Run a shell command and add the output to the chat on non-zero exit code"
         if not args and self.coder.test_cmd:
             args = self.coder.test_cmd
@@ -1031,7 +1046,7 @@ class Commands:
         if not callable(args):
             if type(args) is not str:
                 raise ValueError(repr(args))
-            return self.cmd_run(args, True)
+            return self.cmd_run(args, True, inject=inject)
 
         errors = args()
         if self.coder.test_result_hooks:
@@ -1049,7 +1064,7 @@ class Commands:
         self.io.tool_output(errors)
         return errors
 
-    def cmd_run(self, args, add_on_nonzero_exit=False):
+    def cmd_run(self, args, add_on_nonzero_exit=False, inject=True):
         "Run a shell command and optionally add the output to the chat (alias: !)"
         exit_status, combined_output = run_cmd(
             args, verbose=self.verbose, error_print=self.io.tool_error, cwd=self.coder.root
@@ -1079,13 +1094,16 @@ class Commands:
 
             msg = prompts.run_output.format(
                 command=args,
-                output=combined_output,
+                output=bound_command_output(combined_output),
             )
 
-            self.coder.cur_messages += [
-                dict(role="user", content=msg),
-                dict(role="assistant", content="Ok."),
-            ]
+            # Automatic test runs (inject=False) hand the message to the caller, which
+            # reflects it once; adding it here too would duplicate it in context.
+            if inject:
+                self.coder.cur_messages += [
+                    dict(role="user", content=msg),
+                    dict(role="assistant", content="Ok."),
+                ]
 
             if add_on_nonzero_exit and exit_status != 0:
                 # Return the formatted output message for test failures
