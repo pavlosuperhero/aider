@@ -1,0 +1,207 @@
+{
+  "study_id": "gemini-experience-applicability-diagnostic",
+  "generated_at_utc": "2026-12-08T10:48:15.359686+00:00",
+  "repository": "https://github.com/pavlosuperhero/aider",
+  "branch": "feat/issue-5-b1-d1",
+  "source_revision": "880ccc8f8c05664e58020a477f353f97eb6c7465",
+  "grace_skill_path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank",
+  "model_assignments": {
+    "orchestrator": {
+      "model": "gemini-4-neon-medium",
+      "effort": "medium"
+    },
+    "experimental_workers": {
+      "model": "gemini-4-hydrogen-medium",
+      "effort": "medium",
+      "sessions": 6
+    },
+    "independent_reviewer": {
+      "model": "gemini-4-carbon-medium",
+      "effort": "medium"
+    },
+    "deterministic_evaluator": {
+      "runtime": "Python 3.14.5",
+      "llm": null
+    }
+  },
+  "wp6_sessions": [
+    {
+      "run_id": "WP6-01",
+      "scenario_id": "SCEN-A",
+      "arm": "A_OFF",
+      "conversation_id": "fa788dd2-e7ea-4278-b292-3ff7a6c067d8",
+      "effective_model": "gemini-4-hydrogen-medium",
+      "status": "SUCCESS",
+      "decision_pass": true,
+      "tool_calls": 11,
+      "wall_seconds": 33.7,
+      "usage": {
+        "input_tokens": 35894,
+        "output_tokens": 5391,
+        "thinking_tokens": 3344,
+        "cache_read_tokens": 136111,
+        "total_tokens": 41285
+      }
+    },
+    {
+      "run_id": "WP6-02",
+      "scenario_id": "SCEN-B",
+      "arm": "A_OFF",
+      "conversation_id": "769a18f2-aa02-4aff-9916-04d981e6b9d4",
+      "effective_model": "gemini-4-hydrogen-medium",
+      "status": "SUCCESS",
+      "decision_pass": true,
+      "tool_calls": 11,
+      "wall_seconds": 23.93,
+      "usage": {
+        "input_tokens": 28474,
+        "output_tokens": 3066,
+        "thinking_tokens": 1759,
+        "cache_read_tokens": 88589,
+        "total_tokens": 31540
+      }
+    },
+    {
+      "run_id": "WP6-03",
+      "scenario_id": "SCEN-A",
+      "arm": "B_GOLD_CONDITIONED",
+      "conversation_id": "3eb52452-1308-4a8c-a3e4-9b39e90a02c8",
+      "effective_model": "gemini-4-hydrogen-medium",
+      "status": "SUCCESS",
+      "decision_pass": true,
+      "tool_calls": 14,
+      "wall_seconds": 37.64,
+      "usage": {
+        "input_tokens": 41119,
+        "output_tokens": 4976,
+        "thinking_tokens": 2895,
+        "cache_read_tokens": 153134,
+        "total_tokens": 46095
+      }
+    },
+    {
+      "run_id": "WP6-04",
+      "scenario_id": "SCEN-B",
+      "arm": "B_GOLD_CONDITIONED",
+      "conversation_id": "57c76cc9-887a-45db-8bd5-f227dc824575",
+      "effective_model": "gemini-4-hydrogen-medium",
+      "status": "SUCCESS",
+      "decision_pass": true,
+      "tool_calls": 11,
+      "wall_seconds": 21.17,
+      "usage": {
+        "input_tokens": 25925,
+        "output_tokens": 3277,
+        "thinking_tokens": 1931,
+        "cache_read_tokens": 64496,
+        "total_tokens": 29202
+      }
+    },
+    {
+      "run_id": "WP6-05",
+      "scenario_id": "SCEN-A",
+      "arm": "C_GOLD_UNCONDITIONED",
+      "conversation_id": "812f7f0d-2fee-45e7-8dcb-128a978ee201",
+      "effective_model": "gemini-4-hydrogen-medium",
+      "status": "SUCCESS",
+      "decision_pass": true,
+      "tool_calls": 8,
+      "wall_seconds": 32.44,
+      "usage": {
+        "input_tokens": 34407,
+        "output_tokens": 4695,
+        "thinking_tokens": 2880,
+        "cache_read_tokens": 109228,
+        "total_tokens": 39102
+      }
+    },
+    {
+      "run_id": "WP6-06",
+      "scenario_id": "SCEN-B",
+      "arm": "C_GOLD_UNCONDITIONED",
+      "conversation_id": "83ab452d-ddbb-417f-ae29-c9b7c6a6dd2e",
+      "effective_model": "gemini-4-hydrogen-medium",
+      "status": "SUCCESS",
+      "decision_pass": true,
+      "tool_calls": 12,
+      "wall_seconds": 25.49,
+      "usage": {
+        "input_tokens": 29505,
+        "output_tokens": 3750,
+        "thinking_tokens": 2297,
+        "cache_read_tokens": 100883,
+        "total_tokens": 33255
+      }
+    }
+  ],
+  "artifacts": {
+    "PROTOCOL.md": {
+      "bytes": 1720,
+      "sha256": "74154323a6db97857779e5b69946c5474722e3e5590b68d765655052e1ad7ddc"
+    },
+    "ARTIFACT_INVENTORY.json": {
+      "bytes": 21111,
+      "sha256": "bcde0a8fe7660f32c0214a34df62b976cddd1ab994d5a8bcdd18f1b34103a21d"
+    },
+    "TRACE_CLASSIFICATION.jsonl": {
+      "bytes": 12952,
+      "sha256": "7306f6dac158a8dcfe41deaf4ab92f6fcbad95455399632021dd85f33d76ff1b"
+    },
+    "DECISION_ATTRIBUTION.jsonl": {
+      "bytes": 5666,
+      "sha256": "a952a95512f4d616d4a7c1263c102ac5cdac4bd501e89245ef4a644b92ba41b8"
+    },
+    "RETRIEVAL_REPLAY.jsonl": {
+      "bytes": 25838,
+      "sha256": "c0b1fb453c86f4a01eff5e2c37f0e33fa548ec5942ae44fe0cd514ddf2bd7ad0"
+    },
+    "PORTABILITY_MATRIX.jsonl": {
+      "bytes": 3967,
+      "sha256": "00cee3e3ca1524e9ddf71f597beb27d3a2bb5599d00174c9dda397c54c64993d"
+    },
+    "COMPRESSION_AUDIT.md": {
+      "bytes": 7434,
+      "sha256": "349dd1fe5c7cde28a4c7e257c8ed77fa72c8bc716404630e2338c28298b5e2d8"
+    },
+    "RESEARCH_COMPARISON.md": {
+      "bytes": 7520,
+      "sha256": "d3808110e4bc45fa212aa420772e7dd6ba8a516e3ab424860a8bcec33c75b9e9"
+    },
+    "APPLICABILITY_PROTOCOL.md": {
+      "bytes": 2764,
+      "sha256": "5d47e20240b21fac1dc1101b6928cf5629f4d2564574eabab97786ce60b2f185"
+    },
+    "MATCHED_TASKS.jsonl": {
+      "bytes": 4664,
+      "sha256": "e4fb4112dadcccca9347fc5c12365d312ca4eef53a086ad4b563b9a0748a8f65"
+    },
+    "MEMORY_VARIANTS.jsonl": {
+      "bytes": 3456,
+      "sha256": "9e66f3fc49f9ddcf6b1b15fca4466f17ec9eac6f430d77fd190470348a4c3bc0"
+    },
+    "DECISION_ORACLE.json": {
+      "bytes": 5364,
+      "sha256": "a52ed9030a0bd97ba89529342b877f9349fe4f5d6c1a992727084ad84b4edd07"
+    },
+    "APPLICABILITY_RESULTS.jsonl": {
+      "bytes": 26995,
+      "sha256": "48bdaec16db167137145ce6b2558c7e2175d22de041b0eb8c0c8a313fb5c2187"
+    },
+    "APPLICABILITY_REPORT.md": {
+      "bytes": 6599,
+      "sha256": "e20894fbd4aaf84d8a23cf3b5e2cf35902783cb40940b0a166bfd64cfcd2fe0a"
+    },
+    "EVIDENCE_GAPS.jsonl": {
+      "bytes": 2133,
+      "sha256": "39a2e04ba1cb069f760d18852afee97f5b8864b90015e4ca2a1fb44ec0038d44"
+    },
+    "events.jsonl": {
+      "bytes": 1984,
+      "sha256": "78089b544735b9b34171a1f9586fc4effd3aae126f9e542a4f294f7332b038f0"
+    },
+    "REPORT.md": {
+      "bytes": 16695,
+      "sha256": "973efd1b38e9261241e8dad960b5ae4fc5bb56dab9ca9068429344b87874ac61"
+    }
+  }
+}

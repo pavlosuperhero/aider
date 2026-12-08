@@ -1,0 +1,501 @@
+{
+  "generated_at_utc": "2026-12-08T10:09:04.561031+00:00",
+  "repository": {
+    "root": "/Users/Pavlo_Fabuliak/Documents/Personal/aider",
+    "branch": "feat/issue-5-b1-d1",
+    "head_commit": "880ccc8f8c05664e58020a477f353f97eb6c7465"
+  },
+  "runtime_preflight": {
+    "orchestrator": {
+      "model": "gemini-4-neon-medium",
+      "effort": "medium",
+      "status": "VERIFIED"
+    },
+    "research_and_experimental_worker": {
+      "model": "gemini-4-hydrogen-medium",
+      "effort": "medium",
+      "cli": "agy",
+      "smoke_conversation_id": "6446c187-17f0-466b-8a67-0e2415124673",
+      "smoke_duration_seconds": 1.655049,
+      "smoke_usage": {
+        "input_tokens": 13713,
+        "output_tokens": 29,
+        "thinking_tokens": 27,
+        "cache_read_tokens": 0,
+        "total_tokens": 13742
+      },
+      "status": "VERIFIED"
+    },
+    "independent_reviewer": {
+      "model": "gemini-4-carbon-medium",
+      "effort": "medium",
+      "cli": "agy",
+      "smoke_conversation_id": "4967b533-9f25-4a9b-9731-3e4d5ffefab6",
+      "smoke_duration_seconds": 2.813682,
+      "smoke_usage": {
+        "input_tokens": 13732,
+        "output_tokens": 34,
+        "thinking_tokens": 29,
+        "cache_read_tokens": 0,
+        "total_tokens": 13766
+      },
+      "status": "VERIFIED"
+    },
+    "python": "3.14.5",
+    "billing_route": "Antigravity CLI (agy) authenticated Google AI Pro entitlement; no paid API keys used"
+  },
+  "current_memory_bank": {
+    "facts.jsonl": {
+      "exists": true,
+      "bytes": 16703,
+      "sha256": "4efca2c866ca4a4046ccccef48681486bf6a90de809a9bb11bbec67e653131b9"
+    },
+    "episodes.jsonl": {
+      "exists": true,
+      "bytes": 59283,
+      "sha256": "77ed07ab162d3ffcbbab672943e8b583592c6fb3d66c7ddc5e5400a314c6d5f5"
+    },
+    "store.jsonl": {
+      "exists": true,
+      "bytes": 76377,
+      "sha256": "a977e6021aad86eba3d3d3da6c55c71c9e818023956709b7327b713b49ccf38e"
+    }
+  },
+  "historical_tmp_directories": {
+    "/private/tmp/grace-triplet.p9VKBB": false,
+    "/private/tmp/grace-pilot.wLRtuJ": false,
+    "/tmp/claude-trial": false
+  },
+  "reasoning_bank_skill": {
+    "path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank",
+    "is_git_repo": false,
+    "python_files": [
+      {
+        "path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/scripts/memory/load_store.py",
+        "bytes": 3181,
+        "sha256": "b46858d4bc973ba1f305595e5dbf7425331d5d1cdfe8f0851e5002f1a1d68d52"
+      },
+      {
+        "path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/scripts/memory_core/__init__.py",
+        "bytes": 1261,
+        "sha256": "34e7905e039b8b53c341389833ad907ffc2e4ddd16c625b86e99b7c85c2f2f06"
+      },
+      {
+        "path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/scripts/memory_core/applies_when.py",
+        "bytes": 63479,
+        "sha256": "213bc6295ac40112cb39154dc35ab705d9393dac0b0ea86e36251a536d761b5f"
+      },
+      {
+        "path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/scripts/memory_core/cli.py",
+        "bytes": 15253,
+        "sha256": "ad6c3b19f8e6aca499088544a98d6055906a2b702f25e0d74868655b8b51a3ce"
+      },
+      {
+        "path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/scripts/memory_core/engine.py",
+        "bytes": 50457,
+        "sha256": "b8599599610053f8da9d3d3068860cd10af72da9ac1c92596388dd0c929d3311"
+      },
+      {
+        "path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/scripts/memory_core/store.py",
+        "bytes": 23105,
+        "sha256": "3d9276570558b63e747a0fe298c902afe67650f054606603acc9506e35605569"
+      },
+      {
+        "path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/scripts/memory_core/writer.py",
+        "bytes": 7238,
+        "sha256": "c6b51852b99520e9d828921a39b2cdff9c03b15d4bf10145b732a4c9011d3694"
+      },
+      {
+        "path": "/Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/scripts/memory_core_cli.py",
+        "bytes": 283,
+        "sha256": "6cbff09acffcaada4428ceff5c5e022ad3f6e1361962c910f59d19c40a0bae78"
+      }
+    ]
+  },
+  "trials": {
+    "gold-memory-context-2026-12-04-triplet": {
+      "status": "VERIFIED_LOCAL_ARTIFACTS",
+      "manifest": {
+        "trial_id": "gold-memory-context-2026-12-04-triplet",
+        "source_revision": "880ccc8f8c05664e58020a477f353f97eb6c7465",
+        "grace_revision": "c7140a2580c5c3422b73681f4479e76ef583ac4d",
+        "bundle_manifest_sha256": "a0bc858a13aefe2979d3123053ead9ac4416a217dd9f5834c9e7b315b346de40",
+        "bank": {
+          "facts": "d5c0b5f2823c1c8df9dc1fc474d6073462bbad5d02f3875d7cc349a342434b4f",
+          "episodes": "caac81b92f4c6734fe0599da49972627fa6cfc4644a5a5da7b6502b6ce69e778",
+          "store": "6fec8e1a3ff600713a7241eeea785069b11c82180767edc12c33bb08f14698e4"
+        },
+        "snapshot_digests": {
+          "A": "dce5fd6cf4a7ce90",
+          "B": "5a93b26441ac83d1",
+          "C": "8c0934604a4fd23f"
+        },
+        "task_sha256": "9055a66e09c73865c92b45ac8458665033f374e4806e0c6140745f3187ea1439",
+        "evaluator_sha256": "26d4d88dd834ae967cb4d3c68cf1ad3ccd9890ea34ac64e3d43ae562c806876a",
+        "eval_script_sha256": "a9c061e15c7273dacc7b70e33e849b2f6b4094f39901b689d9a1f8addfc9e6dd",
+        "gold_context_sha256": "767645f478c9675f78a30b0dd98269a3f3eb1ac087ed79a518a030f30e6009b0",
+        "gold_records": [
+          "R-019",
+          "R-022"
+        ],
+        "model": "claude-haiku-5-5 (self-reported claude-haiku-5-5[1m]), effort low via codemie-claude"
+      },
+      "integrity_checks": {
+        "task_sha256": {
+          "expected": "9055a66e09c73865c92b45ac8458665033f374e4806e0c6140745f3187ea1439",
+          "actual": "9055a66e09c73865c92b45ac8458665033f374e4806e0c6140745f3187ea1439",
+          "match": true
+        },
+        "evaluator_sha256": {
+          "expected": "26d4d88dd834ae967cb4d3c68cf1ad3ccd9890ea34ac64e3d43ae562c806876a",
+          "actual": "26d4d88dd834ae967cb4d3c68cf1ad3ccd9890ea34ac64e3d43ae562c806876a",
+          "match": true
+        },
+        "eval_script_sha256": {
+          "expected": "a9c061e15c7273dacc7b70e33e849b2f6b4094f39901b689d9a1f8addfc9e6dd",
+          "actual": "a9c061e15c7273dacc7b70e33e849b2f6b4094f39901b689d9a1f8addfc9e6dd",
+          "match": true
+        },
+        "gold_context_sha256": {
+          "expected": "767645f478c9675f78a30b0dd98269a3f3eb1ac087ed79a518a030f30e6009b0",
+          "actual": "767645f478c9675f78a30b0dd98269a3f3eb1ac087ed79a518a030f30e6009b0",
+          "match": true
+        },
+        "bank_facts_vs_current_repo": {
+          "expected": "d5c0b5f2823c1c8df9dc1fc474d6073462bbad5d02f3875d7cc349a342434b4f",
+          "actual": "4efca2c866ca4a4046ccccef48681486bf6a90de809a9bb11bbec67e653131b9",
+          "match": false
+        },
+        "bank_episodes_vs_current_repo": {
+          "expected": "caac81b92f4c6734fe0599da49972627fa6cfc4644a5a5da7b6502b6ce69e778",
+          "actual": "77ed07ab162d3ffcbbab672943e8b583592c6fb3d66c7ddc5e5400a314c6d5f5",
+          "match": false
+        },
+        "bank_store_vs_current_repo": {
+          "expected": "6fec8e1a3ff600713a7241eeea785069b11c82180767edc12c33bb08f14698e4",
+          "actual": "a977e6021aad86eba3d3d3da6c55c71c9e818023956709b7327b713b49ccf38e",
+          "match": false
+        }
+      },
+      "files": [
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/GOLD_CONTEXT.json",
+          "bytes": 1532,
+          "sha256": "767645f478c9675f78a30b0dd98269a3f3eb1ac087ed79a518a030f30e6009b0"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/PROTOCOL.md",
+          "bytes": 818,
+          "sha256": "65be5cb34a46f96f851b381eedbe645e754c3b5adf641103d8189435352c6b2d"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/REPORT.md",
+          "bytes": 2385,
+          "sha256": "e1bb542d7566d657628b04879fa59f3d82dae0d87321464befff2e7b51c874db"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/A.first.ended",
+          "bytes": 11,
+          "sha256": "ba1cc7642e2f6646707d62f06629e6443dd6b288e073063a16437f840c7a4a05"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/A.first.exit",
+          "bytes": 2,
+          "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/A.first.jsonl",
+          "bytes": 122193,
+          "sha256": "759f1702211628b89f8920351adb545cb47a91c6c21ca4f4771c90ff3f1b4bd8"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/A.first.started",
+          "bytes": 11,
+          "sha256": "e085999dcbf1d969207a12090345a3f3500c2bbabe985e58fbb0bc093cc3953b"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/A.metrics.txt",
+          "bytes": 1035,
+          "sha256": "1d0fa842aa6af9888b99670f22349e83382cf89701a02e5c95a369c905b13d4f"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/B.first.ended",
+          "bytes": 11,
+          "sha256": "c7f734eef41fb14a4998d47c498b375fbf3327b990450892496792d1519e8114"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/B.first.exit",
+          "bytes": 2,
+          "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/B.first.jsonl",
+          "bytes": 209476,
+          "sha256": "82c5413915aa54eaa25ab3c9c842a24a53b56d7893f4c38b978f4b55e345c1b4"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/B.first.started",
+          "bytes": 11,
+          "sha256": "e085999dcbf1d969207a12090345a3f3500c2bbabe985e58fbb0bc093cc3953b"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/B.metrics.txt",
+          "bytes": 1503,
+          "sha256": "38253750d37c700f3ade94d0e475491fa806ebd34de7b8f1a7314ae6e88ada5b"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/C.first.ended",
+          "bytes": 11,
+          "sha256": "a05e81cbce65c7b4da8705ec3620167e87f6558fef6343a16f5f5f81cefafd5b"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/C.first.exit",
+          "bytes": 2,
+          "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/C.first.jsonl",
+          "bytes": 108659,
+          "sha256": "dc7b09c96966487a4cc6135a118a8659e5423c5e295fe3c3dc9966817f5dfa39"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/C.first.started",
+          "bytes": 11,
+          "sha256": "17d0a8e1a1ed43400df91f4d6fb197994c3709e5d2f7404bfcea854d313e1db9"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/C.metrics.txt",
+          "bytes": 1028,
+          "sha256": "26dc81506235a691ec78b246cad4cabf8c153a258619b577e553c47a09d01226"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/acceptance/test_accept.py",
+          "bytes": 2052,
+          "sha256": "26d4d88dd834ae967cb4d3c68cf1ad3ccd9890ea34ac64e3d43ae562c806876a"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/eval.sh",
+          "bytes": 534,
+          "sha256": "a9c061e15c7273dacc7b70e33e849b2f6b4094f39901b689d9a1f8addfc9e6dd"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/metrics.py",
+          "bytes": 1186,
+          "sha256": "f2d267cf152fa3e03dd282069472c13cbf179d78fc48830c61252d824be01e31"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/run_worker.sh",
+          "bytes": 442,
+          "sha256": "0a6d896a91835c2d6579c98db938ac8cfe5bfa5a659e06ffea6c293668abd867"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/artifacts/task.txt",
+          "bytes": 763,
+          "sha256": "9055a66e09c73865c92b45ac8458665033f374e4806e0c6140745f3187ea1439"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/events.jsonl",
+          "bytes": 274,
+          "sha256": "79c20116cff5ae18c81c8f7b44bc2ec376e1be3e2bc1dd623983aac0fce39753"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/manifest.json",
+          "bytes": 1138,
+          "sha256": "c2b5e4bc646d128baa436163c1af31c4790a3f1e38d8a7dd666ed988cf8fb91e"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-triplet/results.jsonl",
+          "bytes": 688,
+          "sha256": "958aa2c67d434de7bbbdb8e117be39e711e8fcf33f776d3c6fb5a25d12c74936"
+        }
+      ]
+    },
+    "gold-memory-context-2026-12-04-hold": {
+      "status": "VERIFIED_HOLD_PRE_DISPATCH",
+      "manifest": {
+        "trial_id": "gold-memory-context-2026-12-04-hold",
+        "status": "HOLD_PRE_DISPATCH",
+        "created_at_utc": "2026-12-04T15:22:32Z",
+        "repository": "pavlosuperhero/aider",
+        "branch": "feat/issue-5-b1-d1",
+        "source_revision": "880ccc8f8c05664e58020a477f353f97eb6c7465",
+        "grace_revision": "c7140a2580c5c3422b73681f4479e76ef583ac4d",
+        "reused_bundle_reference": "/private/tmp/grace-triplet.p9VKBB/",
+        "reused_bundle_manifest_sha256": "a0bc858a13aefe2979d3123053ead9ac4416a217dd9f5834c9e7b315b346de40",
+        "reused_bundle_report_sha256": "046a7241c8a200ecac9c29e2d754b9339d5f95231025af2469d4c650ca57cb8a",
+        "memory_sha256": {
+          "facts.jsonl": "4efca2c866ca4a4046ccccef48681486bf6a90de809a9bb11bbec67e653131b9",
+          "episodes.jsonl": "77ed07ab162d3ffcbbab672943e8b583592c6fb3d66c7ddc5e5400a314c6d5f5",
+          "store.jsonl": "a977e6021aad86eba3d3d3da6c55c71c9e818023956709b7327b713b49ccf38e"
+        },
+        "candidate_families": {
+          "preferred": [
+            "R-004",
+            "R-015",
+            "R-019",
+            "R-022"
+          ],
+          "fallback": [
+            "R-014",
+            "R-023",
+            "R-025"
+          ],
+          "excluded": [
+            "R-017",
+            "R-034",
+            "Luna T1",
+            "Luna T2"
+          ]
+        },
+        "task": null,
+        "evaluator": null,
+        "gold_context_sha256": "5924d7dd6108e6ddf5f40dc2b7096cb9ead996e8b68c1a2c76ced38c1aaca045",
+        "acceptance_oracle": {
+          "status": "not_frozen",
+          "reference_behavior": null,
+          "baseline_failure": null,
+          "incomplete_implementations_rejected": 0
+        },
+        "workers": {
+          "requested_model": "GPT-5.6 Luna",
+          "requested_effort": "low",
+          "billing": "ChatGPT subscription only",
+          "effective_configuration": "not re-verified; no dispatch",
+          "usage_preflight": {
+            "plan": "plus",
+            "primary_window_percent_used": 86,
+            "primary_window_percent_remaining": 14,
+            "primary_window_minutes": 300,
+            "weekly_window_percent_used": 46,
+            "paid_credits": 0,
+            "ordinary_usage_allowed": true,
+            "observed_prior_triplet_primary_allowance_consumed_percentage_points": 23
+          },
+          "dispatch_count": 0
+        },
+        "hypotheses": {
+          "knowledge_utility": "HOLD",
+          "grace_delivery_workflow": "HOLD"
+        },
+        "limitations": [
+          "No challenge or evaluator was frozen.",
+          "No worker sessions or arms ran.",
+          "Usage-limit data exposes Codex account windows but does not independently verify effective worker model/effort.",
+          "This trial adds no outcome evidence."
+        ]
+      },
+      "integrity_checks": {
+        "gold_context_sha256": {
+          "expected": "5924d7dd6108e6ddf5f40dc2b7096cb9ead996e8b68c1a2c76ced38c1aaca045",
+          "actual": "5924d7dd6108e6ddf5f40dc2b7096cb9ead996e8b68c1a2c76ced38c1aaca045",
+          "match": true
+        },
+        "memory_facts_vs_current_repo": {
+          "expected": "4efca2c866ca4a4046ccccef48681486bf6a90de809a9bb11bbec67e653131b9",
+          "actual": "4efca2c866ca4a4046ccccef48681486bf6a90de809a9bb11bbec67e653131b9",
+          "match": true
+        },
+        "memory_episodes_vs_current_repo": {
+          "expected": "77ed07ab162d3ffcbbab672943e8b583592c6fb3d66c7ddc5e5400a314c6d5f5",
+          "actual": "77ed07ab162d3ffcbbab672943e8b583592c6fb3d66c7ddc5e5400a314c6d5f5",
+          "match": true
+        },
+        "memory_store_vs_current_repo": {
+          "expected": "a977e6021aad86eba3d3d3da6c55c71c9e818023956709b7327b713b49ccf38e",
+          "actual": "a977e6021aad86eba3d3d3da6c55c71c9e818023956709b7327b713b49ccf38e",
+          "match": true
+        }
+      },
+      "files": [
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-hold/GOLD_CONTEXT.json",
+          "bytes": 249,
+          "sha256": "5924d7dd6108e6ddf5f40dc2b7096cb9ead996e8b68c1a2c76ced38c1aaca045"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-hold/PROTOCOL.md",
+          "bytes": 3037,
+          "sha256": "892feafc9567eb3f622ac42c8ba056fd66b6b6041949ed391dcfcf39ebfa99f3"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-hold/REPORT.md",
+          "bytes": 1107,
+          "sha256": "5df9213553fc0497bb8e404645dd589f03ea407b3152bb64c6289754f29806c9"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-hold/events.jsonl",
+          "bytes": 570,
+          "sha256": "1673ac6a3fd057d04ad2e1707cd03737ef2f6147f614660eacb3433434a30a19"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-hold/manifest.json",
+          "bytes": 2409,
+          "sha256": "96a64263a08a5250c732e39424a39bacffba199b11dfda3d794c53f9c36c8fd6"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-hold/results.jsonl",
+          "bytes": 1323,
+          "sha256": "3cdf6726000b0a2f627fd043deb470da0bcc4ef75816a3e78b480a10f5686f4a"
+        }
+      ]
+    },
+    "gold-memory-context-2026-12-04-qwen-local": {
+      "status": "VERIFIED_PREFLIGHT_ONLY",
+      "files": [
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-qwen-local/preflight/acceptance-oracle-preflight.json",
+          "bytes": 1666,
+          "sha256": "23c95bf7c78c94eb29277f1d95ee0bc35bf82a2d897fa8cc4eac180efd46f1e4"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-qwen-local/preflight/aider-isolated-smoke.json",
+          "bytes": 422,
+          "sha256": "5811a0855c82290ac22f4e2bd8623e6c32f84fbd815da6145d00965423bf5ed5"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-qwen-local/preflight/aider-isolated-smoke.stderr.txt",
+          "bytes": 41,
+          "sha256": "dd7e4edb84ed0988e73d9fef5f031910be61df17b9bc3ca63a7eac522f1e5a4d"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-qwen-local/preflight/aider-isolated-smoke.stdout.txt",
+          "bytes": 665,
+          "sha256": "dd3bcd66a985662bc27b17387d93a3424617848b1eae0b056a235885d1b82a3e"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-qwen-local/preflight/aider-smoke.json",
+          "bytes": 918,
+          "sha256": "d59d129e4eaa2039f5c86316b226814bb5da93ffdf11cc4a48fdbcb8dbd9391d"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-qwen-local/preflight/aider-smoke.stderr.txt",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "trial-results/gold-memory-context-2026-12-04-qwen-local/preflight/aider-smoke.stdout.txt",
+          "bytes": 644,
+          "sha256": "79a5c8907248f72055ee6604c97d701cb05f62c157480f43181fb7c68414f2a2"
+        }
+      ]
+    },
+    "luna_t1_t2": {
+      "status": "REPORTED_UNVERIFIED",
+      "note": "No local raw transcripts found; historical tmp directories absent."
+    },
+    "haiku_r034": {
+      "status": "REPORTED_UNVERIFIED",
+      "note": "No local raw transcripts found; historical tmp directories absent."
+    },
+    "luna_r017": {
+      "status": "REPORTED_UNVERIFIED",
+      "note": "No local raw transcripts found; /private/tmp/grace-triplet.p9VKBB absent."
+    }
+  },
+  "other_trial_dirs_present": [
+    "trial-results/holdout",
+    "trial-results/issue5-fast-7ff8a62",
+    "trial-results/issue5-long-66e0df0",
+    "trial-results/issue5-long-a4b0a3a"
+  ]
+}
