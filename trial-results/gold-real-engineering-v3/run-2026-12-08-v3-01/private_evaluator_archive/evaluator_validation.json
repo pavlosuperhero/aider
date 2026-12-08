@@ -1,0 +1,70 @@
+{
+  "T1": {
+    "a_base_hidden_rc_nonzero": true,
+    "a_empty_patch_rejected": true,
+    "b_reference_hidden_pass": true,
+    "c_reference_regression_pass": true,
+    "c_reference_accepted": true,
+    "c_reference_eval_seconds": 19.06,
+    "d_mutations": {
+      "m1_trust_homonym": {
+        "accepted": false,
+        "reasons": [
+          "hidden_acceptance_failed"
+        ]
+      },
+      "m2_drop_incomplete": {
+        "accepted": false,
+        "reasons": [
+          "hidden_acceptance_failed"
+        ]
+      },
+      "m3_scope_violation": {
+        "accepted": false,
+        "reasons": [
+          "scope_violation:disallowed_probe.txt"
+        ]
+      },
+      "m4_reattach_reference_mention": {
+        "accepted": false,
+        "reasons": [
+          "hidden_acceptance_failed"
+        ]
+      }
+    }
+  },
+  "T2": {
+    "a_base_hidden_rc_nonzero": true,
+    "a_empty_patch_rejected": true,
+    "b_reference_hidden_pass": true,
+    "c_reference_regression_pass": true,
+    "c_reference_accepted": true,
+    "c_reference_eval_seconds": 86.9,
+    "d_mutations": {
+      "m1_aggregate_green_omits_node": {
+        "accepted": false,
+        "reasons": [
+          "hidden_acceptance_failed"
+        ]
+      },
+      "m2_ignore_snapshot_drift": {
+        "accepted": false,
+        "reasons": [
+          "hidden_acceptance_failed"
+        ]
+      },
+      "m3_scope_violation": {
+        "accepted": false,
+        "reasons": [
+          "scope_violation:disallowed_probe.txt"
+        ]
+      },
+      "m4_model_narrative_promotes": {
+        "accepted": false,
+        "reasons": [
+          "hidden_acceptance_failed"
+        ]
+      }
+    }
+  }
+}

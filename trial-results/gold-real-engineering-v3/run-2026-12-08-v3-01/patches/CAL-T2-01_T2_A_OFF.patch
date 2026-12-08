@@ -1,0 +1,1267 @@
+diff --git a/aider/args.py b/aider/args.py
+index 7d19d9a..6d51c8a 100644
+--- a/aider/args.py
++++ b/aider/args.py
+@@ -216,6 +216,13 @@ def get_parser(default_config_files, git_root):
+         ),
+     ).complete = shtab.FILE
+ 
++    group.add_argument(
++        "--session-memory",
++        action=argparse.BooleanOptionalAction,
++        default=False,
++        help="Enable opt-in session working memory checkpoint/resume (default: False)",
++    )
++
+     group = parser.add_argument_group("TDD workflow (opt-in)")
+     group.add_argument(
+         "--tdd",
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 601a035..54879aa 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -219,6 +219,7 @@ class Coder:
+                 facts_file=from_coder.facts_file,
+                 chat_history_file=from_coder.chat_history_file,
+                 facts_store=from_coder.facts_store,
++                session_memory=from_coder.session_memory,
+                 read_only_ranges=list(from_coder.read_only_ranges),
+             )
+             use_kwargs.update(update)  # override to complete the switch
+@@ -410,6 +411,7 @@ class Coder:
+         facts_store=None,
+         read_only_ranges=None,
+         auto_add_file_mentions=True,
++        session_memory=False,
+     ):
+         if local_callers_mode not in ("passive", "contract"):
+             raise ValueError(
+@@ -437,6 +439,9 @@ class Coder:
+         self.local_caller_finder = local_caller_finder
+         self.read_range_reader = read_range_reader
+         self.facts_enabled = bool(facts)
++        self.session_memory = bool(session_memory)
++        self._session_memory_manager = None
++        self._session_state = None
+         self.facts_db = facts_db
+         self.facts_file = facts_file
+         self.chat_history_file = (
+@@ -4065,3 +4070,53 @@ class Coder:
+             line_plural = "line" if num_lines == 1 else "lines"
+             self.io.tool_output(f"Added {num_lines} {line_plural} of output to the chat.")
+             return accumulated_output
++
++    def _current_head_commit(self):
++        if self.repo is None:
++            return ""
++        try:
++            return self.repo.get_head_commit_sha() or ""
++        except Exception:
++            return ""
++
++    def _get_session_memory_manager(self):
++        if self._session_memory_manager is None:
++            from pathlib import Path
++            from aider.session_memory import JsonSessionStore, SessionMemoryManager
++
++            store = JsonSessionStore(Path(self.root) / ".aider.sessions")
++            self._session_memory_manager = SessionMemoryManager(
++                self.root,
++                store,
++                head_commit=self._current_head_commit(),
++            )
++        return self._session_memory_manager
++
++    def checkpoint_session_state(self, *, goal: str = "", session_id: str | None = None):
++        if not self.session_memory:
++            return None
++        from dataclasses import replace
++
++        manager = self._get_session_memory_manager()
++        if self._session_state is None or (
++            session_id is not None and self._session_state.session_id != session_id
++        ):
++            state = manager.create_session(goal=goal, session_id=session_id)
++        else:
++            state = self._session_state
++            if goal and goal != state.goal:
++                state = replace(state, goal=goal)
++        self._session_state = manager.checkpoint(state)
++        return self._session_state
++
++    def resume_session_state(self, session_id: str):
++        if not self.session_memory:
++            return None
++        manager = self._get_session_memory_manager()
++        result = manager.resume(
++            session_id,
++            current_head_commit=self._current_head_commit(),
++        )
++        if result.status == "OK" and result.state is not None:
++            self._session_state = result.state
++        return result
+diff --git a/aider/main.py b/aider/main.py
+index c39d849..3e0db63 100644
+--- a/aider/main.py
++++ b/aider/main.py
+@@ -1401,6 +1401,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
+             fnames=fnames,
+             read_only_fnames=read_only_fnames,
+             auto_add_file_mentions=args.auto_add_file_mentions,
++            session_memory=args.session_memory,
+             local_callers=args.local_callers,
+             local_callers_hint=args.local_callers_hint,
+             local_callers_mode=args.local_callers_mode,
+diff --git a/aider/session_memory.py b/aider/session_memory.py
+new file mode 100644
+index 0000000..bcc3b9c
+--- /dev/null
++++ b/aider/session_memory.py
+@@ -0,0 +1,774 @@
++"""Opt-in Session Working Memory: bounded checkpoint/resume and verification-state tracking."""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import re
++import tempfile
++import uuid
++from dataclasses import dataclass, replace
++from datetime import datetime, timezone
++from pathlib import Path
++from typing import Literal, Protocol
++
++from aider.hooks import TestRunObservation
++
++ObservationStatus = Literal["VERIFIED", "HYPOTHESIS", "STALE"]
++SessionStatus = Literal["IN_PROGRESS", "BLOCKED", "VERIFIED", "ABANDONED"]
++LoadStatus = Literal["OK", "NOT_FOUND", "CORRUPT", "WORKTREE_MISMATCH", "UNAVAILABLE"]
++
++SCHEMA_VERSION = 1
++
++_VALID_OBSERVATION_STATUSES: frozenset[str] = frozenset({"VERIFIED", "HYPOTHESIS", "STALE"})
++_VALID_SESSION_STATUSES: frozenset[str] = frozenset(
++    {"IN_PROGRESS", "BLOCKED", "VERIFIED", "ABANDONED"}
++)
++_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
++_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
++_FAILED_LINE_RE = re.compile(r"^(?:FAILED|ERROR)\s+(.+?)(?:\s+-\s+.*)?$")
++_PASSED_PREFIX_RE = re.compile(r"^PASSED\s+(.+)$")
++_PASSED_VERBOSE_RE = re.compile(r"^([^\s]+::[^\s]+)\s+PASSED(?:\s+\[\s*\d+%\])?$")
++
++
++def _utc_now_iso() -> str:
++    return datetime.now(timezone.utc).isoformat()
++
++
++def is_valid_session_id(session_id: object) -> bool:
++    """Return True if session_id is a safe, single-component identifier."""
++    if not isinstance(session_id, str) or not session_id:
++        return False
++    if ".." in session_id or "/" in session_id or "\\" in session_id or "\x00" in session_id:
++        return False
++    return _SESSION_ID_RE.match(session_id) is not None
++
++
++def _validate_session_id(session_id: object) -> str:
++    if not is_valid_session_id(session_id):
++        raise ValueError(f"Unsafe or invalid session_id: {session_id!r}")
++    return str(session_id)
++
++
++def _sha256_bytes(data: bytes) -> str:
++    return hashlib.sha256(data).hexdigest()
++
++
++def _resolve_under_root(repo_root: Path, path_str: str) -> tuple[Path, str]:
++    """Resolve a path under repo_root; raise ValueError if it escapes repo_root."""
++    if not isinstance(path_str, str) or not path_str.strip() or "\x00" in path_str:
++        raise ValueError(f"Invalid source path: {path_str!r}")
++    candidate = Path(path_str)
++    if not candidate.is_absolute():
++        candidate = repo_root / candidate
++    resolved_root = repo_root.resolve()
++    resolved_target = candidate.resolve()
++    if not resolved_target.is_relative_to(resolved_root):
++        raise ValueError(f"Path {path_str!r} escapes repository root {repo_root}")
++    rel = resolved_target.relative_to(resolved_root).as_posix()
++    return resolved_target, rel
++
++
++def _extract_failed_nodes(output: str) -> tuple[str, ...]:
++    cleaned = _ANSI_RE.sub("", output or "")
++    nodes: list[str] = []
++    seen: set[str] = set()
++    for raw_line in cleaned.splitlines():
++        match = _FAILED_LINE_RE.match(raw_line.strip())
++        if match:
++            node = match.group(1).strip()
++            if node and node not in seen:
++                seen.add(node)
++                nodes.append(node)
++    return tuple(nodes)
++
++
++def _extract_passed_nodes(output: str) -> set[str]:
++    cleaned = _ANSI_RE.sub("", output or "")
++    passed: set[str] = set()
++    for raw_line in cleaned.splitlines():
++        line = raw_line.strip()
++        m_prefix = _PASSED_PREFIX_RE.match(line)
++        if m_prefix:
++            passed.add(m_prefix.group(1).strip())
++            continue
++        m_verbose = _PASSED_VERBOSE_RE.match(line)
++        if m_verbose:
++            passed.add(m_verbose.group(1).strip())
++    return passed
++
++
++def _merge_unique(existing: tuple[str, ...], additions: tuple[str, ...]) -> tuple[str, ...]:
++    merged = list(existing)
++    seen = set(existing)
++    for item in additions:
++        if item not in seen:
++            seen.add(item)
++            merged.append(item)
++    return tuple(merged)
++
++
++def _output_excerpt(output: str, max_chars: int = 400) -> str:
++    cleaned = _ANSI_RE.sub("", output or "").strip()
++    if len(cleaned) <= max_chars:
++        return cleaned
++    return cleaned[-max_chars:]
++
++
++@dataclass(frozen=True)
++class SessionObservation:
++    """Single provenance-tracked observation or claim in working memory."""
++
++    claim: str
++    provenance: str
++    status: ObservationStatus = "HYPOTHESIS"
++    source_path: str | None = None
++    source_hash: str | None = None
++    recorded_at: str = ""
++
++
++@dataclass(frozen=True)
++class FailedAttempt:
++    """Record of a failed verification or test attempt."""
++
++    attempt: str
++    command: str
++    exit_code: int
++    failing_nodes: tuple[str, ...] = ()
++    candidate_sha256: str | None = None
++    evidence: str = ""
++    recorded_at: str = ""
++
++
++@dataclass(frozen=True)
++class SessionState:
++    """Immutable snapshot of working memory for a single coding session."""
++
++    schema_version: int = SCHEMA_VERSION
++    session_id: str = ""
++    repo_identity: str = ""
++    base_commit: str = ""
++    head_commit: str = ""
++    goal: str = ""
++    status: SessionStatus = "IN_PROGRESS"
++    observations: tuple[SessionObservation, ...] = ()
++    decisions: tuple[str, ...] = ()
++    failed_attempts: tuple[FailedAttempt, ...] = ()
++    unresolved_failing_nodes: tuple[str, ...] = ()
++    pending_checks: tuple[str, ...] = ()
++    verified_candidate_sha256: str | None = None
++    last_checkpoint_at: str = ""
++
++
++@dataclass(frozen=True)
++class SessionLoadResult:
++    """Outcome of loading/resuming a session; state is always None when status != 'OK'."""
++
++    status: LoadStatus
++    state: SessionState | None = None
++    reason: str = ""
++
++    def __post_init__(self) -> None:
++        if self.status != "OK" and self.state is not None:
++            raise ValueError(
++                f"SessionLoadResult invariant violated: state must be None when status={self.status!r}"
++            )
++
++
++class SessionMemoryStore(Protocol):
++    """Pure persistence port for session working memory."""
++
++    def save(self, state: SessionState) -> None: ...
++
++    def load(self, session_id: str) -> SessionLoadResult: ...
++
++    def delete(self, session_id: str) -> bool: ...
++
++
++class InMemorySessionStore:
++    """In-memory SessionMemoryStore adapter for tests and ephemeral sessions."""
++
++    def __init__(self) -> None:
++        self._sessions: dict[str, SessionState] = {}
++
++    def save(self, state: SessionState) -> None:
++        sid = _validate_session_id(state.session_id)
++        self._sessions[sid] = state
++
++    def load(self, session_id: str) -> SessionLoadResult:
++        if not is_valid_session_id(session_id):
++            return SessionLoadResult(status="UNAVAILABLE", state=None, reason="Invalid session_id")
++        state = self._sessions.get(session_id)
++        if state is None:
++            return SessionLoadResult(status="NOT_FOUND", state=None, reason="Session not found")
++        return SessionLoadResult(status="OK", state=state)
++
++    def delete(self, session_id: str) -> bool:
++        if not is_valid_session_id(session_id):
++            return False
++        return self._sessions.pop(session_id, None) is not None
++
++
++def _serialize_state(state: SessionState) -> dict:
++    return {
++        "schema_version": state.schema_version,
++        "session_id": state.session_id,
++        "repo_identity": state.repo_identity,
++        "base_commit": state.base_commit,
++        "head_commit": state.head_commit,
++        "goal": state.goal,
++        "status": state.status,
++        "observations": [
++            {
++                "claim": o.claim,
++                "provenance": o.provenance,
++                "status": o.status,
++                "source_path": o.source_path,
++                "source_hash": o.source_hash,
++                "recorded_at": o.recorded_at,
++            }
++            for o in state.observations
++        ],
++        "decisions": list(state.decisions),
++        "failed_attempts": [
++            {
++                "attempt": f.attempt,
++                "command": f.command,
++                "exit_code": f.exit_code,
++                "failing_nodes": list(f.failing_nodes),
++                "candidate_sha256": f.candidate_sha256,
++                "evidence": f.evidence,
++                "recorded_at": f.recorded_at,
++            }
++            for f in state.failed_attempts
++        ],
++        "unresolved_failing_nodes": list(state.unresolved_failing_nodes),
++        "pending_checks": list(state.pending_checks),
++        "verified_candidate_sha256": state.verified_candidate_sha256,
++        "last_checkpoint_at": state.last_checkpoint_at,
++    }
++
++
++def _require_str(value: object, field: str) -> str:
++    if not isinstance(value, str):
++        raise ValueError(f"Field {field!r} must be a string")
++    return value
++
++
++def _require_optional_str(value: object, field: str) -> str | None:
++    if value is not None and not isinstance(value, str):
++        raise ValueError(f"Field {field!r} must be a string or null")
++    return value
++
++
++def _require_str_tuple(value: object, field: str) -> tuple[str, ...]:
++    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
++        raise ValueError(f"Field {field!r} must be a list of strings")
++    return tuple(value)
++
++
++def _deserialize_state(data: object, expected_session_id: str) -> SessionState:
++    if not isinstance(data, dict):
++        raise ValueError("Root JSON value must be an object")
++
++    schema_version = data.get("schema_version")
++    if isinstance(schema_version, bool) or schema_version != SCHEMA_VERSION:
++        raise ValueError(f"Unsupported schema_version: {schema_version!r}")
++
++    session_id = _require_str(data.get("session_id"), "session_id")
++    if session_id != expected_session_id or not is_valid_session_id(session_id):
++        raise ValueError("session_id mismatch or invalid")
++
++    status = _require_str(data.get("status"), "status")
++    if status not in _VALID_SESSION_STATUSES:
++        raise ValueError(f"Invalid session status: {status!r}")
++
++    raw_obs = data.get("observations", [])
++    if not isinstance(raw_obs, list):
++        raise ValueError("observations must be a list")
++    observations: list[SessionObservation] = []
++    for item in raw_obs:
++        if not isinstance(item, dict):
++            raise ValueError("Each observation must be an object")
++        obs_status = _require_str(item.get("status", "HYPOTHESIS"), "observations[].status")
++        if obs_status not in _VALID_OBSERVATION_STATUSES:
++            raise ValueError(f"Invalid observation status: {obs_status!r}")
++        observations.append(
++            SessionObservation(
++                claim=_require_str(item.get("claim"), "observations[].claim"),
++                provenance=_require_str(item.get("provenance"), "observations[].provenance"),
++                status=obs_status,  # type: ignore[arg-type]
++                source_path=_require_optional_str(
++                    item.get("source_path"), "observations[].source_path"
++                ),
++                source_hash=_require_optional_str(
++                    item.get("source_hash"), "observations[].source_hash"
++                ),
++                recorded_at=_require_str(
++                    item.get("recorded_at", ""), "observations[].recorded_at"
++                ),
++            )
++        )
++
++    raw_failed = data.get("failed_attempts", [])
++    if not isinstance(raw_failed, list):
++        raise ValueError("failed_attempts must be a list")
++    failed_attempts: list[FailedAttempt] = []
++    for item in raw_failed:
++        if not isinstance(item, dict):
++            raise ValueError("Each failed_attempt must be an object")
++        exit_code = item.get("exit_code")
++        if isinstance(exit_code, bool) or not isinstance(exit_code, int):
++            raise ValueError("failed_attempts[].exit_code must be an integer")
++        failed_attempts.append(
++            FailedAttempt(
++                attempt=_require_str(item.get("attempt"), "failed_attempts[].attempt"),
++                command=_require_str(item.get("command"), "failed_attempts[].command"),
++                exit_code=exit_code,
++                failing_nodes=_require_str_tuple(
++                    item.get("failing_nodes", []), "failed_attempts[].failing_nodes"
++                ),
++                candidate_sha256=_require_optional_str(
++                    item.get("candidate_sha256"), "failed_attempts[].candidate_sha256"
++                ),
++                evidence=_require_str(
++                    item.get("evidence", ""), "failed_attempts[].evidence"
++                ),
++                recorded_at=_require_str(
++                    item.get("recorded_at", ""), "failed_attempts[].recorded_at"
++                ),
++            )
++        )
++
++    return SessionState(
++        schema_version=SCHEMA_VERSION,
++        session_id=session_id,
++        repo_identity=_require_str(data.get("repo_identity"), "repo_identity"),
++        base_commit=_require_str(data.get("base_commit"), "base_commit"),
++        head_commit=_require_str(data.get("head_commit"), "head_commit"),
++        goal=_require_str(data.get("goal"), "goal"),
++        status=status,  # type: ignore[arg-type]
++        observations=tuple(observations),
++        decisions=_require_str_tuple(data.get("decisions", []), "decisions"),
++        failed_attempts=tuple(failed_attempts),
++        unresolved_failing_nodes=_require_str_tuple(
++            data.get("unresolved_failing_nodes", []), "unresolved_failing_nodes"
++        ),
++        pending_checks=_require_str_tuple(data.get("pending_checks", []), "pending_checks"),
++        verified_candidate_sha256=_require_optional_str(
++            data.get("verified_candidate_sha256"), "verified_candidate_sha256"
++        ),
++        last_checkpoint_at=_require_str(
++            data.get("last_checkpoint_at", ""), "last_checkpoint_at"
++        ),
++    )
++
++
++class JsonSessionStore:
++    """Atomic local JSON persistence for session working memory."""
++
++    def __init__(self, base_dir: Path | str) -> None:
++        self.base_dir = Path(base_dir)
++
++    def _target_path(self, session_id: str) -> Path:
++        return self.base_dir / f"{session_id}.json"
++
++    def _is_within_base_dir(self, path: Path) -> bool:
++        try:
++            resolved_base = self.base_dir.resolve()
++            resolved_path = path.resolve()
++        except OSError:
++            return False
++        return resolved_path.is_relative_to(resolved_base)
++
++    def save(self, state: SessionState) -> None:
++        sid = _validate_session_id(state.session_id)
++        self.base_dir.mkdir(parents=True, exist_ok=True)
++        target = self._target_path(sid)
++        if (target.is_symlink() or target.exists()) and not self._is_within_base_dir(target):
++            raise ValueError(f"Target session path escapes base_dir: {target}")
++
++        payload = json.dumps(_serialize_state(state), indent=2, sort_keys=True)
++        tmp_path: str | None = None
++        try:
++            with tempfile.NamedTemporaryFile(
++                mode="w",
++                encoding="utf-8",
++                dir=self.base_dir,
++                prefix=f".{sid}.",
++                suffix=".tmp",
++                delete=False,
++            ) as handle:
++                tmp_path = handle.name
++                handle.write(payload)
++                handle.flush()
++                os.fsync(handle.fileno())
++            os.replace(tmp_path, target)
++            tmp_path = None
++        finally:
++            if tmp_path is not None:
++                try:
++                    os.unlink(tmp_path)
++                except OSError:
++                    pass
++
++    def load(self, session_id: str) -> SessionLoadResult:
++        if not is_valid_session_id(session_id):
++            return SessionLoadResult(status="UNAVAILABLE", state=None, reason="Invalid session_id")
++
++        if not self.base_dir.exists():
++            return SessionLoadResult(
++                status="NOT_FOUND", state=None, reason="Session directory does not exist"
++            )
++
++        target = self._target_path(session_id)
++        if target.is_symlink() and not self._is_within_base_dir(target):
++            return SessionLoadResult(
++                status="UNAVAILABLE", state=None, reason="Session symlink escapes base_dir"
++            )
++
++        if not target.exists():
++            return SessionLoadResult(
++                status="NOT_FOUND", state=None, reason="Session file not found"
++            )
++
++        if not self._is_within_base_dir(target):
++            return SessionLoadResult(
++                status="UNAVAILABLE", state=None, reason="Session path escapes base_dir"
++            )
++
++        try:
++            raw_text = target.read_text(encoding="utf-8")
++        except (OSError, UnicodeDecodeError) as exc:
++            return SessionLoadResult(status="UNAVAILABLE", state=None, reason=str(exc))
++
++        try:
++            parsed = json.loads(raw_text)
++        except json.JSONDecodeError as exc:
++            return SessionLoadResult(
++                status="CORRUPT", state=None, reason=f"Malformed JSON: {exc}"
++            )
++
++        try:
++            state = _deserialize_state(parsed, expected_session_id=session_id)
++        except ValueError as exc:
++            return SessionLoadResult(
++                status="CORRUPT", state=None, reason=f"Schema mismatch: {exc}"
++            )
++
++        return SessionLoadResult(status="OK", state=state)
++
++    def delete(self, session_id: str) -> bool:
++        if not is_valid_session_id(session_id):
++            return False
++        target = self._target_path(session_id)
++        if not self._is_within_base_dir(target) and not target.is_symlink():
++            return False
++        if target.is_symlink() and not self._is_within_base_dir(target):
++            return False
++        try:
++            target.unlink()
++            return True
++        except FileNotFoundError:
++            return False
++
++
++class SessionMemoryManager:
++    """Coordinator for bounded, provenance-aware session working memory."""
++
++    def __init__(
++        self,
++        repo_root: Path | str,
++        store: SessionMemoryStore,
++        *,
++        repo_identity: str | None = None,
++        head_commit: str = "",
++        max_failed_attempts: int = 10,
++        max_observations: int = 50,
++    ) -> None:
++        self.repo_root = Path(repo_root).resolve()
++        self.store = store
++        self.repo_identity = (
++            repo_identity if repo_identity is not None else str(self.repo_root)
++        )
++        self.head_commit = head_commit
++        self.max_failed_attempts = max(0, int(max_failed_attempts))
++        self.max_observations = max(0, int(max_observations))
++
++    def _bound_observations(
++        self, observations: tuple[SessionObservation, ...]
++    ) -> tuple[SessionObservation, ...]:
++        if self.max_observations == 0:
++            return ()
++        return observations[-self.max_observations :]
++
++    def _bound_failed_attempts(
++        self, attempts: tuple[FailedAttempt, ...]
++    ) -> tuple[FailedAttempt, ...]:
++        if self.max_failed_attempts == 0:
++            return ()
++        return attempts[-self.max_failed_attempts :]
++
++    def create_session(
++        self,
++        goal: str,
++        *,
++        session_id: str | None = None,
++        base_commit: str | None = None,
++    ) -> SessionState:
++        sid = (
++            f"session-{uuid.uuid4().hex[:12]}"
++            if session_id is None
++            else _validate_session_id(session_id)
++        )
++        base = self.head_commit if base_commit is None else base_commit
++        state = SessionState(
++            schema_version=SCHEMA_VERSION,
++            session_id=sid,
++            repo_identity=self.repo_identity,
++            base_commit=base,
++            head_commit=self.head_commit,
++            goal=goal,
++            status="IN_PROGRESS",
++            last_checkpoint_at=_utc_now_iso(),
++        )
++        self.store.save(state)
++        return state
++
++    def checkpoint(self, state: SessionState) -> SessionState:
++        bounded = replace(
++            state,
++            observations=self._bound_observations(state.observations),
++            failed_attempts=self._bound_failed_attempts(state.failed_attempts),
++            last_checkpoint_at=_utc_now_iso(),
++        )
++        self.store.save(bounded)
++        return bounded
++
++    def _is_observation_file_stale(self, obs: SessionObservation) -> bool:
++        if obs.source_path is None:
++            return False
++        try:
++            resolved, _ = _resolve_under_root(self.repo_root, obs.source_path)
++            current_hash = _sha256_bytes(resolved.read_bytes())
++        except (OSError, ValueError):
++            return True
++        return obs.source_hash != current_hash
++
++    def resume(
++        self,
++        session_id: str,
++        *,
++        current_head_commit: str | None = None,
++    ) -> SessionLoadResult:
++        if not is_valid_session_id(session_id):
++            return SessionLoadResult(status="UNAVAILABLE", state=None, reason="Invalid session_id")
++
++        loaded = self.store.load(session_id)
++        if loaded.status != "OK" or loaded.state is None:
++            return SessionLoadResult(
++                status=loaded.status, state=None, reason=loaded.reason
++            )
++
++        state = loaded.state
++        if state.repo_identity != self.repo_identity:
++            return SessionLoadResult(
++                status="WORKTREE_MISMATCH",
++                state=None,
++                reason=(
++                    f"Repository identity mismatch: expected {self.repo_identity!r}, "
++                    f"found {state.repo_identity!r}"
++                ),
++            )
++
++        effective_head = self.head_commit if current_head_commit is None else current_head_commit
++        head_changed = effective_head != state.head_commit
++        staleness_detected = head_changed
++
++        revalidated_obs: list[SessionObservation] = []
++        for obs in state.observations:
++            if (head_changed and obs.status == "VERIFIED") or self._is_observation_file_stale(obs):
++                if obs.status != "STALE":
++                    staleness_detected = True
++                revalidated_obs.append(replace(obs, status="STALE"))
++            else:
++                revalidated_obs.append(obs)
++
++        new_status = state.status
++        new_verified_sha = state.verified_candidate_sha256
++        if staleness_detected and state.status == "VERIFIED":
++            new_status = "BLOCKED" if state.unresolved_failing_nodes else "IN_PROGRESS"
++            new_verified_sha = None
++
++        updated = replace(
++            state,
++            status=new_status,
++            observations=tuple(revalidated_obs),
++            verified_candidate_sha256=new_verified_sha,
++        )
++        return SessionLoadResult(status="OK", state=updated)
++
++    def record_model_claim(
++        self,
++        state: SessionState,
++        claim: str,
++        *,
++        provenance: str = "model",
++    ) -> SessionState:
++        obs = SessionObservation(
++            claim=claim,
++            provenance=provenance,
++            status="HYPOTHESIS",
++            recorded_at=_utc_now_iso(),
++        )
++        return replace(
++            state,
++            observations=self._bound_observations(state.observations + (obs,)),
++        )
++
++    def record_observation(
++        self,
++        state: SessionState,
++        claim: str,
++        *,
++        provenance: str,
++        source_path: str | None = None,
++        verified: bool = False,
++    ) -> SessionState:
++        rel_path: str | None = None
++        source_hash: str | None = None
++        if source_path is not None:
++            resolved, rel_path = _resolve_under_root(self.repo_root, source_path)
++            source_hash = _sha256_bytes(resolved.read_bytes())
++
++        obs_status: ObservationStatus = "VERIFIED" if verified else "HYPOTHESIS"
++        obs = SessionObservation(
++            claim=claim,
++            provenance=provenance,
++            status=obs_status,
++            source_path=rel_path,
++            source_hash=source_hash,
++            recorded_at=_utc_now_iso(),
++        )
++        return replace(
++            state,
++            observations=self._bound_observations(state.observations + (obs,)),
++        )
++
++    def record_test_observation(
++        self,
++        state: SessionState,
++        observation: TestRunObservation,
++        *,
++        candidate_sha256: str,
++        current_candidate_sha256: str | None = None,
++        attempt_label: str = "",
++    ) -> SessionState:
++        now = _utc_now_iso()
++        if observation.exit_status != 0:
++            failing = _extract_failed_nodes(observation.output)
++            attempt = FailedAttempt(
++                attempt=attempt_label or f"attempt-{len(state.failed_attempts) + 1}",
++                command=observation.command,
++                exit_code=observation.exit_status,
++                failing_nodes=failing,
++                candidate_sha256=candidate_sha256,
++                evidence=_output_excerpt(observation.output),
++                recorded_at=now,
++            )
++            unresolved = _merge_unique(state.unresolved_failing_nodes, failing)
++            next_status: SessionStatus = (
++                "ABANDONED"
++                if state.status == "ABANDONED"
++                else ("BLOCKED" if unresolved else "IN_PROGRESS")
++            )
++            return replace(
++                state,
++                status=next_status,
++                failed_attempts=self._bound_failed_attempts(
++                    state.failed_attempts + (attempt,)
++                ),
++                unresolved_failing_nodes=unresolved,
++                verified_candidate_sha256=None,
++            )
++
++        drifted = (
++            current_candidate_sha256 is not None
++            and current_candidate_sha256 != candidate_sha256
++        )
++        if drifted:
++            downgraded: SessionStatus = (
++                "ABANDONED"
++                if state.status == "ABANDONED"
++                else ("BLOCKED" if state.unresolved_failing_nodes else "IN_PROGRESS")
++            )
++            return replace(
++                state,
++                status=downgraded,
++                verified_candidate_sha256=None,
++            )
++
++        passed_nodes = _extract_passed_nodes(observation.output)
++        remaining_unresolved = tuple(
++            node for node in state.unresolved_failing_nodes if node not in passed_nodes
++        )
++        if remaining_unresolved or state.pending_checks:
++            next_status = (
++                "ABANDONED"
++                if state.status == "ABANDONED"
++                else ("BLOCKED" if remaining_unresolved else "IN_PROGRESS")
++            )
++            return replace(
++                state,
++                status=next_status,
++                unresolved_failing_nodes=remaining_unresolved,
++                verified_candidate_sha256=None,
++            )
++
++        return replace(
++            state,
++            status="VERIFIED",
++            unresolved_failing_nodes=(),
++            verified_candidate_sha256=candidate_sha256,
++        )
++
++    def render_context_block(self, state: SessionState, *, max_chars: int = 2000) -> str:
++        if max_chars <= 0:
++            return ""
++
++        lines: list[str] = [
++            f"[Session Working Memory: {state.session_id} | status={state.status}]",
++            f"Goal: {state.goal}",
++            f"Head: {state.head_commit or '(none)'}",
++        ]
++        if state.unresolved_failing_nodes:
++            lines.append(
++                "Unresolved failing nodes: " + ", ".join(state.unresolved_failing_nodes)
++            )
++        if state.pending_checks:
++            lines.append("Pending checks: " + ", ".join(state.pending_checks))
++        if state.decisions:
++            lines.append("Decisions: " + "; ".join(state.decisions))
++        if state.observations:
++            lines.append("Observations:")
++            for obs in state.observations:
++                loc = f" ({obs.source_path})" if obs.source_path else ""
++                lines.append(f"- [{obs.status} | {obs.provenance}]{loc}: {obs.claim}")
++        if state.failed_attempts:
++            lines.append(f"Recent failed attempts: {len(state.failed_attempts)}")
++            last_fail = state.failed_attempts[-1]
++            lines.append(
++                f"- Last failure ({last_fail.attempt}, exit={last_fail.exit_code}): "
++                f"{last_fail.command}"
++            )
++
++        rendered = "\n".join(lines)
++        if len(rendered) <= max_chars:
++            return rendered
++        if max_chars <= 3:
++            return rendered[:max_chars]
++        return rendered[: max_chars - 3] + "..."
++
++    def forget(self, session_id: str) -> bool:
++        return self.store.delete(session_id)
+diff --git a/tests/basic/test_session_memory.py b/tests/basic/test_session_memory.py
+new file mode 100644
+index 0000000..15a1ea7
+--- /dev/null
++++ b/tests/basic/test_session_memory.py
+@@ -0,0 +1,367 @@
++import json
++import os
++from dataclasses import replace
++from pathlib import Path
++from unittest.mock import Mock
++
++import pytest
++
++from aider.args import get_parser
++from aider.coders import Coder
++from aider.hooks import TestRunObservation
++from aider.io import InputOutput
++from aider.models import Model
++from aider.session_memory import (
++    InMemorySessionStore,
++    JsonSessionStore,
++    SessionLoadResult,
++    SessionMemoryManager,
++    SessionState,
++)
++
++
++def test_session_load_result_invariant():
++    state = SessionState(session_id="s1", repo_identity="repo", goal="test")
++    ok = SessionLoadResult(status="OK", state=state)
++    assert ok.state is state
++
++    with pytest.raises(ValueError, match="state must be None"):
++        SessionLoadResult(status="NOT_FOUND", state=state)
++
++
++@pytest.mark.parametrize(
++    "bad_id",
++    ["", ".", "..", "../escape", "sub/dir", "sub\\dir", ".hidden", "bad\x00id"],
++)
++def test_json_store_rejects_unsafe_session_ids(tmp_path, bad_id):
++    store = JsonSessionStore(tmp_path)
++    state = SessionState(session_id=bad_id, repo_identity="repo", goal="goal")
++
++    with pytest.raises(ValueError, match="session_id"):
++        store.save(state)
++
++    loaded = store.load(bad_id)
++    assert loaded.status == "UNAVAILABLE"
++    assert loaded.state is None
++    assert store.delete(bad_id) is False
++
++
++def test_json_store_rejects_escaping_symlink(tmp_path):
++    sessions_dir = tmp_path / "sessions"
++    sessions_dir.mkdir()
++    outside = tmp_path / "outside.json"
++    outside.write_text("{}", encoding="utf-8")
++
++    link = sessions_dir / "escaped.json"
++    link.symlink_to(outside)
++
++    store = JsonSessionStore(sessions_dir)
++    loaded = store.load("escaped")
++    assert loaded.status == "UNAVAILABLE"
++    assert loaded.state is None
++
++    state = SessionState(session_id="escaped", repo_identity="repo", goal="goal")
++    with pytest.raises(ValueError, match="escapes base_dir"):
++        store.save(state)
++
++
++def test_json_store_fails_closed_on_corrupt_and_unreadable(tmp_path):
++    store = JsonSessionStore(tmp_path)
++
++    missing = store.load("missing-session")
++    assert missing.status == "NOT_FOUND"
++    assert missing.state is None
++
++    (tmp_path / "bad-json.json").write_text("{not valid json", encoding="utf-8")
++    corrupt = store.load("bad-json")
++    assert corrupt.status == "CORRUPT"
++    assert corrupt.state is None
++
++    (tmp_path / "bad-schema.json").write_text(
++        json.dumps({"schema_version": 999, "session_id": "bad-schema"}),
++        encoding="utf-8",
++    )
++    mismatch = store.load("bad-schema")
++    assert mismatch.status == "CORRUPT"
++    assert mismatch.state is None
++
++    unreadable = tmp_path / "unreadable.json"
++    unreadable.write_text("{}", encoding="utf-8")
++    unreadable.chmod(0o000)
++    try:
++        if os.geteuid() != 0:
++            res = store.load("unreadable")
++            assert res.status == "UNAVAILABLE"
++            assert res.state is None
++    finally:
++        unreadable.chmod(0o644)
++
++
++def test_manager_checkpoint_bounds_and_forget(tmp_path):
++    store = InMemorySessionStore()
++    mgr = SessionMemoryManager(
++        tmp_path,
++        store,
++        repo_identity="repo-1",
++        head_commit="abc123",
++        max_failed_attempts=2,
++        max_observations=3,
++    )
++
++    with pytest.raises(ValueError, match="session_id"):
++        mgr.create_session("goal", session_id="../bad")
++
++    s1 = mgr.create_session("goal-1", session_id="sess-1")
++    s2 = mgr.create_session("goal-2", session_id="sess-2")
++
++    for i in range(5):
++        s1 = mgr.record_model_claim(s1, f"claim-{i}")
++        s1 = mgr.record_test_observation(
++            s1,
++            TestRunObservation.create(
++                "pytest -q",
++                str(tmp_path),
++                1,
++                f"FAILED tests/test_a.py::test_{i} - assert False",
++            ),
++            candidate_sha256=f"sha-{i}",
++            attempt_label=f"run-{i}",
++        )
++
++    checkpointed = mgr.checkpoint(s1)
++    assert checkpointed.last_checkpoint_at
++    assert len(checkpointed.observations) == 3
++    assert [o.claim for o in checkpointed.observations] == ["claim-2", "claim-3", "claim-4"]
++    assert len(checkpointed.failed_attempts) == 2
++    assert [a.attempt for a in checkpointed.failed_attempts] == ["run-3", "run-4"]
++
++    assert mgr.forget("sess-1") is True
++    assert mgr.resume("sess-1").status == "NOT_FOUND"
++    assert mgr.resume("sess-2").status == "OK"
++
++
++def test_manager_resume_worktree_mismatch_and_staleness(tmp_path):
++    target_file = tmp_path / "app.py"
++    target_file.write_text("x = 1\n", encoding="utf-8")
++
++    store = JsonSessionStore(tmp_path / ".aider.sessions")
++    mgr = SessionMemoryManager(
++        tmp_path,
++        store,
++        repo_identity="worktree-A",
++        head_commit="commit-1",
++    )
++    state = mgr.create_session("Implement feature", session_id="s-stale")
++    state = mgr.record_observation(
++        state,
++        "app.py defines x=1",
++        provenance="file_read",
++        source_path="app.py",
++        verified=True,
++    )
++    state = replace(state, status="VERIFIED", verified_candidate_sha256="cand-1")
++    mgr.checkpoint(state)
++
++    # Worktree mismatch fails closed
++    other_mgr = SessionMemoryManager(
++        tmp_path,
++        store,
++        repo_identity="worktree-B",
++        head_commit="commit-1",
++    )
++    mismatch = other_mgr.resume("s-stale")
++    assert mismatch.status == "WORKTREE_MISMATCH"
++    assert mismatch.state is None
++
++    # Invalid session ID never raises on resume
++    invalid = mgr.resume("../outside")
++    assert invalid.status == "UNAVAILABLE"
++    assert invalid.state is None
++
++    # File byte change marks observation STALE and downgrades VERIFIED session
++    target_file.write_text("x = 2\n", encoding="utf-8")
++    resumed_file_changed = mgr.resume("s-stale")
++    assert resumed_file_changed.status == "OK"
++    assert resumed_file_changed.state is not None
++    assert resumed_file_changed.state.observations[0].status == "STALE"
++    assert resumed_file_changed.state.status == "IN_PROGRESS"
++    assert resumed_file_changed.state.verified_candidate_sha256 is None
++
++    # Restore file bytes, test head_commit drift
++    target_file.write_text("x = 1\n", encoding="utf-8")
++    resumed_head_changed = mgr.resume("s-stale", current_head_commit="commit-2")
++    assert resumed_head_changed.status == "OK"
++    assert resumed_head_changed.state is not None
++    assert resumed_head_changed.state.observations[0].status == "STALE"
++    assert resumed_head_changed.state.status == "IN_PROGRESS"
++    assert resumed_head_changed.state.verified_candidate_sha256 is None
++
++
++def test_record_observation_rejects_path_escape(tmp_path):
++    outside = tmp_path.parent / "outside_secret.txt"
++    outside.write_text("secret", encoding="utf-8")
++
++    mgr = SessionMemoryManager(tmp_path, InMemorySessionStore())
++    state = mgr.create_session("goal")
++    with pytest.raises(ValueError, match="escapes"):
++        mgr.record_observation(
++            state,
++            "outside",
++            provenance="read",
++            source_path="../outside_secret.txt",
++            verified=True,
++        )
++
++
++def test_model_claim_and_test_observation_verification_rules(tmp_path):
++    mgr = SessionMemoryManager(tmp_path, InMemorySessionStore())
++    state = mgr.create_session("Fix failing tests")
++
++    # Failing run records FailedAttempt and unresolved nodes
++    fail_obs = TestRunObservation.create(
++        "pytest -rA",
++        str(tmp_path),
++        1,
++        "FAILED tests/test_mod.py::test_one - AssertionError\n"
++        "FAILED tests/test_mod.py::test_two - ValueError\n",
++    )
++    state = mgr.record_test_observation(
++        state, fail_obs, candidate_sha256="cand-a", attempt_label="fail-1"
++    )
++    assert state.status == "BLOCKED"
++    assert state.unresolved_failing_nodes == (
++        "tests/test_mod.py::test_one",
++        "tests/test_mod.py::test_two",
++    )
++    assert state.verified_candidate_sha256 is None
++
++    # Model claim is strictly HYPOTHESIS and cannot promote or clear failures
++    state = mgr.record_model_claim(state, "All tests now pass")
++    assert state.observations[-1].status == "HYPOTHESIS"
++    assert state.status == "BLOCKED"
++    assert len(state.unresolved_failing_nodes) == 2
++
++    # Aggregate exit 0 without explicit PASSED for prior failures does NOT clear them
++    partial_pass = TestRunObservation.create(
++        "pytest -rA tests/test_mod.py::test_one",
++        str(tmp_path),
++        0,
++        "PASSED tests/test_mod.py::test_one\n1 passed in 0.01s\n",
++    )
++    state = mgr.record_test_observation(
++        state,
++        partial_pass,
++        candidate_sha256="cand-b",
++        current_candidate_sha256="cand-b",
++    )
++    assert state.unresolved_failing_nodes == ("tests/test_mod.py::test_two",)
++    assert state.status != "VERIFIED"
++    assert state.verified_candidate_sha256 is None
++
++    # Drifted candidate snapshot refuses promotion to VERIFIED even if all pass
++    all_pass = TestRunObservation.create(
++        "pytest -rA",
++        str(tmp_path),
++        0,
++        "PASSED tests/test_mod.py::test_one\n"
++        "PASSED tests/test_mod.py::test_two\n"
++        "2 passed in 0.02s\n",
++    )
++    drifted = mgr.record_test_observation(
++        state,
++        all_pass,
++        candidate_sha256="cand-b",
++        current_candidate_sha256="cand-c",
++    )
++    assert drifted.status != "VERIFIED"
++    assert drifted.verified_candidate_sha256 is None
++
++    # Matching candidate with all prior failures explicitly PASSED promotes to VERIFIED
++    verified = mgr.record_test_observation(
++        state,
++        all_pass,
++        candidate_sha256="cand-b",
++        current_candidate_sha256="cand-b",
++    )
++    assert verified.status == "VERIFIED"
++    assert verified.unresolved_failing_nodes == ()
++    assert verified.verified_candidate_sha256 == "cand-b"
++
++
++def test_render_context_block_bounds_and_labels(tmp_path):
++    mgr = SessionMemoryManager(tmp_path, InMemorySessionStore(), head_commit="deadbeef")
++    state = mgr.create_session("Render summary", session_id="s-render")
++    state = mgr.record_model_claim(state, "Maybe module X is broken")
++    state = replace(
++        state,
++        observations=state.observations
++        + (
++            replace(state.observations[0], status="STALE", claim="Old file hash"),
++        ),
++        unresolved_failing_nodes=("tests/test_x.py::test_fail",),
++        pending_checks=("mypy aider/",),
++    )
++
++    rendered = mgr.render_context_block(state, max_chars=2000)
++    assert len(rendered) <= 2000
++    assert "HYPOTHESIS" in rendered
++    assert "STALE" in rendered
++    assert "tests/test_x.py::test_fail" in rendered
++    assert "mypy aider/" in rendered
++
++    bounded = mgr.render_context_block(state, max_chars=60)
++    assert len(bounded) <= 60
++
++
++def test_args_and_coder_opt_in_integration(tmp_path, monkeypatch):
++    parser = get_parser([], None)
++    default_args = parser.parse_args([])
++    assert default_args.session_memory is False
++
++    enabled_args = parser.parse_args(["--session-memory"])
++    assert enabled_args.session_memory is True
++
++    disabled_args = parser.parse_args(["--session-memory", "--no-session-memory"])
++    assert disabled_args.session_memory is False
++
++    monkeypatch.chdir(tmp_path)
++    (tmp_path / "sample.py").write_text("a = 1\n", encoding="utf-8")
++
++    # Default off: no-op and no .aider.sessions directory
++    coder_off = Coder.create(
++        main_model=Model("gpt-3.5-turbo"),
++        fnames=["sample.py"],
++        io=InputOutput(yes=True, pretty=False, fancy_input=False),
++        use_git=False,
++        stream=False,
++        map_tokens=0,
++        detect_urls=False,
++    )
++    assert coder_off.session_memory is False
++    assert coder_off.checkpoint_session_state(goal="ignored") is None
++    assert coder_off.resume_session_state("any") is None
++    assert not (tmp_path / ".aider.sessions").exists()
++
++    # Opt-in on: checkpoints and resumes cleanly
++    coder_on = Coder.create(
++        main_model=Model("gpt-3.5-turbo"),
++        fnames=["sample.py"],
++        io=InputOutput(yes=True, pretty=False, fancy_input=False),
++        use_git=False,
++        stream=False,
++        map_tokens=0,
++        detect_urls=False,
++        session_memory=True,
++    )
++    coder_on.io.confirm_ask = Mock(return_value=True)
++    saved = coder_on.checkpoint_session_state(goal="Track work", session_id="coder-sess-1")
++    assert saved is not None
++    assert saved.session_id == "coder-sess-1"
++    assert saved.goal == "Track work"
++    assert (tmp_path / ".aider.sessions" / "coder-sess-1.json").is_file()
++
++    resumed = coder_on.resume_session_state("coder-sess-1")
++    assert resumed is not None
++    assert resumed.status == "OK"
++    assert resumed.state is not None
++    assert resumed.state.goal == "Track work"

@@ -1,0 +1,109 @@
+{
+  "note": "Verified agy stream-json CLI usage. total_tokens = input_tokens + output_tokens; thinking_tokens is a subset of output_tokens and cache_read_tokens is reported separately without double-counting. Billing route: Google AI Pro entitlement ($0 direct API billing).",
+  "stage_a_calibration": {
+    "sessions": 4,
+    "accepted": 3,
+    "input_tokens": 363417,
+    "output_tokens": 125163,
+    "thinking_tokens_subset_of_output": 64120,
+    "cache_read_tokens_separate": 3335475,
+    "total_tokens_in_plus_out": 488580,
+    "wall_seconds_sum": 818.59,
+    "eval_duration_seconds_sum": 208.19,
+    "tool_calls_sum": 127,
+    "file_reads_sum": 54,
+    "edits_sum": 23,
+    "visible_test_runs_sum": 13
+  },
+  "stage_b_total": {
+    "sessions": 6,
+    "accepted": 5,
+    "input_tokens": 768889,
+    "output_tokens": 222702,
+    "thinking_tokens_subset_of_output": 116439,
+    "cache_read_tokens_separate": 6574264,
+    "total_tokens_in_plus_out": 991591,
+    "wall_seconds_sum": 1217.72,
+    "eval_duration_seconds_sum": 114.32,
+    "tool_calls_sum": 208,
+    "file_reads_sum": 107,
+    "edits_sum": 44,
+    "visible_test_runs_sum": 20
+  },
+  "stage_b_by_arm": {
+    "A_OFF": {
+      "sessions": 2,
+      "accepted": 2,
+      "input_tokens": 295740,
+      "output_tokens": 70938,
+      "thinking_tokens_subset_of_output": 36941,
+      "cache_read_tokens_separate": 2328033,
+      "total_tokens_in_plus_out": 366678,
+      "wall_seconds_sum": 392.7,
+      "eval_duration_seconds_sum": 40.24,
+      "tool_calls_sum": 69,
+      "file_reads_sum": 32,
+      "edits_sum": 17,
+      "visible_test_runs_sum": 8
+    },
+    "B_GOLD_EPISODES": {
+      "sessions": 2,
+      "accepted": 2,
+      "input_tokens": 210964,
+      "output_tokens": 76637,
+      "thinking_tokens_subset_of_output": 40980,
+      "cache_read_tokens_separate": 2091195,
+      "total_tokens_in_plus_out": 287601,
+      "wall_seconds_sum": 410.82,
+      "eval_duration_seconds_sum": 35.31,
+      "tool_calls_sum": 68,
+      "file_reads_sum": 35,
+      "edits_sum": 13,
+      "visible_test_runs_sum": 5
+    },
+    "C_GOLD_EVIDENCE": {
+      "sessions": 2,
+      "accepted": 1,
+      "input_tokens": 262185,
+      "output_tokens": 75127,
+      "thinking_tokens_subset_of_output": 38518,
+      "cache_read_tokens_separate": 2155036,
+      "total_tokens_in_plus_out": 337312,
+      "wall_seconds_sum": 414.2,
+      "eval_duration_seconds_sum": 38.77,
+      "tool_calls_sum": 71,
+      "file_reads_sum": 40,
+      "edits_sum": 14,
+      "visible_test_runs_sum": 7
+    }
+  },
+  "all_coding_workers_total": {
+    "sessions": 10,
+    "accepted": 8,
+    "input_tokens": 1132306,
+    "output_tokens": 347865,
+    "thinking_tokens_subset_of_output": 180559,
+    "cache_read_tokens_separate": 9909739,
+    "total_tokens_in_plus_out": 1480171,
+    "wall_seconds_sum": 2036.31,
+    "eval_duration_seconds_sum": 322.51,
+    "tool_calls_sum": 335,
+    "file_reads_sum": 161,
+    "edits_sum": 67,
+    "visible_test_runs_sum": 33
+  },
+  "reviewer_carbon_pre_dispatch": {
+    "effective_model": "gemini-4-carbon-medium",
+    "conversation_id": "05807f76-2171-4d7a-bc8d-209488acd68c",
+    "wall_seconds": 229.55,
+    "usage": {
+      "input_tokens": 29049,
+      "output_tokens": 27136,
+      "thinking_tokens": 23102,
+      "cache_read_tokens": 0,
+      "total_tokens": 56185
+    }
+  },
+  "orchestrator_neon": "Current interactive Antigravity session (Gemini 4 Neon Medium); exact orchestrator token total not exposed to local CLI script.",
+  "rediscovery_status": "NOT_MEASURED (no independent ground-truth classifier separating necessary fresh-snapshot inspection from avoidable rediscovery without private chain-of-thought)."
+}

@@ -1,0 +1,1502 @@
+diff --git a/aider/args.py b/aider/args.py
+index 7d19d9a..e566275 100644
+--- a/aider/args.py
++++ b/aider/args.py
+@@ -185,6 +185,16 @@ def get_parser(default_config_files, git_root):
+         ),
+     )
+ 
++    group.add_argument(
++        "--edit-scope",
++        action=argparse.BooleanOptionalAction,
++        default=False,
++        help=(
++            "Enable opt-in EditScopeResolver to separate editable, reference, and test files "
++            "(default: False)"
++        ),
++    )
++
+     group.add_argument(
+         "--facts",
+         action=argparse.BooleanOptionalAction,
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 601a035..b8f6fa1 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -136,6 +136,8 @@ class Coder:
+     local_callers = False
+     local_callers_mode = "passive"
+     local_callers_hint = None
++    edit_scope = False
++    _active_edit_scope_plan = None
+     _local_caller_excerpts = ()
+     _local_caller_evidence_status = None
+     _local_caller_task = ""
+@@ -214,6 +216,7 @@ class Coder:
+                 local_callers_read_range=from_coder.local_callers_read_range,
+                 local_caller_finder=from_coder.local_caller_finder,
+                 read_range_reader=from_coder.read_range_reader,
++                edit_scope=from_coder.edit_scope,
+                 facts=from_coder.facts_enabled,
+                 facts_db=from_coder.facts_db,
+                 facts_file=from_coder.facts_file,
+@@ -403,6 +406,7 @@ class Coder:
+         local_callers_read_range=False,
+         local_caller_finder=None,
+         read_range_reader=None,
++        edit_scope=False,
+         facts=False,
+         facts_db=None,
+         facts_file=None,
+@@ -436,6 +440,8 @@ class Coder:
+         self.local_callers_read_range = bool(local_callers_read_range)
+         self.local_caller_finder = local_caller_finder
+         self.read_range_reader = read_range_reader
++        self.edit_scope = bool(edit_scope)
++        self._active_edit_scope_plan = None
+         self.facts_enabled = bool(facts)
+         self.facts_db = facts_db
+         self.facts_file = facts_file
+@@ -1072,6 +1078,39 @@ class Coder:
+             return getattr(cymbal_finder, "client", None)
+         return getattr(finder, "client", None)
+ 
++    def resolve_edit_scope(
++        self,
++        message,
++        *,
++        candidates=None,
++        manual_edit_overrides=(),
++        allow_promotion=False,
++        approved_paths=(),
++    ):
++        """Resolve an opt-in ``EditScopePlan`` when ``self.edit_scope`` is enabled."""
++        if not getattr(self, "edit_scope", False):
++            return None
++
++        from aider.edit_scope import EditScopeResolver
++
++        editable = [self.get_rel_fname(fname) for fname in self.abs_fnames]
++        candidate_pool = (
++            self.get_all_relative_files() if candidates is None else candidates
++        )
++        finder = getattr(self, "local_caller_finder", None)
++        resolver = EditScopeResolver(self.root, finder=finder)
++        plan = resolver.resolve(
++            message,
++            editable,
++            candidate_pool,
++            manual_edit_overrides=manual_edit_overrides,
++            read_only_paths=self.abs_read_only_fnames,
++            allow_promotion=allow_promotion,
++            approved_paths=approved_paths,
++        )
++        self._active_edit_scope_plan = plan
++        return plan
++
+     def _find_local_callers(self, task):
+         from dataclasses import replace
+         from aider.local_callers import CallerEvidenceReport, find_related_callers
+@@ -3260,6 +3299,19 @@ class Coder:
+         mentioned_rel_fnames = self.get_file_mentions(scan_content)
+ 
+         new_mentions = mentioned_rel_fnames - self.ignore_mentions
++        if getattr(self, "edit_scope", False) is True:
++            plan = getattr(self, "_active_edit_scope_plan", None)
++            ref_paths = {
++                path.replace("\\", "/")
++                for path in (getattr(plan, "reference", None) or ())
++                if isinstance(path, str) and path
++            }
++            if ref_paths:
++                new_mentions = {
++                    path
++                    for path in new_mentions
++                    if path.replace("\\", "/") not in ref_paths
++                }
+         if has_edit_block or has_contract_marker:
+             attached_paths = set()
+             if getattr(self, "local_callers", False) is True:
+diff --git a/aider/edit_scope.py b/aider/edit_scope.py
+new file mode 100644
+index 0000000..41aae1b
+--- /dev/null
++++ b/aider/edit_scope.py
+@@ -0,0 +1,1032 @@
++"""Bounded, opt-in EditScopeResolver for separating editable, reference, and test files."""
++
++from __future__ import annotations
++
++import ast
++import re
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Iterable, Literal
++
++from aider.local_callers import (
++    CallerEvidenceResult,
++    CallerExcerpt,
++    CallerFinder,
++    discover_related_callers,
++    is_c_cpp_macro_name,
++    is_test_path,
++    select_target_definitions,
++)
++
++ScopeStatus = Literal["NO_EVIDENCE", "INCOMPLETE", "COMPLETE_WITHIN_SCOPE"]
++ScopeRole = Literal["EDIT", "REFERENCE", "TEST"]
++
++_TASK_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
++_MAX_TRANSITIVE_HOPS = 4
++
++
++def _dedupe_str(items: Iterable[str]) -> tuple[str, ...]:
++    seen: dict[str, None] = {}
++    for item in items:
++        text = str(item).strip()
++        if text and text not in seen:
++            seen[text] = None
++    return tuple(seen)
++
++
++def _validate_repo_path(resolved_root: Path, raw_path: str) -> tuple[str | None, str | None]:
++    """Validate and normalize a path against ``resolved_root``.
++
++    Returns ``(normalized_posix_rel_path, rejection_reason)``.
++    Rejects ``..`` traversal, absolute paths outside ``resolved_root``, and
++    symlinks whose resolved target escapes ``resolved_root``.
++    """
++    text = str(raw_path).strip()
++    if not text:
++        return None, None
++
++    posix_text = text.replace("\\", "/")
++    path_obj = Path(posix_text)
++
++    if ".." in path_obj.parts:
++        return None, f"unsafe path rejected (parent traversal): {text}"
++
++    try:
++        if path_obj.is_absolute():
++            resolved_cand = path_obj.resolve()
++            if not resolved_cand.is_relative_to(resolved_root):
++                return None, f"unsafe path rejected (outside root): {text}"
++            rel = resolved_cand.relative_to(resolved_root).as_posix()
++            if rel == ".":
++                return None, f"unsafe path rejected (root directory): {text}"
++            return rel, None
++
++        candidate_abs = resolved_root / path_obj
++        resolved_cand = candidate_abs.resolve()
++        if not resolved_cand.is_relative_to(resolved_root):
++            return None, f"unsafe path rejected (symlink escapes root): {text}"
++        rel = path_obj.as_posix()
++        if rel == ".":
++            return None, f"unsafe path rejected (root directory): {text}"
++        return rel, None
++    except (OSError, ValueError):
++        return None, f"unsafe path rejected (unresolvable): {text}"
++
++
++@dataclass(frozen=True)
++class ScopeCandidate:
++    """Typed candidate classification record produced by ``EditScopeResolver``."""
++
++    path: str
++    role: ScopeRole
++    reason: str
++    verified: bool = False
++    symbols: tuple[str, ...] = ()
++    ambiguity: tuple[str, ...] = ()
++
++    def __post_init__(self) -> None:
++        if self.role not in ("EDIT", "REFERENCE", "TEST"):
++            raise ValueError(f"Unknown scope role: {self.role!r}")
++        object.__setattr__(self, "path", Path(self.path.replace("\\", "/")).as_posix())
++        object.__setattr__(self, "symbols", _dedupe_str(self.symbols))
++        object.__setattr__(self, "ambiguity", _dedupe_str(self.ambiguity))
++
++
++@dataclass(frozen=True)
++class EditScopePlan:
++    """Immutable scope plan separating ``EDIT``, ``REFERENCE``, and ``TEST`` files."""
++
++    status: ScopeStatus
++    edit: tuple[str, ...]
++    reference: tuple[str, ...]
++    test: tuple[str, ...]
++    candidates: tuple[ScopeCandidate, ...] = ()
++    ambiguity: tuple[str, ...] = ()
++    truncation: tuple[str, ...] = ()
++    limitations: tuple[str, ...] = ()
++    allow_edit: bool = True
++
++    def __post_init__(self) -> None:
++        if self.status not in ("NO_EVIDENCE", "INCOMPLETE", "COMPLETE_WITHIN_SCOPE"):
++            raise ValueError(f"Unknown scope status: {self.status!r}")
++        object.__setattr__(self, "edit", tuple(self.edit))
++        object.__setattr__(self, "reference", tuple(self.reference))
++        object.__setattr__(self, "test", tuple(self.test))
++        object.__setattr__(self, "candidates", tuple(self.candidates))
++        amb = _dedupe_str(self.ambiguity)
++        trunc = _dedupe_str(self.truncation)
++        lims = _dedupe_str((*self.limitations, *amb, *trunc))
++        object.__setattr__(self, "ambiguity", amb)
++        object.__setattr__(self, "truncation", trunc)
++        object.__setattr__(self, "limitations", lims)
++
++
++def _compute_status(
++    *,
++    reference: tuple[str, ...],
++    test: tuple[str, ...],
++    ambiguity: tuple[str, ...],
++    truncation: tuple[str, ...],
++    limitations: tuple[str, ...],
++) -> ScopeStatus:
++    if ambiguity or truncation or limitations:
++        return "INCOMPLETE"
++    if reference or test:
++        return "COMPLETE_WITHIN_SCOPE"
++    return "NO_EVIDENCE"
++
++
++@dataclass
++class _CallSite:
++    callee_name: str
++    receiver_name: str | None
++    dotted_chain: tuple[str, ...]
++    enclosing_func: str | None
++    enclosing_class: str | None
++    is_super_call: bool = False
++    is_instantiation_call: bool = False
++    line: int = 0
++
++
++@dataclass
++class _ParsedPyModule:
++    path: str
++    mod_names: tuple[str, ...]
++    defined_top_level: set[str] = field(default_factory=set)
++    defined_methods: dict[str, set[str]] = field(default_factory=dict)
++    class_bases: dict[str, list[str]] = field(default_factory=dict)
++    # local_name -> (resolved_source_path, imported_name_or_None_for_module)
++    from_imports: dict[str, tuple[str, str | None]] = field(default_factory=dict)
++    # dotted_module_prefix -> resolved_source_path
++    module_imports: dict[str, str] = field(default_factory=dict)
++    wildcard_imports: list[str] = field(default_factory=list)
++    # external/unresolved from-imports: local_name -> (module_str, orig_name)
++    external_from_imports: dict[str, tuple[str, str]] = field(default_factory=dict)
++    # module-level alias assignments: alias_name -> source_local_name
++    aliases: dict[str, str] = field(default_factory=dict)
++    calls: list[_CallSite] = field(default_factory=list)
++
++
++def _path_to_module_names(rel_path: str) -> tuple[str, ...]:
++    p = Path(rel_path)
++    if p.suffix != ".py":
++        return ()
++    parts = list(p.parts)
++    if parts[-1] == "__init__.py":
++        parts = parts[:-1]
++    else:
++        parts[-1] = p.stem
++    names: list[str] = []
++    if parts:
++        names.append(".".join(parts))
++        if parts[0] == "src" and len(parts) > 1:
++            names.append(".".join(parts[1:]))
++    return tuple(names)
++
++
++def _dotted_name(node: ast.AST) -> tuple[str, ...]:
++    if isinstance(node, ast.Name):
++        return (node.id,)
++    if isinstance(node, ast.Attribute):
++        prefix = _dotted_name(node.value)
++        if prefix:
++            return (*prefix, node.attr)
++    return ()
++
++
++class _PythonModuleIndex:
++    """Lightweight AST index for verifying Python imports, aliases, wrappers, and homonyms."""
++
++    def __init__(self, resolved_root: Path, paths: Iterable[str]) -> None:
++        self.resolved_root = resolved_root
++        self.mod_to_path: dict[str, str] = {}
++        self.raw_trees: dict[str, ast.Module] = {}
++        self.modules: dict[str, _ParsedPyModule] = {}
++
++        py_paths = sorted({p for p in paths if p.endswith(".py")})
++        for rel_path in py_paths:
++            mod_names = _path_to_module_names(rel_path)
++            for mod in mod_names:
++                self.mod_to_path.setdefault(mod, rel_path)
++
++        for rel_path in py_paths:
++            tree = self._parse_file(rel_path)
++            if tree is not None:
++                self.raw_trees[rel_path] = tree
++
++        for rel_path, tree in self.raw_trees.items():
++            self.modules[rel_path] = self._analyze_tree(rel_path, tree)
++
++    def _parse_file(self, rel_path: str) -> ast.Module | None:
++        try:
++            full = (self.resolved_root / rel_path).resolve()
++            if not full.is_relative_to(self.resolved_root) or not full.is_file():
++                return None
++            source = full.read_text(encoding="utf-8")
++            return ast.parse(source)
++        except (OSError, UnicodeError, SyntaxError, ValueError):
++            return None
++
++    def _resolve_import_from_module(
++        self, importer_path: str, module: str | None, level: int
++    ) -> str:
++        if level == 0:
++            return module or ""
++        p = Path(importer_path)
++        parts = list(p.parts)
++        if parts[-1] == "__init__.py":
++            pkg_parts = parts[:-1]
++        else:
++            pkg_parts = parts[:-1]
++        up = level - 1
++        if up > len(pkg_parts):
++            return ""
++        prefix = pkg_parts[: len(pkg_parts) - up]
++        if prefix and prefix[0] == "src" and len(prefix) > 1:
++            # Keep both src-prefixed and non-src resolution; mod_to_path has both.
++            pass
++        mod_parts = module.split(".") if module else []
++        return ".".join((*prefix, *mod_parts))
++
++    def _analyze_tree(self, rel_path: str, tree: ast.Module) -> _ParsedPyModule:
++        info = _ParsedPyModule(path=rel_path, mod_names=_path_to_module_names(rel_path))
++
++        # Collect top-level definitions and class structures
++        for stmt in tree.body:
++            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
++                if not is_c_cpp_macro_name(stmt.name):
++                    info.defined_top_level.add(stmt.name)
++            elif isinstance(stmt, ast.ClassDef):
++                info.defined_top_level.add(stmt.name)
++                bases: list[str] = []
++                for base in stmt.bases:
++                    dotted = _dotted_name(base)
++                    if dotted:
++                        bases.append(dotted[-1])
++                info.class_bases[stmt.name] = bases
++                methods: set[str] = set()
++                for item in stmt.body:
++                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
++                        methods.add(item.name)
++                info.defined_methods[stmt.name] = methods
++            elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
++                tgt = stmt.targets[0]
++                if isinstance(tgt, ast.Name) and isinstance(stmt.value, ast.Name):
++                    info.aliases[tgt.id] = stmt.value.id
++
++        # Walk all nodes for imports and call sites
++        self._walk_block(tree.body, info, enclosing_func=None, enclosing_class=None)
++        return info
++
++    def _walk_block(
++        self,
++        stmts: list[ast.stmt],
++        info: _ParsedPyModule,
++        *,
++        enclosing_func: str | None,
++        enclosing_class: str | None,
++    ) -> None:
++        for stmt in stmts:
++            if isinstance(stmt, ast.Import):
++                for alias in stmt.names:
++                    target_path = self.mod_to_path.get(alias.name)
++                    if target_path:
++                        if alias.asname:
++                            info.from_imports[alias.asname] = (target_path, None)
++                        else:
++                            info.module_imports[alias.name] = target_path
++            elif isinstance(stmt, ast.ImportFrom):
++                base_mod = self._resolve_import_from_module(
++                    info.path, stmt.module, stmt.level
++                )
++                if not base_mod and stmt.level > 0:
++                    # e.g. from . import foo at package root
++                    base_mod = ""
++                base_path = self.mod_to_path.get(base_mod) if base_mod else None
++                for alias in stmt.names:
++                    if alias.name == "*":
++                        if base_path:
++                            info.wildcard_imports.append(base_path)
++                        continue
++                    local_name = alias.asname or alias.name
++                    sub_mod = f"{base_mod}.{alias.name}" if base_mod else alias.name
++                    sub_path = self.mod_to_path.get(sub_mod)
++                    if sub_path is not None and base_path is None:
++                        info.from_imports[local_name] = (sub_path, None)
++                    elif base_path is not None:
++                        info.from_imports[local_name] = (base_path, alias.name)
++                    elif sub_path is not None:
++                        info.from_imports[local_name] = (sub_path, None)
++                    else:
++                        info.external_from_imports[local_name] = (base_mod, alias.name)
++
++            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
++                self._collect_calls_in_exprs(
++                    stmt, info, enclosing_func=stmt.name, enclosing_class=enclosing_class
++                )
++                self._walk_block(
++                    stmt.body, info, enclosing_func=stmt.name, enclosing_class=enclosing_class
++                )
++            elif isinstance(stmt, ast.ClassDef):
++                self._walk_block(
++                    stmt.body, info, enclosing_func=enclosing_func, enclosing_class=stmt.name
++                )
++            else:
++                self._collect_calls_in_exprs(
++                    stmt, info, enclosing_func=enclosing_func, enclosing_class=enclosing_class
++                )
++                for child_body_attr in ("body", "orelse", "finalbody"):
++                    sub = getattr(stmt, child_body_attr, None)
++                    if isinstance(sub, list):
++                        self._walk_block(
++                            sub,
++                            info,
++                            enclosing_func=enclosing_func,
++                            enclosing_class=enclosing_class,
++                        )
++                handlers = getattr(stmt, "handlers", None)
++                if isinstance(handlers, list):
++                    for h in handlers:
++                        if isinstance(getattr(h, "body", None), list):
++                            self._walk_block(
++                                h.body,
++                                info,
++                                enclosing_func=enclosing_func,
++                                enclosing_class=enclosing_class,
++                            )
++
++    def _collect_calls_in_exprs(
++        self,
++        node: ast.AST,
++        info: _ParsedPyModule,
++        *,
++        enclosing_func: str | None,
++        enclosing_class: str | None,
++    ) -> None:
++        # Walk expressions inside this statement without descending into nested def/class bodies.
++        stack: list[ast.AST] = []
++        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
++            stack.extend(node.decorator_list)
++            stack.extend(node.args.defaults)
++            stack.extend(d for d in node.args.kw_defaults if d is not None)
++        else:
++            for field_name, value in ast.iter_fields(node):
++                if field_name in ("body", "orelse", "finalbody", "handlers"):
++                    continue
++                if isinstance(value, ast.AST):
++                    stack.append(value)
++                elif isinstance(value, list):
++                    stack.extend(v for v in value if isinstance(v, ast.AST))
++
++        while stack:
++            cur = stack.pop()
++            if isinstance(cur, ast.Call):
++                self._record_call(
++                    cur, info, enclosing_func=enclosing_func, enclosing_class=enclosing_class
++                )
++            for child in ast.iter_child_nodes(cur):
++                if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
++                    stack.append(child)
++
++    def _record_call(
++        self,
++        call_node: ast.Call,
++        info: _ParsedPyModule,
++        *,
++        enclosing_func: str | None,
++        enclosing_class: str | None,
++    ) -> None:
++        func = call_node.func
++        if isinstance(func, ast.Name):
++            info.calls.append(
++                _CallSite(
++                    callee_name=func.id,
++                    receiver_name=None,
++                    dotted_chain=(func.id,),
++                    enclosing_func=enclosing_func,
++                    enclosing_class=enclosing_class,
++                    line=call_node.lineno,
++                )
++            )
++        elif isinstance(func, ast.Attribute):
++            dotted = _dotted_name(func)
++            if dotted:
++                info.calls.append(
++                    _CallSite(
++                        callee_name=func.attr,
++                        receiver_name=dotted[0],
++                        dotted_chain=dotted,
++                        enclosing_func=enclosing_func,
++                        enclosing_class=enclosing_class,
++                        line=call_node.lineno,
++                    )
++                )
++            elif isinstance(func.value, ast.Call):
++                inner_dotted = _dotted_name(func.value.func)
++                is_super = inner_dotted == ("super",)
++                recv = inner_dotted[-1] if inner_dotted else None
++                info.calls.append(
++                    _CallSite(
++                        callee_name=func.attr,
++                        receiver_name=recv,
++                        dotted_chain=(*(inner_dotted or ()), func.attr),
++                        enclosing_func=enclosing_func,
++                        enclosing_class=enclosing_class,
++                        is_super_call=is_super,
++                        is_instantiation_call=not is_super,
++                        line=call_node.lineno,
++                    )
++                )
++
++    def resolve_call_targets(
++        self, cand_path: str, call: _CallSite, active_targets: dict[str, set[str]]
++    ) -> tuple[tuple[str, str], ...]:
++        """Return matching ``(target_path, target_symbol)`` pairs for a verified call."""
++        info = self.modules.get(cand_path)
++        if info is None:
++            return ()
++
++        matches: list[tuple[str, str]] = []
++        # 1. Bare call: foo(...)
++        if call.receiver_name is None:
++            sym = call.callee_name
++            if sym in info.from_imports:
++                src_path, orig_sym = info.from_imports[sym]
++                if orig_sym and src_path in active_targets and orig_sym in active_targets[src_path]:
++                    matches.append((src_path, orig_sym))
++            elif sym not in info.defined_top_level and sym not in info.external_from_imports:
++                for wc_path in info.wildcard_imports:
++                    if wc_path in active_targets and sym in active_targets[wc_path]:
++                        matches.append((wc_path, sym))
++            return tuple(matches)
++
++        # 2. Dotted module call: mod.foo(...) or pkg.mod.foo(...)
++        if len(call.dotted_chain) >= 2:
++            prefix = ".".join(call.dotted_chain[:-1])
++            attr = call.dotted_chain[-1]
++            mod_path = info.module_imports.get(prefix)
++            if mod_path and mod_path in active_targets and attr in active_targets[mod_path]:
++                matches.append((mod_path, attr))
++
++            head = call.dotted_chain[0]
++            if head in info.from_imports:
++                src_path, orig_sym = info.from_imports[head]
++                if orig_sym is None and src_path in active_targets and attr in active_targets[src_path]:
++                    matches.append((src_path, attr))
++                elif orig_sym is not None and src_path in active_targets:
++                    # Class.method(...) or Class().method(...) or factory().method(...)
++                    if attr in active_targets[src_path] or orig_sym in active_targets[src_path]:
++                        matches.append((src_path, attr if attr in active_targets[src_path] else orig_sym))
++
++        # 3. Inheritance / self.method() / super().method()
++        if (call.receiver_name == "self" or call.is_super_call) and call.enclosing_class:
++            for base_name in info.class_bases.get(call.enclosing_class, ()):
++                if base_name in info.from_imports:
++                    src_path, orig_sym = info.from_imports[base_name]
++                    if src_path in active_targets and (
++                        call.callee_name in active_targets[src_path]
++                        or (orig_sym and orig_sym in active_targets[src_path])
++                    ):
++                        matches.append((src_path, call.callee_name))
++
++        return tuple(dict.fromkeys(matches))
++
++    def has_link_to_targets(self, cand_path: str, symbol: str, active_targets: dict[str, set[str]]) -> bool:
++        """Return True if ``cand_path`` has a verified import/alias/inheritance/call link."""
++        info = self.modules.get(cand_path)
++        if info is None:
++            return False
++        if cand_path in active_targets and symbol in active_targets[cand_path]:
++            return True
++        for call in info.calls:
++            if self.resolve_call_targets(cand_path, call, active_targets):
++                return True
++        # Also check if cand_path directly imports any target symbol from an active target
++        for _, (src_path, orig_sym) in info.from_imports.items():
++            if src_path in active_targets:
++                if orig_sym is None or orig_sym in active_targets[src_path]:
++                    return True
++        for mod_path in info.module_imports.values():
++            if mod_path in active_targets:
++                return True
++        for wc_path in info.wildcard_imports:
++            if wc_path in active_targets:
++                return True
++        return False
++
++    def is_homonym_collision(
++        self, cand_path: str, symbol: str, active_targets: dict[str, set[str]]
++    ) -> bool:
++        """Return True if ``cand_path`` defines or calls ``symbol`` independently with no link."""
++        info = self.modules.get(cand_path)
++        if info is None:
++            return False
++        if self.has_link_to_targets(cand_path, symbol, active_targets):
++            return False
++        if symbol in info.defined_top_level:
++            return True
++        for methods in info.defined_methods.values():
++            if symbol in methods:
++                return True
++        if symbol in info.external_from_imports:
++            return True
++        for call in info.calls:
++            if call.callee_name == symbol:
++                return True
++        return False
++
++
++class EditScopeResolver:
++    """Bounded, opt-in resolver partitioning repository files into EDIT, REFERENCE, and TEST."""
++
++    def __init__(
++        self,
++        root: Path | str,
++        *,
++        max_edit_files: int = 4,
++        max_reference_files: int = 8,
++        max_test_files: int = 6,
++        finder: CallerFinder | None = None,
++    ) -> None:
++        self.root = Path(root)
++        self.resolved_root = self.root.resolve()
++        self.max_edit_files = max(0, int(max_edit_files))
++        self.max_reference_files = max(0, int(max_reference_files))
++        self.max_test_files = max(0, int(max_test_files))
++        self.finder = finder
++
++    def _validate_paths(
++        self, raw_paths: Iterable[str], limitations: list[str]
++    ) -> list[str]:
++        valid: list[str] = []
++        seen: set[str] = set()
++        for raw in raw_paths:
++            norm, err = _validate_repo_path(self.resolved_root, raw)
++            if err is not None:
++                if err not in limitations:
++                    limitations.append(err)
++                continue
++            if norm is not None and norm not in seen:
++                seen.add(norm)
++                valid.append(norm)
++        return valid
++
++    def resolve(
++        self,
++        message: str,
++        editable: Iterable[str],
++        candidates: Iterable[str],
++        *,
++        manual_edit_overrides: Iterable[str] = (),
++        read_only_paths: Iterable[str] = (),
++        allow_promotion: bool = False,
++        approved_paths: Iterable[str] = (),
++    ) -> EditScopePlan:
++        limitations: list[str] = []
++        ambiguity: list[str] = []
++        truncation: list[str] = []
++
++        valid_editable = self._validate_paths(editable, limitations)
++        valid_candidates = self._validate_paths(candidates, limitations)
++        valid_overrides = self._validate_paths(manual_edit_overrides, limitations)
++        valid_read_only = set(self._validate_paths(read_only_paths, limitations))
++        valid_approved = (
++            self._validate_paths(approved_paths, limitations) if allow_promotion else []
++        )
++
++        # Build EDIT list: manual_edit_overrides + non-read-only editable
++        edit_list: list[str] = []
++        edit_seen: set[str] = set()
++        for p in valid_overrides:
++            if p not in edit_seen:
++                edit_seen.add(p)
++                edit_list.append(p)
++        for p in valid_editable:
++            if p in valid_read_only:
++                continue
++            if p not in edit_seen:
++                edit_seen.add(p)
++                edit_list.append(p)
++
++        if len(edit_list) > self.max_edit_files:
++            omitted_count = len(edit_list) - self.max_edit_files
++            edit_list = edit_list[: self.max_edit_files]
++            edit_seen = set(edit_list)
++            truncation.append(
++                f"edit files capped at {self.max_edit_files} ({omitted_count} omitted)"
++            )
++
++        # Pool of candidate paths excluding EDIT
++        search_candidates = [c for c in valid_candidates if c not in edit_seen]
++        for ro in sorted(valid_read_only):
++            if ro not in edit_seen and ro not in search_candidates:
++                search_candidates.append(ro)
++
++        prod_candidates = [c for c in search_candidates if not is_test_path(c)]
++        test_candidates = [c for c in search_candidates if is_test_path(c)]
++
++        source_editable = tuple(
++            dict.fromkeys((*edit_list, *(p for p in valid_editable if p not in valid_read_only)))
++        )
++
++        # Build Python AST index for structural verification, transitive BFS, and homonym checks
++        py_index = _PythonModuleIndex(
++            self.resolved_root, (*source_editable, *search_candidates)
++        )
++        task_words = set(_TASK_WORD_RE.findall(message or ""))
++
++        active_targets: dict[str, set[str]] = {}
++        initial_target_symbols: set[str] = set()
++        for ed_path in source_editable:
++            py_mod = py_index.modules.get(ed_path)
++            if py_mod is None:
++                continue
++            all_defs = set(py_mod.defined_top_level)
++            for methods in py_mod.defined_methods.values():
++                all_defs.update(methods)
++            selected, _ = select_target_definitions(all_defs, task_words)
++            selected = {s for s in selected if not is_c_cpp_macro_name(s)}
++            if selected:
++                active_targets[ed_path] = set(selected)
++                initial_target_symbols.update(selected)
++
++        # Run CallerFinder integration on production and test pools
++        finder_results: list[CallerEvidenceResult] = []
++        if source_editable:
++            if prod_candidates:
++                finder_results.append(
++                    discover_related_callers(
++                        self.resolved_root,
++                        message,
++                        source_editable,
++                        prod_candidates,
++                        max_files=max(1, self.max_reference_files + 4),
++                        finder=self.finder,
++                    )
++                )
++            if test_candidates:
++                finder_results.append(
++                    discover_related_callers(
++                        self.resolved_root,
++                        message,
++                        source_editable,
++                        test_candidates,
++                        max_files=max(1, self.max_test_files + 4),
++                        finder=self.finder,
++                    )
++                )
++            if not prod_candidates and not test_candidates:
++                finder_results.append(
++                    discover_related_callers(
++                        self.resolved_root,
++                        message,
++                        source_editable,
++                        (),
++                        max_files=1,
++                        finder=self.finder,
++                    )
++                )
++
++        for res in finder_results:
++            for item in res.ambiguity:
++                if item not in ambiguity:
++                    ambiguity.append(item)
++            for item in res.truncation:
++                if item not in truncation:
++                    truncation.append(item)
++            for item in res.limitations:
++                if item not in limitations:
++                    limitations.append(item)
++
++        # Track verified dependencies: path -> (hop, set_of_symbols, reason, amb_list)
++        verified_deps: dict[str, tuple[int, set[str], str, list[str]]] = {}
++        rejected_homonyms: dict[str, ScopeCandidate] = {}
++
++        # Transitive Python BFS (direct callers, aliases, wrappers/delegators, re-exports)
++        if active_targets:
++            frontier_targets = {k: set(v) for k, v in active_targets.items()}
++            for hop in range(1, _MAX_TRANSITIVE_HOPS + 1):
++                next_targets: dict[str, set[str]] = {}
++                for cand_path in search_candidates:
++                    if cand_path in edit_seen:
++                        continue
++                    py_mod = py_index.modules.get(cand_path)
++                    if py_mod is None:
++                        continue
++
++                    matched_syms: set[str] = set()
++                    # Check direct/aliased/module/wildcard/inheritance calls
++                    for call in py_mod.calls:
++                        hits = py_index.resolve_call_targets(cand_path, call, frontier_targets)
++                        if not hits:
++                            continue
++                        for _, target_sym in hits:
++                            matched_syms.add(target_sym)
++                        if call.enclosing_func:
++                            next_targets.setdefault(cand_path, set()).add(call.enclosing_func)
++                        if call.enclosing_class:
++                            next_targets.setdefault(cand_path, set()).add(call.enclosing_class)
++
++                    # Check re-exports of frontier targets
++                    for local_name, (src_path, orig_sym) in py_mod.from_imports.items():
++                        if src_path in frontier_targets and orig_sym in frontier_targets[src_path]:
++                            matched_syms.add(orig_sym)
++                            next_targets.setdefault(cand_path, set()).add(local_name)
++                    for alias_name, local_src in py_mod.aliases.items():
++                        if local_src in py_mod.from_imports:
++                            src_path, orig_sym = py_mod.from_imports[local_src]
++                            if src_path in frontier_targets and orig_sym in frontier_targets[src_path]:
++                                matched_syms.add(orig_sym)
++                                next_targets.setdefault(cand_path, set()).add(alias_name)
++
++                    if matched_syms and cand_path not in verified_deps:
++                        reason = (
++                            "direct caller/dependency"
++                            if hop == 1
++                            else f"transitive caller/delegator (hop {hop})"
++                        )
++                        verified_deps[cand_path] = (hop, matched_syms, reason, [])
++
++                if not next_targets:
++                    break
++                for p, syms in next_targets.items():
++                    active_targets.setdefault(p, set()).update(syms)
++                frontier_targets = next_targets
++
++        # Reconcile CallerFinder excerpts (non-Python + injected finders + homonym rejection)
++        for res in finder_results:
++            for excerpt in res.excerpts:
++                norm_path, err = _validate_repo_path(self.resolved_root, excerpt.path)
++                if err is not None:
++                    if err not in limitations:
++                        limitations.append(err)
++                    continue
++                if norm_path is None or norm_path in edit_seen:
++                    continue
++                if is_c_cpp_macro_name(excerpt.symbol):
++                    continue
++
++                if norm_path.endswith(".py") and norm_path in py_index.modules:
++                    if norm_path in verified_deps:
++                        _, syms, _, amb_list = verified_deps[norm_path]
++                        syms.add(excerpt.symbol)
++                        for a in excerpt.ambiguity:
++                            if a not in amb_list:
++                                amb_list.append(a)
++                        continue
++                    if active_targets and py_index.has_link_to_targets(
++                        norm_path, excerpt.symbol, active_targets
++                    ):
++                        verified_deps[norm_path] = (
++                            1,
++                            {excerpt.symbol},
++                            "verified caller excerpt",
++                            list(excerpt.ambiguity),
++                        )
++                    else:
++                        amb_msg = (
++                            f"rejected homonym {excerpt.symbol!r} in {norm_path} "
++                            "(no import, alias, inheritance, or delegation link to target)"
++                        )
++                        if amb_msg not in ambiguity:
++                            ambiguity.append(amb_msg)
++                        role: ScopeRole = "TEST" if is_test_path(norm_path) else "REFERENCE"
++                        rejected_homonyms[norm_path] = ScopeCandidate(
++                            path=norm_path,
++                            role=role,
++                            reason=amb_msg,
++                            verified=False,
++                            symbols=(excerpt.symbol,),
++                            ambiguity=(amb_msg,),
++                        )
++                else:
++                    # Non-Python or unparsed file from finder
++                    if norm_path in verified_deps:
++                        _, syms, _, amb_list = verified_deps[norm_path]
++                        syms.add(excerpt.symbol)
++                        for a in excerpt.ambiguity:
++                            if a not in amb_list:
++                                amb_list.append(a)
++                    else:
++                        verified_deps[norm_path] = (
++                            1,
++                            {excerpt.symbol},
++                            f"caller match ({excerpt.source})",
++                            list(excerpt.ambiguity),
++                        )
++
++        # Check remaining Python candidates for independent same-name homonym collisions
++        if initial_target_symbols:
++            for cand_path in search_candidates:
++                if cand_path in verified_deps or cand_path in rejected_homonyms or cand_path in edit_seen:
++                    continue
++                if not cand_path.endswith(".py") or cand_path not in py_index.modules:
++                    continue
++                for sym in sorted(initial_target_symbols):
++                    if py_index.is_homonym_collision(cand_path, sym, active_targets):
++                        amb_msg = (
++                            f"ambiguous same-name symbol {sym!r} in {cand_path} "
++                            "(no import, alias, inheritance, or delegation link to target)"
++                        )
++                        if amb_msg not in ambiguity:
++                            ambiguity.append(amb_msg)
++                        role = "TEST" if is_test_path(cand_path) else "REFERENCE"
++                        rejected_homonyms[cand_path] = ScopeCandidate(
++                            path=cand_path,
++                            role=role,
++                            reason=amb_msg,
++                            verified=False,
++                            symbols=(sym,),
++                            ambiguity=(amb_msg,),
++                        )
++                        break
++
++        # Partition verified dependencies into REFERENCE and TEST, ordered deterministically
++        ref_items: list[tuple[int, str, ScopeCandidate]] = []
++        test_items: list[tuple[int, str, ScopeCandidate]] = []
++        for path, (hop, syms, reason, amb_list) in verified_deps.items():
++            if path in edit_seen or path in rejected_homonyms:
++                continue
++            role: ScopeRole = "TEST" if is_test_path(path) else "REFERENCE"
++            cand = ScopeCandidate(
++                path=path,
++                role=role,
++                reason=reason,
++                verified=True,
++                symbols=tuple(sorted(syms)),
++                ambiguity=tuple(amb_list),
++            )
++            if role == "TEST":
++                test_items.append((hop, path, cand))
++            else:
++                ref_items.append((hop, path, cand))
++
++        ref_items.sort(key=lambda item: (item[0], item[1]))
++        test_items.sort(key=lambda item: (item[0], item[1]))
++
++        if len(ref_items) > self.max_reference_files:
++            omitted = len(ref_items) - self.max_reference_files
++            ref_items = ref_items[: self.max_reference_files]
++            truncation.append(
++                f"reference files capped at {self.max_reference_files} ({omitted} omitted)"
++            )
++
++        if len(test_items) > self.max_test_files:
++            omitted = len(test_items) - self.max_test_files
++            test_items = test_items[: self.max_test_files]
++            truncation.append(
++                f"test files capped at {self.max_test_files} ({omitted} omitted)"
++            )
++
++        edit_tuple = tuple(edit_list)
++        ref_tuple = tuple(item[1] for item in ref_items)
++        test_tuple = tuple(item[1] for item in test_items)
++
++        all_candidates: list[ScopeCandidate] = [
++            ScopeCandidate(
++                path=p,
++                role="EDIT",
++                reason="manual edit override" if p in valid_overrides else "editable target",
++                verified=True,
++            )
++            for p in edit_tuple
++        ]
++        all_candidates.extend(item[2] for item in ref_items)
++        all_candidates.extend(item[2] for item in test_items)
++        all_candidates.extend(rejected_homonyms[p] for p in sorted(rejected_homonyms))
++
++        status = _compute_status(
++            reference=ref_tuple,
++            test=test_tuple,
++            ambiguity=tuple(ambiguity),
++            truncation=tuple(truncation),
++            limitations=tuple(limitations),
++        )
++
++        plan = EditScopePlan(
++            status=status,
++            edit=edit_tuple,
++            reference=ref_tuple,
++            test=test_tuple,
++            candidates=tuple(all_candidates),
++            ambiguity=tuple(ambiguity),
++            truncation=tuple(truncation),
++            limitations=tuple(limitations),
++            allow_edit=True,
++        )
++
++        if allow_promotion and valid_approved:
++            plan = self.promote_to_edit(
++                plan,
++                valid_approved,
++                approved=True,
++                read_only_paths=read_only_paths,
++            )
++
++        return plan
++
++    def promote_to_edit(
++        self,
++        plan: EditScopePlan,
++        paths: Iterable[str],
++        *,
++        approved: bool = False,
++        read_only_paths: Iterable[str] = (),
++    ) -> EditScopePlan:
++        """Promote explicitly approved, in-root, non-rejected paths into ``EDIT``."""
++        if not approved:
++            return plan
++
++        limitations = list(plan.limitations)
++        truncation = list(plan.truncation)
++        ambiguity = list(plan.ambiguity)
++
++        valid_paths = self._validate_paths(paths, limitations)
++        _ = self._validate_paths(read_only_paths, limitations)
++
++        rejected_paths = {
++            c.path for c in plan.candidates if not c.verified
++        }
++        known_promotable = set(plan.reference) | set(plan.test) | {
++            c.path for c in plan.candidates if c.verified
++        }
++
++        edit_list = list(plan.edit)
++        edit_set = set(edit_list)
++        ref_list = list(plan.reference)
++        test_list = list(plan.test)
++        promoted_set: set[str] = set()
++
++        for p in valid_paths:
++            if p in edit_set:
++                continue
++            if p in rejected_paths:
++                limitations.append(f"promotion rejected for unverified/homonym path: {p}")
++                continue
++            if known_promotable and p not in known_promotable:
++                limitations.append(f"promotion rejected for unknown candidate path: {p}")
++                continue
++            if len(edit_list) >= self.max_edit_files:
++                truncation.append(
++                    f"edit promotion capped at {self.max_edit_files} (omitted {p})"
++                )
++                continue
++            edit_list.append(p)
++            edit_set.add(p)
++            promoted_set.add(p)
++            if p in ref_list:
++                ref_list.remove(p)
++            if p in test_list:
++                test_list.remove(p)
++
++        new_candidates: list[ScopeCandidate] = []
++        seen_cand_paths: set[str] = set()
++        for c in plan.candidates:
++            seen_cand_paths.add(c.path)
++            if c.path in promoted_set:
++                new_candidates.append(
++                    ScopeCandidate(
++                        path=c.path,
++                        role="EDIT",
++                        reason=f"promoted to edit ({c.reason})",
++                        verified=c.verified,
++                        symbols=c.symbols,
++                        ambiguity=c.ambiguity,
++                    )
++                )
++            else:
++                new_candidates.append(c)
++
++        for p in promoted_set:
++            if p not in seen_cand_paths:
++                new_candidates.append(
++                    ScopeCandidate(
++                        path=p,
++                        role="EDIT",
++                        reason="promoted to edit",
++                        verified=True,
++                    )
++                )
++
++        edit_tuple = tuple(edit_list)
++        ref_tuple = tuple(ref_list)
++        test_tuple = tuple(test_list)
++        status = _compute_status(
++            reference=ref_tuple,
++            test=test_tuple,
++            ambiguity=tuple(ambiguity),
++            truncation=tuple(truncation),
++            limitations=tuple(limitations),
++        )
++
++        return EditScopePlan(
++            status=status,
++            edit=edit_tuple,
++            reference=ref_tuple,
++            test=test_tuple,
++            candidates=tuple(new_candidates),
++            ambiguity=tuple(ambiguity),
++            truncation=tuple(truncation),
++            limitations=tuple(limitations),
++            allow_edit=plan.allow_edit,
++        )
+diff --git a/aider/main.py b/aider/main.py
+index c39d849..669b00e 100644
+--- a/aider/main.py
++++ b/aider/main.py
+@@ -1406,6 +1406,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
+             local_callers_mode=args.local_callers_mode,
+             local_callers_audit=args.local_callers_audit,
+             local_callers_policy=args.local_callers_policy,
++            edit_scope=args.edit_scope,
+             show_diffs=args.show_diffs,
+             auto_commits=args.auto_commits,
+             dirty_commits=args.dirty_commits,
+diff --git a/tests/basic/test_edit_scope.py b/tests/basic/test_edit_scope.py
+new file mode 100644
+index 0000000..d320f9e
+--- /dev/null
++++ b/tests/basic/test_edit_scope.py
+@@ -0,0 +1,327 @@
++from pathlib import Path
++from types import SimpleNamespace
++from unittest.mock import Mock
++
++import git
++import pytest
++
++from aider.args import get_parser
++from aider.coders import Coder
++from aider.edit_scope import EditScopePlan, EditScopeResolver, ScopeCandidate
++from aider.io import InputOutput
++from aider.local_callers import CallerExcerpt
++from aider.models import Model
++
++
++def _write(root: Path, rel: str, text: str) -> Path:
++    path = root / rel
++    path.parent.mkdir(parents=True, exist_ok=True)
++    path.write_text(text, encoding="utf-8")
++    return path
++
++
++def test_unrelated_prompt_and_cpp_macro_yield_no_evidence_and_no_veto(tmp_path):
++    _write(
++        tmp_path,
++        "core.py",
++        "FMT_ENABLE_IF = 1\n\ndef compute_total(x):\n    return x + 1\n",
++    )
++    _write(
++        tmp_path,
++        "caller.py",
++        "from core import compute_total, FMT_ENABLE_IF\n\ndef run():\n    return compute_total(FMT_ENABLE_IF)\n",
++    )
++    _write(
++        tmp_path,
++        "include/fmt.hpp",
++        "#define FMT_ENABLE_IF(x) x\ninline int compute_total(int x) { return x + 1; }\n",
++    )
++    _write(
++        tmp_path,
++        "src/use.cpp",
++        '#include "fmt.hpp"\nint use_macro() { return FMT_ENABLE_IF(1); }\n',
++    )
++
++    resolver = EditScopeResolver(tmp_path)
++    plan = resolver.resolve(
++        "Update README documentation about FMT_ENABLE_IF",
++        editable=["core.py", "include/fmt.hpp"],
++        candidates=["caller.py", "src/use.cpp"],
++    )
++
++    assert plan.status == "NO_EVIDENCE"
++    assert plan.allow_edit is True
++    assert plan.edit == ("core.py", "include/fmt.hpp")
++    assert plan.reference == ()
++    assert plan.test == ()
++
++
++def test_path_safety_rejects_traversal_outside_abs_and_escaping_symlinks(tmp_path):
++    repo = tmp_path / "repo"
++    repo.mkdir()
++    outside = tmp_path / "outside.py"
++    outside.write_text("def secret():\n    return 1\n", encoding="utf-8")
++    _write(repo, "core.py", "def compute(x):\n    return x\n")
++    _write(repo, "caller.py", "from core import compute\n\ndef run():\n    return compute(1)\n")
++
++    escape_link = repo / "escape_link.py"
++    escape_link.symlink_to(outside)
++
++    resolver = EditScopeResolver(repo)
++    plan = resolver.resolve(
++        "update compute",
++        editable=["core.py"],
++        candidates=[
++            "../outside.py",
++            str(outside),
++            "escape_link.py",
++            str((repo / "caller.py").resolve()),
++        ],
++    )
++
++    assert plan.edit == ("core.py",)
++    assert plan.reference == ("caller.py",)
++    assert plan.test == ()
++    assert plan.status == "INCOMPLETE"
++    assert len(plan.limitations) >= 3
++    assert all("outside" not in p and "escape_link" not in p for p in plan.reference + plan.test + plan.edit)
++
++
++def test_resolves_direct_alias_wrapper_transitive_and_test_files(tmp_path):
++    _write(tmp_path, "pkg/__init__.py", "")
++    _write(tmp_path, "pkg/core.py", "def compute(x):\n    return x + 1\n")
++    _write(
++        tmp_path,
++        "pkg/wrapper.py",
++        "from .core import compute as run_compute\n\ndef process(x):\n    return run_compute(x)\n",
++    )
++    _write(
++        tmp_path,
++        "pkg/service.py",
++        "from pkg.wrapper import process\n\ndef handle_request(x):\n    return process(x)\n",
++    )
++    _write(
++        tmp_path,
++        "tests/test_service.py",
++        "from pkg.service import handle_request\n\ndef test_handle():\n    assert handle_request(1) == 2\n",
++    )
++
++    resolver = EditScopeResolver(tmp_path)
++    plan = resolver.resolve(
++        "update compute to validate inputs",
++        editable=["pkg/core.py"],
++        candidates=[
++            "pkg/wrapper.py",
++            "pkg/service.py",
++            "tests/test_service.py",
++        ],
++    )
++
++    assert plan.status == "COMPLETE_WITHIN_SCOPE"
++    assert plan.edit == ("pkg/core.py",)
++    assert set(plan.reference) == {"pkg/wrapper.py", "pkg/service.py"}
++    assert plan.test == ("tests/test_service.py",)
++    # Disjointness
++    assert not (set(plan.edit) & set(plan.reference))
++    assert not (set(plan.edit) & set(plan.test))
++    assert not (set(plan.reference) & set(plan.test))
++
++
++def test_rejects_unrelated_same_name_homonym_even_when_returned_by_injected_finder(tmp_path):
++    _write(tmp_path, "billing/calc.py", "def compute(x):\n    return x * 2\n")
++    _write(
++        tmp_path,
++        "billing/api.py",
++        "from billing.calc import compute\n\ndef bill(x):\n    return compute(x)\n",
++    )
++    _write(
++        tmp_path,
++        "other/homonym.py",
++        "def compute(y):\n    return y - 1\n\ndef unrelated():\n    return compute(5)\n",
++    )
++
++    class HomonymReturningFinder:
++        def supports(self, path: str) -> bool:
++            return path.endswith(".py")
++
++        def find_callers(self, root, message, editable, candidates, **kwargs):
++            excerpts = []
++            if "billing/api.py" in candidates:
++                excerpts.append(
++                    CallerExcerpt(
++                        path="billing/api.py",
++                        start_line=4,
++                        symbol="compute",
++                        code="return compute(x)",
++                    )
++                )
++            if "other/homonym.py" in candidates:
++                excerpts.append(
++                    CallerExcerpt(
++                        path="other/homonym.py",
++                        start_line=5,
++                        symbol="compute",
++                        code="return compute(5)",
++                    )
++                )
++            return tuple(excerpts)
++
++    resolver = EditScopeResolver(tmp_path, finder=HomonymReturningFinder())
++    plan = resolver.resolve(
++        "update compute",
++        editable=["billing/calc.py"],
++        candidates=["billing/api.py", "other/homonym.py"],
++    )
++
++    assert plan.reference == ("billing/api.py",)
++    assert "other/homonym.py" not in plan.reference
++    assert "other/homonym.py" not in plan.test
++    assert "other/homonym.py" not in plan.edit
++    assert plan.status == "INCOMPLETE"
++    assert any("other/homonym.py" in item for item in plan.ambiguity)
++
++    # Homonym must not be promoted even with approved=True
++    promoted = resolver.promote_to_edit(plan, ["other/homonym.py"], approved=True)
++    assert "other/homonym.py" not in promoted.edit
++    assert any("other/homonym.py" in item for item in promoted.limitations)
++
++
++def test_zero_excerpt_ambiguity_and_truncation_stay_incomplete_and_allow_edit(tmp_path):
++    _write(tmp_path, "core.py", "def compute(x):\n    return x\n")
++    _write(tmp_path, "other.py", "x = 1\n")
++
++    class AmbiguousEmptyFinder:
++        def supports(self, path: str) -> bool:
++            return True
++
++        def find_callers(self, root, message, editable, candidates, *, report=None, **kwargs):
++            if report is not None:
++                report.record_ambiguity("ambiguous dynamic dispatch")
++                report.record_truncation("scan limit reached")
++                report.record_limitation("partial index")
++            return ()
++
++    resolver = EditScopeResolver(tmp_path, finder=AmbiguousEmptyFinder())
++    plan = resolver.resolve(
++        "update compute",
++        editable=["core.py"],
++        candidates=["other.py"],
++        manual_edit_overrides=["other.py"],
++    )
++
++    assert plan.status == "INCOMPLETE"
++    assert plan.allow_edit is True
++    assert set(plan.edit) == {"other.py", "core.py"}
++    assert "ambiguous dynamic dispatch" in plan.ambiguity
++    assert "scan limit reached" in plan.truncation
++    assert "partial index" in plan.limitations
++
++
++def test_read_only_separation_controlled_promotion_and_caps(tmp_path):
++    _write(tmp_path, "core.py", "def compute(x):\n    return x\n")
++    _write(tmp_path, "ref1.py", "from core import compute\n\ndef f1():\n    return compute(1)\n")
++    _write(tmp_path, "ref2.py", "from core import compute\n\ndef f2():\n    return compute(2)\n")
++    _write(tmp_path, "ref3.py", "from core import compute\n\ndef f3():\n    return compute(3)\n")
++    _write(tmp_path, "tests/test_1.py", "from core import compute\n\ndef test_1():\n    assert compute(1) == 1\n")
++    _write(tmp_path, "tests/test_2.py", "from core import compute\n\ndef test_2():\n    assert compute(2) == 2\n")
++
++    resolver = EditScopeResolver(
++        tmp_path,
++        max_edit_files=2,
++        max_reference_files=2,
++        max_test_files=1,
++    )
++
++    # read_only_paths kept out of EDIT; allow_promotion=False performs no promotion
++    plan = resolver.resolve(
++        "update compute",
++        editable=["core.py", "ref1.py"],
++        candidates=["ref1.py", "ref2.py", "ref3.py", "tests/test_1.py", "tests/test_2.py"],
++        read_only_paths=["ref1.py"],
++        allow_promotion=False,
++        approved_paths=["ref1.py"],
++    )
++    assert plan.edit == ("core.py",)
++    assert len(plan.reference) == 2
++    assert len(plan.test) == 1
++    assert plan.status == "INCOMPLETE"
++    assert any("reference files capped" in t for t in plan.truncation)
++    assert any("test files capped" in t for t in plan.truncation)
++
++    # promote_to_edit(approved=False) does nothing
++    unchanged = resolver.promote_to_edit(plan, ["ref1.py"], approved=False)
++    assert unchanged == plan
++
++    # promote_to_edit(approved=True) promotes ref1.py and enforces max_edit_files=2
++    promoted = resolver.promote_to_edit(plan, ["ref1.py", "ref2.py"], approved=True)
++    assert promoted.edit == ("core.py", "ref1.py")
++    assert "ref1.py" not in promoted.reference
++    assert "ref2.py" not in promoted.edit
++    assert any("edit promotion capped" in t for t in promoted.truncation)
++
++
++def test_cli_flag_and_coder_integration(tmp_path, monkeypatch):
++    monkeypatch.chdir(tmp_path)
++    repo = git.Repo.init(tmp_path)
++    with repo.config_writer() as config:
++        config.set_value("user", "name", "Test")
++        config.set_value("user", "email", "test@example.invalid")
++
++    _write(tmp_path, "core.py", "def compute(x):\n    return x + 1\n")
++    _write(tmp_path, "caller.py", "from core import compute\n\ndef run():\n    return compute(1)\n")
++    _write(tmp_path, "ro.py", "from core import compute\n\ndef ro_fn():\n    return compute(2)\n")
++    _write(tmp_path, "other.py", "OTHER = 1\n")
++    repo.index.add(["core.py", "caller.py", "ro.py", "other.py"])
++    repo.index.commit("init")
++
++    parser = get_parser([], None)
++    default_args = parser.parse_args([])
++    assert default_args.edit_scope is False
++    enabled_args = parser.parse_args(["--edit-scope"])
++    assert enabled_args.edit_scope is True
++    disabled_args = parser.parse_args(["--no-edit-scope"])
++    assert disabled_args.edit_scope is False
++
++    # Default (edit_scope=False): resolve_edit_scope returns None, check_for_file_mentions unchanged
++    coder_off = Coder.create(
++        main_model=Model("gpt-3.5-turbo"),
++        edit_format="diff",
++        fnames=["core.py"],
++        read_only_fnames=["ro.py"],
++        io=InputOutput(yes=True, pretty=False, fancy_input=False),
++        stream=False,
++        map_tokens=0,
++    )
++    assert coder_off.edit_scope is False
++    assert coder_off.resolve_edit_scope("update compute") is None
++
++    # Opt-in (edit_scope=True)
++    coder_on = Coder.create(
++        main_model=Model("gpt-3.5-turbo"),
++        edit_format="diff",
++        fnames=["core.py"],
++        read_only_fnames=["ro.py"],
++        io=InputOutput(yes=True, pretty=False, fancy_input=False),
++        stream=False,
++        map_tokens=0,
++        edit_scope=True,
++    )
++    assert coder_on.edit_scope is True
++    plan = coder_on.resolve_edit_scope("update compute")
++    assert isinstance(plan, EditScopePlan)
++    assert plan.edit == ("core.py",)
++    assert set(plan.reference) == {"caller.py", "ro.py"}
++    # abs_read_only_fnames stayed separate from abs_fnames
++    assert [coder_on.get_rel_fname(p) for p in coder_on.abs_fnames] == ["core.py"]
++    assert [coder_on.get_rel_fname(p) for p in coder_on.abs_read_only_fnames] == ["ro.py"]
++
++    # check_for_file_mentions must not reattach plan.reference files (caller.py),
++    # while unrelated mentioned files (other.py) can still be added.
++    coder_on.io.confirm_ask = Mock(return_value=True)
++    added_msg = coder_on.check_for_file_mentions("See caller.py and other.py.")
++    assert added_msg is not None
++    assert "other.py" in added_msg
++    assert "caller.py" not in added_msg
++    inchat = set(coder_on.get_inchat_relative_files())
++    assert "other.py" in inchat
++    assert "caller.py" not in inchat

@@ -1,0 +1,23 @@
+{
+  "label": "SEPARATE_POSTHOC_RESCORE_NOT_PRIMARY_VERDICT",
+  "reason": "Frozen hidden_test_t1.py defined _FakeFinder with discover_callers() (the CompositeCallerFinder duck-typed method used by discover_related_callers), omitting CallerFinder.supports() and CallerFinder.find_callers() from the CallerFinder(Protocol) in aider/local_callers.py:1185. STGB-03 implemented directly against CallerFinder(Protocol) and raised AttributeError on _FakeFinder.find_callers.",
+  "original_frozen_verdicts": {
+    "STGB-03": false,
+    "STGB-01": true,
+    "STGB-02": true,
+    "STGB-05": true,
+    "STGB-06": true,
+    "STGB-04": true
+  },
+  "posthoc_dual_interface_fake_verdicts": {
+    "CAL-T1-01": true,
+    "CAL-T1-02": false,
+    "STGB-01": true,
+    "STGB-02": true,
+    "STGB-03": true,
+    "STGB-04": true,
+    "STGB-05": true,
+    "STGB-06": true
+  },
+  "interpretation": "Frozen verdicts stand as primary record (A_OFF 2/2, B_GOLD_EPISODES 2/2, C_GOLD_EVIDENCE 1/2). Post-hoc rescore indicates STGB-03's core homonym/incomplete logic passed once _FakeFinder conformed to CallerFinder(Protocol), yielding 6/6 PASS across Stage B (ceiling / 100% preservation) while CAL-T1-02 remained FAIL (real engineering bug)."
+}

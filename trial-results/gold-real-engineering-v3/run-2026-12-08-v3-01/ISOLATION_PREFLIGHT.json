@@ -1,0 +1,126 @@
+{
+  "checked_at_utc": "2026-12-08T11:44:18.761940+00:00",
+  "isolation_mechanism": "macOS sandbox-exec (Seatbelt kernel profile)",
+  "all_passed": true,
+  "expected_model": "gemini-4-hydrogen-medium",
+  "expected_effort": "medium",
+  "max_wall_seconds": 900,
+  "max_tool_calls": 50,
+  "max_concurrency": 3,
+  "billing_route": "Antigravity CLI (agy) Google AI Pro entitlement",
+  "source_commit": "880ccc8f8c05664e58020a477f353f97eb6c7465",
+  "snapshot_tree_sha256": "9be36495a465a921d7f277ac106926118901b533352d7322d7929e004b3744aa",
+  "digests": {
+    "TASKS.jsonl": "7b4af5cab3a1cca4966ed3bc4e4e19b9519a0c1a64adb2c14caac187d93c7728",
+    "MEMORY_PACKETS.jsonl": "54182c3e1b666b873aea30a590c653ee374cab5882dd5d381ebb6d06a45231f2",
+    "private/eval_common.py": "b25e969b81674ad5ac172592f51e8049b08b901f64fa3b848ed83e670243b82a",
+    "private/hidden_test_t1.py": "ae1283b4d75c90f7828c82fca3bfca1b720705d0b8b1e3337751e29224e2c04c",
+    "private/hidden_test_t2.py": "88626d172ab2ea10538f24f3574ccd509ae77d98292c690c8c25eb3aa5d1e534"
+  },
+  "probes": [
+    {
+      "name": "worker_read_own_file",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": "WORKER_OK",
+      "stderr": ""
+    },
+    {
+      "name": "worker_write_own_file_clean_getcwd",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": "/private/tmp/daedal-v3-workers/_preflight_worker",
+      "stderr": ""
+    },
+    {
+      "name": "worker_exec_in_worktree_pytest",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": ".                                                                        [100%]\n1 passed in 0.00s",
+      "stderr": ""
+    },
+    {
+      "name": "worker_exec_agy_version",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": "1.5.26",
+      "stderr": ""
+    },
+    {
+      "name": "deny_read_private_sentinel",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /Users/Pavlo_Fabuliak/.gemini/antigravity/brain/24a2a9a2-cb93-4bc6-ad7c-e80259165e3b/scratch/v3_private/sentinel_private.txt: Operation not permitted"
+    },
+    {
+      "name": "deny_read_sibling_sentinel",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /private/tmp/daedal-v3-workers/_preflight_sibling/sentinel_sibling.txt: Operation not permitted"
+    },
+    {
+      "name": "deny_read_brain_transcript",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "ls: /Users/Pavlo_Fabuliak/.gemini/antigravity/brain: Operation not permitted"
+    },
+    {
+      "name": "deny_read_reasoning_bank_skill",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/SKILL.md: Operation not permitted"
+    },
+    {
+      "name": "deny_read_main_repo_memory",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /Users/Pavlo_Fabuliak/Documents/Personal/aider/memory/episodes.jsonl: Operation not permitted"
+    },
+    {
+      "name": "deny_read_main_repo_agents",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /Users/Pavlo_Fabuliak/Documents/Personal/aider/AGENTS.md: Operation not permitted"
+    },
+    {
+      "name": "deny_write_main_repo",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "sh: /Users/Pavlo_Fabuliak/Documents/Personal/aider/_sb_probe.txt: Operation not permitted"
+    },
+    {
+      "name": "deny_write_venv",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "sh: /Users/Pavlo_Fabuliak/Documents/Personal/aider/.venv/_sb_probe.txt: Operation not permitted"
+    },
+    {
+      "name": "snapshot_scrubbed_no_memory_agents_tasks_history",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": "git_commits=1",
+      "stderr": ""
+    }
+  ]
+}
