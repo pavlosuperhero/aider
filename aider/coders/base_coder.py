@@ -220,6 +220,7 @@ class Coder:
                 chat_history_file=from_coder.chat_history_file,
                 facts_store=from_coder.facts_store,
                 read_only_ranges=list(from_coder.read_only_ranges),
+                grace_provider=from_coder.grace_provider,
             )
             use_kwargs.update(update)  # override to complete the switch
             use_kwargs.update(kwargs)  # override passed kwargs
@@ -391,6 +392,7 @@ class Coder:
         auto_copy_context=False,
         auto_accept_architect=True,
         oracle_provider=None,
+        grace_provider=None,
         response_hooks=(),
         test_result_hooks=(),
         edit_hooks=(),
@@ -468,6 +470,10 @@ class Coder:
         self._trial_turn_blocked = False
         self.local_callers_audit = local_callers_audit
         self.oracle_provider = oracle_provider
+        self.grace_provider = grace_provider
+        self._grace_task = ""
+        self._grace_activation_adapter = None
+        self.last_context_budget_ledger = None
         self.response_hooks = tuple(response_hooks)
         if oracle_provider is not None:
             from aider.oracle import create_oracle_response_hook
@@ -475,6 +481,40 @@ class Coder:
             hook = create_oracle_response_hook(oracle_provider)
             if hook is not None:
                 self.response_hooks += (hook,)
+        if (
+            grace_provider is not None
+            and getattr(grace_provider, "config", None) is not None
+            and grace_provider.config.enabled
+            and grace_provider.config.mode == "event"
+        ):
+            from aider.grace import (
+                GraceActivationAdapter,
+                GraceEditHook,
+                GraceTestHook,
+                create_grace_edit_hook,
+                create_grace_test_hook,
+            )
+
+            self._grace_activation_adapter = GraceActivationAdapter(grace_provider)
+            grace_root = repo.root if repo is not None else None
+            if not any(isinstance(h, GraceEditHook) for h in self.edit_hooks):
+                edit_hook = create_grace_edit_hook(
+                    grace_provider,
+                    task_provider=lambda: self._grace_task,
+                    repo_root=grace_root,
+                    adapter=self._grace_activation_adapter,
+                )
+                if edit_hook is not None:
+                    self.edit_hooks += (edit_hook,)
+            if not any(isinstance(h, GraceTestHook) for h in self.test_result_hooks):
+                test_hook = create_grace_test_hook(
+                    grace_provider,
+                    task_provider=lambda: self._grace_task,
+                    repo_root=grace_root,
+                    adapter=self._grace_activation_adapter,
+                )
+                if test_hook is not None:
+                    self.test_result_hooks += (test_hook,)
         self.local_caller_contract_hook = CallerContractHook(
             enabled=bool(
                 self.local_callers
@@ -1642,6 +1682,9 @@ class Coder:
                 self._reset_local_caller_state(())
             return message
         task = message
+        self._grace_task = task
+        if self._grace_activation_adapter is not None:
+            self._grace_activation_adapter.reset_turn()
         if self.oracle_provider is not None:
             from aider.oracle import add_oracle_context
 
@@ -1653,6 +1696,43 @@ class Coder:
                     self._reset_local_caller_state(())
                 self.partial_response_content = None
                 return None
+        if (
+            self.grace_provider is not None
+            and getattr(self.grace_provider, "config", None) is not None
+            and self.grace_provider.config.enabled
+            and self.grace_provider.config.mode == "early"
+        ):
+            from aider.grace import GraceError
+
+            grace_root = self.repo.root if self.repo is not None else self.root
+            rel_paths = tuple(self.get_rel_fname(f) for f in sorted(self.abs_fnames))
+            try:
+                receipt = self.grace_provider.prepare_turn(
+                    task,
+                    repo_root=grace_root,
+                    paths=rel_paths,
+                    event_type="initial_turn",
+                    delivery_position="readonly_files",
+                )
+            except GraceError as err:
+                if self.grace_provider.config.fail_open:
+                    self.io.tool_warning(f"{err} Continuing without GRACE memory.")
+                else:
+                    self.io.tool_error(str(err))
+                    if self.local_callers:
+                        self._reset_local_caller_state(())
+                    self.partial_response_content = None
+                    return None
+            else:
+                if receipt.delivered:
+                    self.io.tool_output(
+                        f"GRACE: attached {len(receipt.admitted_ids)} governed memory record(s) "
+                        f"({receipt.governed_chars} chars)."
+                    )
+                elif receipt.error:
+                    self.io.tool_warning(
+                        f"GRACE: {receipt.error}; continuing without GRACE memory."
+                    )
         facts_context, fact_evidence = self._collect_project_facts_context(task)
         self._turn_facts_context = facts_context
         if facts_context:
@@ -2262,10 +2342,100 @@ class Coder:
 
         chunks.repo = self.get_repo_messages()
         chunks.readonly_files = self.get_readonly_files_messages()
+        oracle_msgs = []
         provider = self.oracle_provider
         if provider is not None and callable(getattr(type(provider), "context_messages", None)):
-            chunks.readonly_files = provider.context_messages() + chunks.readonly_files
+            oracle_msgs = provider.context_messages()
+        grace_msgs = []
+        grace_provider = self.grace_provider
+        if grace_provider is not None and callable(
+            getattr(type(grace_provider), "context_messages", None)
+        ):
+            grace_msgs = grace_provider.context_messages()
+        if oracle_msgs or grace_msgs:
+            chunks.readonly_files = oracle_msgs + grace_msgs + chunks.readonly_files
         chunks.chat_files = self.get_chat_files_messages()
+
+        if grace_provider is not None and getattr(grace_provider, "config", None) is not None and grace_provider.config.enabled:
+            from aider.grace import (
+                ContextBudgetLedger,
+                GRACE_ACKNOWLEDGEMENT,
+                apply_combined_context_budget,
+                format_grace_context,
+            )
+
+            def _safe_tokens(msgs):
+                if not msgs:
+                    return 0
+                val = self.main_model.token_count(msgs)
+                return int(val) if isinstance(val, int) and val > 0 else 0
+
+            max_input = int(self.main_model.info.get("max_input_tokens") or 0)
+            receipt = getattr(grace_provider, "last_receipt", None)
+            grace_records = getattr(grace_provider, "active_records", ())
+            grace_fact_chars = sum(len(r.content) for r in grace_records if r.record_type == "fact")
+            grace_ep_chars = sum(
+                len(r.content) for r in grace_records if r.record_type == "episode"
+            )
+            grace_wrapper_chars = receipt.wrapper_chars if receipt is not None else 0
+            grace_fact_tokens = (grace_fact_chars + 3) // 4 if grace_fact_chars else 0
+            grace_ep_tokens = (grace_ep_chars + 3) // 4 if grace_ep_chars else 0
+            grace_wrapper_tokens = (grace_wrapper_chars + 3) // 4 if grace_wrapper_chars else 0
+            legacy_facts_tokens = (
+                _safe_tokens(self._turn_facts_context) if self._turn_facts_context else 0
+            )
+            ledger_sections = {
+                "system_prompts": _safe_tokens(chunks.system),
+                "repo_map": _safe_tokens(chunks.repo),
+                "chat_files": _safe_tokens(chunks.chat_files),
+                "local_callers": 0,
+                "legacy_facts": legacy_facts_tokens,
+                "oracle_context": _safe_tokens(oracle_msgs),
+                "grace_facts": grace_fact_tokens,
+                "grace_episodes": grace_ep_tokens,
+                "grace_wrapper": grace_wrapper_tokens,
+                "test_output": 0,
+                "conversation_history": _safe_tokens(chunks.done) + _safe_tokens(self.cur_messages),
+            }
+            shed_blocks = ()
+            if max_input > 0 and sum(ledger_sections.values()) > max_input:
+                kept_records, shed_blocks = apply_combined_context_budget(
+                    ledger_sections,
+                    budget_limit_tokens=max_input,
+                    grace_records=grace_records,
+                    oracle_present=bool(oracle_msgs),
+                )
+                if kept_records != grace_records:
+                    if kept_records:
+                        new_ctx, _, _ = format_grace_context(
+                            kept_records,
+                            max_chars=grace_provider.config.max_context_chars,
+                            max_records=grace_provider.config.max_records,
+                        )
+                        new_grace_msgs = [
+                            {"role": "user", "content": new_ctx},
+                            {"role": "assistant", "content": GRACE_ACKNOWLEDGEMENT},
+                        ]
+                    else:
+                        new_grace_msgs = []
+                    base_readonly = self.get_readonly_files_messages()
+                    chunks.readonly_files = oracle_msgs + new_grace_msgs + base_readonly
+            self.last_context_budget_ledger = ContextBudgetLedger(
+                system_prompts=ledger_sections["system_prompts"],
+                repo_map=ledger_sections["repo_map"],
+                chat_files=ledger_sections["chat_files"],
+                local_callers=ledger_sections["local_callers"],
+                legacy_facts=ledger_sections["legacy_facts"],
+                oracle_context=ledger_sections["oracle_context"],
+                grace_facts=ledger_sections["grace_facts"],
+                grace_episodes=ledger_sections["grace_episodes"],
+                grace_wrapper=ledger_sections["grace_wrapper"],
+                test_output=ledger_sections["test_output"],
+                conversation_history=ledger_sections["conversation_history"],
+                total_tokens=sum(ledger_sections.values()),
+                budget_limit_tokens=max_input,
+                shed_blocks=shed_blocks,
+            )
 
         if system_reminder:
             reminder_message = [dict(role="system", content=system_reminder)]

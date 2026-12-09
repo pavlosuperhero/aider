@@ -1370,6 +1370,11 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
             from aider.oracle import OracleConfig, create_oracle_provider
 
             oracle_kwargs["oracle_provider"] = create_oracle_provider(OracleConfig.from_args(args))
+        grace_kwargs = {}
+        if args.grace:
+            from aider.grace import GraceConfig, create_grace_provider
+
+            grace_kwargs["grace_provider"] = create_grace_provider(GraceConfig.from_args(args))
         tdd_kwargs = {}
         if args.tdd:
             from aider.tdd import TddConfig, load_tdd_controller_class
@@ -1435,6 +1440,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
             add_gitignore_files=args.add_gitignore_files,
             **local_context_kwargs,
             **oracle_kwargs,
+            **grace_kwargs,
             **tdd_kwargs,
         )
         if args.tdd:

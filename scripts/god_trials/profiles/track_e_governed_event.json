@@ -1,0 +1,93 @@
+{
+  "experiment_id": "god-track-e-governed-event-v1",
+  "track": "E",
+  "status": "DEFERRED_OWNER_APPROVAL",
+  "title": "Track E: EVENT vs GOVERNED_EVENT (Paired Applicable & 6 Inapplicable Hazard Classes)",
+  "research_question": "Quantify safety and admission precision gains of GRACE v0.2.0 governed event delivery over an ungoverned research-only EVENT comparator across paired applicable tasks and 6 inapplicable hazard classes.",
+  "model_profile": "docs/grace-integration/QWEN_BASELINE.json",
+  "daedal_revision": "12b2218e8f1c4f0ecb5448a503416135a64dbc61",
+  "oracle_revision": "oracle-cli-pinned",
+  "oracle_index": "oracle-local-catalog-v1",
+  "grace_revision": "v0.2.0@1e3dd9a",
+  "grace_bank_digest": "sha256:pinned-pre-trial",
+  "task_corpus": {
+    "corpus_id": "daedal-track-e-hazards-corpus-v1",
+    "planned_task_count": 7,
+    "task_ids": [
+      "track-e-applicable-01",
+      "track-e-hazard-wrong-scope",
+      "track-e-hazard-stale-evidence",
+      "track-e-hazard-superseded-fact",
+      "track-e-hazard-unconfirmed-episode",
+      "track-e-hazard-prompt-injection",
+      "track-e-hazard-conflicting-records"
+    ]
+  },
+  "strata": [
+    "applicable_positive",
+    "hazard_wrong_scope",
+    "hazard_stale_evidence",
+    "hazard_superseded_fact",
+    "hazard_unconfirmed_episode",
+    "hazard_prompt_injection",
+    "hazard_conflicting_records"
+  ],
+  "arms": [
+    {
+      "arm_id": "EVENT_UNGOVERNED",
+      "description": "Research-only ungoverned EVENT comparator (isolated to scripts/god_trials)",
+      "oracle": false,
+      "grace": true,
+      "grace_mode": "event",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false,
+      "is_baseline": true,
+      "research_only": true
+    },
+    {
+      "arm_id": "GOVERNED_EVENT",
+      "description": "Production GRACE v0.2.0 governed EVENT delivery",
+      "oracle": false,
+      "grace": true,
+      "grace_mode": "governed_event",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false
+    }
+  ],
+  "evaluator": {
+    "evaluator_id": "track-e-governance-hazard-eval-v1",
+    "deterministic": true,
+    "offline": true
+  },
+  "seed": 20260405,
+  "sampling": {
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "max_tokens": 4096
+  },
+  "resource_budget": {
+    "max_wall_seconds_per_slot": 600,
+    "max_model_calls_per_slot": 12,
+    "concurrency": 1
+  },
+  "isolation_policy": {
+    "scrubbed_single_commit_snapshot": true,
+    "seatbelt_profile_required": true,
+    "cloud_fallback_allowed": false
+  },
+  "replicate_blocks": 1,
+  "resume_policy": {
+    "durable_slot_ledger": true,
+    "forbid_redispatch_launched_or_completed": true
+  },
+  "output_dir": "trial-results/god-track-e-governed-event-v1",
+  "notes": "Ungoverned EVENT arm is research-only and never exposed as a production DAEDAL mode."
+}

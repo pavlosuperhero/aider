@@ -1,0 +1,100 @@
+{
+  "experiment_id": "god-track-d-episodes-timing-v1",
+  "track": "D",
+  "status": "DEFERRED_OWNER_APPROVAL",
+  "title": "Track D: Episodes & Decision-Time Activation (OFF / EARLY / EVENT Byte-Identical)",
+  "research_question": "After R-019 deterministic smoke and local-Qwen OFF calibration, test whether EVENT-timed delivery outperforms EARLY delivery when UTF-8 packet bytes, role, and delimiters are byte-identical.",
+  "model_profile": "docs/grace-integration/QWEN_BASELINE.json",
+  "daedal_revision": "12b2218e8f1c4f0ecb5448a503416135a64dbc61",
+  "oracle_revision": "oracle-cli-pinned",
+  "oracle_index": "oracle-local-catalog-v1",
+  "grace_revision": "v0.2.0@1e3dd9a",
+  "grace_bank_digest": "sha256:pinned-pre-trial",
+  "task_corpus": {
+    "corpus_id": "daedal-track-d-timing-corpus-v1",
+    "planned_task_count": 3,
+    "task_ids": [
+      "track-d-r019-smoke",
+      "track-d-qwen-off-calibration-01",
+      "track-d-timing-paired-01"
+    ]
+  },
+  "strata": [
+    "r019_deterministic_smoke",
+    "qwen_off_calibration",
+    "byte_identical_timing_comparison"
+  ],
+  "arms": [
+    {
+      "arm_id": "OFF",
+      "description": "No episode delivered (calibration baseline)",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false,
+      "is_baseline": true
+    },
+    {
+      "arm_id": "EARLY",
+      "description": "FixedPacketReplayTransport EARLY delivery (byte-identical to EVENT)",
+      "oracle": false,
+      "grace": true,
+      "grace_mode": "early",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false,
+      "research_only": true
+    },
+    {
+      "arm_id": "EVENT",
+      "description": "FixedPacketReplayTransport EVENT delivery (byte-identical to EARLY)",
+      "oracle": false,
+      "grace": true,
+      "grace_mode": "event",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false,
+      "research_only": true
+    }
+  ],
+  "evaluator": {
+    "evaluator_id": "track-d-timing-eval-v1",
+    "deterministic": true,
+    "offline": true,
+    "requires_early_event_byte_parity": true
+  },
+  "seed": 20260404,
+  "sampling": {
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "max_tokens": 4096
+  },
+  "resource_budget": {
+    "max_wall_seconds_per_slot": 600,
+    "max_model_calls_per_slot": 12,
+    "concurrency": 1
+  },
+  "isolation_policy": {
+    "scrubbed_single_commit_snapshot": true,
+    "seatbelt_profile_required": true,
+    "cloud_fallback_allowed": false
+  },
+  "replicate_blocks": 1,
+  "resume_policy": {
+    "durable_slot_ledger": true,
+    "forbid_redispatch_launched_or_completed": true
+  },
+  "output_dir": "trial-results/god-track-d-episodes-timing-v1",
+  "notes": "Uses FixedPacketReplayTransport exclusively in scripts/god_trials/ to enforce EARLY/EVENT byte parity."
+}

@@ -122,6 +122,49 @@ def get_parser(default_config_files, git_root):
         help="Load an additional read-only Oracle reference document, like --read (default: none)",
     )
 
+    ##########
+    group = parser.add_argument_group("GRACE memory (opt-in)")
+    group.add_argument(
+        "--grace",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Retrieve bounded, governed repository memory from GRACE v0.2.0 (default: False)",
+    )
+    group.add_argument(
+        "--grace-cli",
+        default=None,
+        help="Path to the GRACE v0.2.0 Memory Core CLI script or repository root",
+    )
+    group.add_argument(
+        "--grace-store",
+        default=None,
+        help="Path to the GRACE derived store (default: <git-root>/memory/store.jsonl)",
+    )
+    group.add_argument(
+        "--grace-mode",
+        choices=("early", "event"),
+        default="early",
+        help="Deliver admitted GRACE memory at the initial turn (early) or at experimental decision checkpoints (event)",
+    )
+    group.add_argument(
+        "--grace-timeout-seconds",
+        type=float,
+        default=5.0,
+        help="Subprocess timeout in seconds for GRACE CLI calls (default: 5.0)",
+    )
+    group.add_argument(
+        "--grace-max-context-chars",
+        type=int,
+        default=1800,
+        help="Maximum governed GRACE memory characters per turn (hard ceiling: 1800)",
+    )
+    group.add_argument(
+        "--grace-fail-open",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Continue without memory if GRACE retrieval fails (default: True)",
+    )
+
     group = parser.add_argument_group("Local context (opt-in)")
     group.add_argument(
         "--local-callers",
