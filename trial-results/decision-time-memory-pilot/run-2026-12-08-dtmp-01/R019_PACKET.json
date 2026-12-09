@@ -1,0 +1,19 @@
+{
+  "episode_id": "R-019",
+  "source_file": "trial-results/gold-real-engineering-v3/run-2026-12-08-v3-01/MEMORY_PACKETS.jsonl",
+  "source_record": {
+    "task_id": "T1",
+    "arm": "B_GOLD_EPISODES",
+    "sha256": "18d18e5f3b395b8e8e405e9d1090fde9ab78c24a765914895d068714601f3676"
+  },
+  "extraction_boundary": {
+    "start_char_inclusive": 1332,
+    "end_char_exclusive": 1716,
+    "rule": "substring from exact token '[R-019]' to end of T1 B_GOLD_EPISODES text"
+  },
+  "encoding": "utf-8",
+  "char_length": 384,
+  "byte_length": 384,
+  "sha256": "4a660e667372bfb867e13681e2ab9fcea06782fc4cc01cda447d785247d25e7f",
+  "exact_text": "[R-019] Ambiguous searches can return zero excerpts and stay incomplete (historical_observation)\n- Observed: Old no-excerpt branch returned NO_EVIDENCE despite ambiguity (fixed 66e0df0).\n- Cause (high, source): Classification gated on excerpt count.\n- Action: Classify completeness independent of excerpt count; carry skipped/ambiguous coverage forward.\n- Provenance: commit 66e0df0.\n"
+}

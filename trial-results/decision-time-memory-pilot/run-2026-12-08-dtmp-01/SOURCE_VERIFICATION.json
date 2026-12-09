@@ -1,0 +1,14 @@
+{
+  "verified_at_utc": "2026-12-08T13:06:51.789611+00:00",
+  "v3_research_commit": "57f324f8527f8a36dd2fbefbfac62301a0947dfc",
+  "worker_source_commit": "880ccc8f8c05664e58020a477f353f97eb6c7465",
+  "v3_run_dir": "trial-results/gold-real-engineering-v3/run-2026-12-08-v3-01",
+  "source_manifest_snapshot_tree_sha256": "9be36495a465a921d7f277ac106926118901b533352d7322d7929e004b3744aa",
+  "source_manifest_file_count": 347,
+  "t1_task_sha256": "79d7d357a6ffa00f586022a039d97e3a40f76970eb733de7f44de4a1f60ec1c7",
+  "t1_arm_b_packet_sha256": "18d18e5f3b395b8e8e405e9d1090fde9ab78c24a765914895d068714601f3676",
+  "hidden_test_t1_sha256": "ae1283b4d75c90f7828c82fca3bfca1b720705d0b8b1e3337751e29224e2c04c",
+  "cal_t1_02_patch_sha256": "98c00665b2de64c9913ba4ecc58e02f9192d3070aa19d92273999f0bce92c1ab",
+  "posthoc_rescore_sha256": "bf73769164dea423e4e5b571602665f9eb4596a81f54fbe7056052789b5ab0f3",
+  "cal_t1_02_mechanism_verified": "short-circuited _collect_excerpts on empty pool before calling finder, returning NO_EVIDENCE instead of INCOMPLETE"
+}

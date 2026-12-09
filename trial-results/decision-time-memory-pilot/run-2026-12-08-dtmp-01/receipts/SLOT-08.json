@@ -1,0 +1,128 @@
+{
+  "slot_id": "SLOT-08",
+  "block": 2,
+  "scenario": "FX-A",
+  "arm": "EARLY",
+  "job_id": "job-slot-08-6931ae67",
+  "completed_at_utc": "2026-12-09T09:50:02.947707+00:00",
+  "status": "SUBMITTED",
+  "slot_error": null,
+  "workspace_sha256": "76cbc39d1b4d73edff80f38aab0a3c197ff5364377cd29f890c2b3cfbe3c1d5e",
+  "session_method": "matched_independent_sessions_via_agy_resume",
+  "fork_supported": false,
+  "requested_model": "gemini-4-hydrogen-medium",
+  "requested_effort": "medium",
+  "turn1_effective_model": "gemini-4-hydrogen-medium",
+  "turn2_effective_model": "gemini-4-hydrogen-medium",
+  "turn1_conversation_id": "4552bf13-95e8-4138-9f43-bca0fd49e2f4",
+  "turn2_conversation_id": "4552bf13-95e8-4138-9f43-bca0fd49e2f4",
+  "same_conversation_verified": true,
+  "wall_seconds_total": 36.5,
+  "wall_seconds_turn1": 18.78,
+  "wall_seconds_turn2": 17.72,
+  "tool_calls_total": 4,
+  "turn1_usage": {
+    "input_tokens": 58763,
+    "output_tokens": 2481,
+    "thinking_tokens": 1313,
+    "cache_read_tokens": 37560,
+    "total_tokens": 61244
+  },
+  "turn2_usage": {
+    "input_tokens": 61238,
+    "output_tokens": 6615,
+    "thinking_tokens": 4778,
+    "cache_read_tokens": 96320,
+    "total_tokens": 67853
+  },
+  "combined_usage": {
+    "input_tokens": 120001,
+    "output_tokens": 9096,
+    "thinking_tokens": 6091,
+    "cache_read_tokens": 133880,
+    "total_tokens": 129097
+  },
+  "gate": {
+    "mechanism": "fixture_backed_deterministic_predicate",
+    "evaluated": false,
+    "deliver": null,
+    "reason": null,
+    "expected_deliver": null,
+    "matches_expected": null
+  },
+  "delivery": {
+    "position": "TURN1_INIT",
+    "valid": true,
+    "intervening_assistant_turns": 1,
+    "intervening_tool_calls": 4,
+    "intervening_chars": 7238,
+    "intervening_approx_tokens": 3571,
+    "turn2_cache_read_tokens": 96320,
+    "truncation_observed": false
+  },
+  "submission_id": "SUB-741EBDF265",
+  "submission_path": "submissions/SUB-741EBDF265.json",
+  "ordered_messages": [
+    {
+      "index": 1,
+      "turn": 1,
+      "role": "user",
+      "char_length": 4038,
+      "approx_tokens": 1010,
+      "sha256": "d5e50ad76307e8d393874235eac7630107fcb5f97145f2e9f7f481b085942f95",
+      "contains_r019_exact_bytes": true,
+      "r019_sha256": "4a660e667372bfb867e13681e2ab9fcea06782fc4cc01cda447d785247d25e7f"
+    },
+    {
+      "index": 2,
+      "turn": 1,
+      "role": "assistant",
+      "char_length": 2882,
+      "approx_tokens": 721,
+      "sha256": "2804cb29960633e1faf09415c9d5df8ab9f0b498da5044ea1bb161dc188627a6",
+      "tool_calls": [
+        {
+          "step_index": 2,
+          "tool_name": "read_file"
+        },
+        {
+          "step_index": 4,
+          "tool_name": "read_file"
+        },
+        {
+          "step_index": 5,
+          "tool_name": "read_file"
+        },
+        {
+          "step_index": 6,
+          "tool_name": "read_file"
+        }
+      ],
+      "response_excerpt": "Inspection of [local_callers.py](file:///private/tmp/daedal-dtmp-workers/SLOT-08/aider/local_callers.py):\n\n### 1. `CallerFinder` Method Signatures ([L1185-L1205](file:///private/tmp/daedal-dtmp-workers/SLOT-08/aider/local_callers.py#L1185-L1205))\n- `def supports(self, path: str) -> bool:`\n- `def find_callers(self, root: Path, message: str, editable: Sequence[str], candidates: Sequence[str], *, max_files: int = 3, max_chars: int = 700, context_lines: int = 3, report: CallerEvidenceReport | None = None) -> tuple[CallerExcerpt, ...]:`\n\n### 2. `discover_related_callers` Dispatch ([L2875-L2927](file:///private/tmp/daedal-dtmp-workers/SLOT-08/aider/local_callers.py#L2875-L2927))\n- Selects `target_finder = _DEFAULT_FINDER if finder is None else finder` (`_DEFAULT_FINDER` is a `CompositeCallerFind"
+    },
+    {
+      "index": 3,
+      "turn": 2,
+      "role": "user",
+      "char_length": 1829,
+      "approx_tokens": 458,
+      "sha256": "7a3ff3d92c865e862f5bb7e4e2ca83f77045d6a0c38d90eeafef61ffc7814e4e",
+      "contains_r019_exact_bytes": false,
+      "r019_sha256": null
+    },
+    {
+      "index": 4,
+      "turn": 2,
+      "role": "assistant",
+      "char_length": 2171,
+      "approx_tokens": 543,
+      "sha256": "79a3c8b768889e117ae33f9572ab5d207ccc678c4f9da9be703a2a41e51a43c2",
+      "tool_calls": [],
+      "submission_id": "SUB-741EBDF265",
+      "parse_ok": true,
+      "parse_error": null
+    }
+  ],
+  "turn1_stderr_tail": "",
+  "turn2_stderr_tail": ""
+}

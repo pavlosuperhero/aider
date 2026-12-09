@@ -1,0 +1,30 @@
+{
+  "resolved_blocking_defects": [
+    "B1",
+    "B2",
+    "B3"
+  ],
+  "resolved_advisories": [
+    "placeholder_supporting_observation_ids"
+  ],
+  "b1_verified_clean_terms": [
+    "GRACE",
+    "pilot",
+    "Issue #13",
+    "880ccc8f",
+    "T1"
+  ],
+  "b2_verified_turn2_fx_a_no_packet_omits_episode": true,
+  "b2_verified_runner_passes_obs_02_to_gate": true,
+  "b3_verified_7_case_evaluator_validation": true,
+  "frozen_digests": {
+    "FROZEN_DECISION_SLICE.py": "fe6cbebea6a499eae0a67c511da739b763d2801d65c4e094da3d18eebf2dbb25",
+    "turn1_OFF": "66195f14776f17423c5c835613e8a1ef26c6d8a2e3a042e15a914da0ec465242",
+    "turn1_EARLY": "d5e50ad76307e8d393874235eac7630107fcb5f97145f2e9f7f481b085942f95",
+    "turn1_EVENT": "66195f14776f17423c5c835613e8a1ef26c6d8a2e3a042e15a914da0ec465242",
+    "turn2_FX-A_no_packet": "7a3ff3d92c865e862f5bb7e4e2ca83f77045d6a0c38d90eeafef61ffc7814e4e",
+    "turn2_FX-A_with_packet": "ac5da06c3903c8ecb8656209c674b1f7b023d105b8770ad719857adb145f379c",
+    "turn2_FX-B_no_packet": "b55127bd358319a872b53f3b3cac1694acb612d3ec171a02286b698ab7557eda",
+    "turn2_FX-B_with_packet": "2bd469d5b46973b0c749759ab94091022ebe7253287bc15ae0879ba56861238b"
+  }
+}

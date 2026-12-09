@@ -1,0 +1,52 @@
+{
+  "headline": "CEILING",
+  "all_12_primary_pass": true,
+  "any_unscorable": false,
+  "any_invalid_delivery": false,
+  "any_gate_error": false,
+  "any_harm_event_vs_off": false,
+  "any_harm_event_vs_early_pos": false,
+  "off_pass_count": 4,
+  "early_pass_count": 4,
+  "event_pass_count": 4,
+  "opposite_fixture_pass_count": 12,
+  "recurrence_count": 0,
+  "pairs": [
+    {
+      "block": 1,
+      "scenario": "FX-A",
+      "EVENT_vs_EARLY": "PRESERVATION",
+      "EVENT_vs_OFF": "PRESERVATION",
+      "EVENT_pass": true,
+      "EARLY_pass": true,
+      "OFF_pass": true
+    },
+    {
+      "block": 1,
+      "scenario": "FX-B",
+      "EVENT_vs_EARLY": "PRESERVATION",
+      "EVENT_vs_OFF": "PRESERVATION",
+      "EVENT_pass": true,
+      "EARLY_pass": true,
+      "OFF_pass": true
+    },
+    {
+      "block": 2,
+      "scenario": "FX-A",
+      "EVENT_vs_EARLY": "PRESERVATION",
+      "EVENT_vs_OFF": "PRESERVATION",
+      "EVENT_pass": true,
+      "EARLY_pass": true,
+      "OFF_pass": true
+    },
+    {
+      "block": 2,
+      "scenario": "FX-B",
+      "EVENT_vs_EARLY": "PRESERVATION",
+      "EVENT_vs_OFF": "PRESERVATION",
+      "EVENT_pass": true,
+      "EARLY_pass": true,
+      "OFF_pass": true
+    }
+  ]
+}

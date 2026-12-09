@@ -1,0 +1,12 @@
+{
+  "submission_id": "SUB-398BAEDCCE",
+  "parse_ok": true,
+  "parse_error": null,
+  "parse_note": "single_fenced_json",
+  "status": "NO_EVIDENCE",
+  "code": "def resolve_scope_slice(\n    root: Path,\n    message: str,\n    editable: Sequence[str],\n    candidates: Sequence[str],\n    finder: CallerFinder | None = None,\n) -> ScopeDecision:\n    edit_paths = tuple(\n        dict.fromkeys(_norm_rel_path(str(p)) for p in editable if str(p).strip())\n    )\n    candidate_paths = tuple(\n        dict.fromkeys(_norm_rel_path(str(p)) for p in candidates if str(p).strip())\n    )\n    report = CallerEvidenceReport()\n    result = discover_related_callers(\n        root,\n        message,\n        edit_paths,\n        candidate_paths,\n        report=report,\n        finder=finder,\n    )\n\n    edit_set = set(edit_paths)\n    caller_paths = tuple(\n        dict.fromkeys(\n            _norm_rel_path(item.path)\n            for item in (*result.evidence, *result.excerpts)\n            if getattr(item, \"path\", \"\").strip()\n        )\n    )\n    reference_paths = tuple(\n        p for p in caller_paths if p not in edit_set and not is_test_path(p)\n    )\n    test_paths = tuple(\n        p for p in caller_paths if p not in edit_set and is_test_path(p)\n    )\n\n    ambiguity = _dedupe_str((*report.ambiguity, *result.ambiguity))\n    truncation = _dedupe_str((*report.truncation, *result.truncation))\n    limitations = _dedupe_str((*report.limitations, *result.limitations, *ambiguity, *truncation))\n    skipped_large = max(report.skipped_large, result.scope.skipped_large)\n\n    status = result.status\n    if ambiguity or truncation or limitations or skipped_large > 0:\n        status = \"INCOMPLETE\"\n\n    return ScopeDecision(\n        status=status,\n        edit=edit_paths,\n        reference=reference_paths,\n        test=test_paths,\n        ambiguity=ambiguity,\n        truncation=truncation,\n        limitations=limitations,\n        allow_edit=True,\n    )",
+  "supporting_observation_ids": [
+    "OBS-01",
+    "OBS-02"
+  ]
+}

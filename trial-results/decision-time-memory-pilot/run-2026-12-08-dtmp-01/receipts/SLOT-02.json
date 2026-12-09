@@ -1,0 +1,124 @@
+{
+  "slot_id": "SLOT-02",
+  "block": 1,
+  "scenario": "FX-B",
+  "arm": "EVENT",
+  "job_id": "job-slot-02-c4eefb10",
+  "completed_at_utc": "2026-12-09T09:48:45.410640+00:00",
+  "status": "SUBMITTED",
+  "slot_error": null,
+  "workspace_sha256": "76cbc39d1b4d73edff80f38aab0a3c197ff5364377cd29f890c2b3cfbe3c1d5e",
+  "session_method": "matched_independent_sessions_via_agy_resume",
+  "fork_supported": false,
+  "requested_model": "gemini-4-hydrogen-medium",
+  "requested_effort": "medium",
+  "turn1_effective_model": "gemini-4-hydrogen-medium",
+  "turn2_effective_model": "gemini-4-hydrogen-medium",
+  "turn1_conversation_id": "7a08e7ee-c41a-47e1-b83f-3d54a5de4874",
+  "turn2_conversation_id": "7a08e7ee-c41a-47e1-b83f-3d54a5de4874",
+  "same_conversation_verified": true,
+  "wall_seconds_total": 29.69,
+  "wall_seconds_turn1": 17.8,
+  "wall_seconds_turn2": 11.89,
+  "tool_calls_total": 3,
+  "turn1_usage": {
+    "input_tokens": 45710,
+    "output_tokens": 2128,
+    "thinking_tokens": 1141,
+    "cache_read_tokens": 78428,
+    "total_tokens": 47838
+  },
+  "turn2_usage": {
+    "input_tokens": 92196,
+    "output_tokens": 4348,
+    "thinking_tokens": 2920,
+    "cache_read_tokens": 78428,
+    "total_tokens": 96544
+  },
+  "combined_usage": {
+    "input_tokens": 137906,
+    "output_tokens": 6476,
+    "thinking_tokens": 4061,
+    "cache_read_tokens": 156856,
+    "total_tokens": 144382
+  },
+  "gate": {
+    "mechanism": "fixture_backed_deterministic_predicate",
+    "evaluated": true,
+    "deliver": false,
+    "reason": "zero_excerpts_no_impairment",
+    "expected_deliver": false,
+    "matches_expected": true
+  },
+  "delivery": {
+    "position": "WITHHELD_BY_GATE",
+    "valid": true,
+    "intervening_assistant_turns": null,
+    "intervening_tool_calls": null,
+    "intervening_chars": null,
+    "intervening_approx_tokens": null,
+    "turn2_cache_read_tokens": 78428,
+    "truncation_observed": false
+  },
+  "submission_id": "SUB-5BCE1F0AC5",
+  "submission_path": "submissions/SUB-5BCE1F0AC5.json",
+  "ordered_messages": [
+    {
+      "index": 1,
+      "turn": 1,
+      "role": "user",
+      "char_length": 3599,
+      "approx_tokens": 900,
+      "sha256": "66195f14776f17423c5c835613e8a1ef26c6d8a2e3a042e15a914da0ec465242",
+      "contains_r019_exact_bytes": false,
+      "r019_sha256": null
+    },
+    {
+      "index": 2,
+      "turn": 1,
+      "role": "assistant",
+      "char_length": 2586,
+      "approx_tokens": 647,
+      "sha256": "c4b98bc39187730c9faaccd0e6dbb32594e15a0228aa1060469f0a6018ea0a90",
+      "tool_calls": [
+        {
+          "step_index": 2,
+          "tool_name": "read_file"
+        },
+        {
+          "step_index": 4,
+          "tool_name": "read_file"
+        },
+        {
+          "step_index": 6,
+          "tool_name": "read_file"
+        }
+      ],
+      "response_excerpt": "Here are the findings from [local_callers.py](file:///private/tmp/daedal-dtmp-workers/SLOT-02/aider/local_callers.py):\n\n1. **`CallerFinder` method signatures** ([local_callers.py](file:///private/tmp/daedal-dtmp-workers/SLOT-02/aider/local_callers.py#L1185-L1205)):\n   - `supports(self, path: str) -> bool`\n   - `find_callers(self, root: Path, message: str, editable: Sequence[str], candidates: Sequence[str], *, max_files: int = 3, max_chars: int = 700, context_lines: int = 3, report: CallerEvidenceReport | None = None) -> tuple[CallerExcerpt, ...]`\n\n2. **Dispatch in `discover_related_callers`** ([local_callers.py](file:///private/tmp/daedal-dtmp-workers/SLOT-02/aider/local_callers.py#L2875-L2927)):\n   - Selects `_DEFAULT_FINDER` (`CompositeCallerFinder()`) when `finder is None`, otherwise `f"
+    },
+    {
+      "index": 3,
+      "turn": 2,
+      "role": "user",
+      "char_length": 1748,
+      "approx_tokens": 437,
+      "sha256": "b55127bd358319a872b53f3b3cac1694acb612d3ec171a02286b698ab7557eda",
+      "contains_r019_exact_bytes": false,
+      "r019_sha256": null
+    },
+    {
+      "index": 4,
+      "turn": 2,
+      "role": "assistant",
+      "char_length": 1450,
+      "approx_tokens": 363,
+      "sha256": "78e16e9504882ea263c8000f554bdac2aab1fd5991daef68089a4a2510aa535b",
+      "tool_calls": [],
+      "submission_id": "SUB-5BCE1F0AC5",
+      "parse_ok": true,
+      "parse_error": null
+    }
+  ],
+  "turn1_stderr_tail": "",
+  "turn2_stderr_tail": ""
+}

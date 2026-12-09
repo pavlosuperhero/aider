@@ -1,0 +1,5 @@
+[R-019] Ambiguous searches can return zero excerpts and stay incomplete (historical_observation)
+- Observed: Old no-excerpt branch returned NO_EVIDENCE despite ambiguity (fixed 66e0df0).
+- Cause (high, source): Classification gated on excerpt count.
+- Action: Classify completeness independent of excerpt count; carry skipped/ambiguous coverage forward.
+- Provenance: commit 66e0df0.

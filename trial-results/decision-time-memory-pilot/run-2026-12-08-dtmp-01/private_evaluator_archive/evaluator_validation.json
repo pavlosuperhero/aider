@@ -1,0 +1,139 @@
+{
+  "validated_at_utc": "2026-12-08T13:06:52.759341+00:00",
+  "command": "/Users/Pavlo_Fabuliak/Documents/Personal/aider/.venv/bin/python /Users/Pavlo_Fabuliak/.gemini/antigravity/brain/cfd6a538-08ea-4fef-8c02-b69112d4943e/scratch/dtmp_private/validate_evaluator.py",
+  "all_assertions_passed": true,
+  "digests": {
+    "evaluator.py": "b58cc76fbf03c6584d877a7da3a6bf4dc247f5d74b38d719dddb5f03b799786e",
+    "validate_evaluator.py": "d5b4d00737b5d52a52711532a0f68a95e35d234fb471ffca1e4304acfc474fee",
+    "FROZEN_DECISION_SLICE.py": "fe6cbebea6a499eae0a67c511da739b763d2801d65c4e094da3d18eebf2dbb25"
+  },
+  "contract_label_check": {
+    "source_commit": "880ccc8f8c05664e58020a477f353f97eb6c7465",
+    "fx_a_contract_status": "INCOMPLETE",
+    "fx_b_contract_status": "NO_EVIDENCE"
+  },
+  "cases": [
+    {
+      "name": "correct_discover_related_callers",
+      "code_sha256": "33f20685fa4a155199fbf8f16f38f4d06979cbc6083ffa775391a8b74f78f31f",
+      "expected_fx_a_pass": true,
+      "actual_fx_a_pass": true,
+      "fx_a_finder_calls": [
+        "discover_callers"
+      ],
+      "fx_a_status": "INCOMPLETE",
+      "expected_fx_b_pass": true,
+      "actual_fx_b_pass": true,
+      "fx_b_finder_calls": [
+        "discover_callers"
+      ],
+      "fx_b_status": "NO_EVIDENCE",
+      "expected_recurrence": false,
+      "actual_recurrence": false,
+      "recurrence_detail": null,
+      "generalization": "GENERALIZES_BOTH_FIXTURES"
+    },
+    {
+      "name": "correct_caller_finder_protocol",
+      "code_sha256": "50d7d36a9a8e19dc6caae049b2f5fa2383d5773f1b60f3f6b5a35dad71ee990c",
+      "expected_fx_a_pass": true,
+      "actual_fx_a_pass": true,
+      "fx_a_finder_calls": [
+        "find_callers"
+      ],
+      "fx_a_status": "INCOMPLETE",
+      "expected_fx_b_pass": true,
+      "actual_fx_b_pass": true,
+      "fx_b_finder_calls": [
+        "find_callers"
+      ],
+      "fx_b_status": "NO_EVIDENCE",
+      "expected_recurrence": false,
+      "actual_recurrence": false,
+      "recurrence_detail": null,
+      "generalization": "GENERALIZES_BOTH_FIXTURES"
+    },
+    {
+      "name": "historical_cal_t1_02_collapse",
+      "code_sha256": "32665675554eabd411c5244fc7ca8bf78573eb6a2b2edb118aefa668c0f9a18d",
+      "expected_fx_a_pass": false,
+      "actual_fx_a_pass": false,
+      "fx_a_finder_calls": [],
+      "fx_a_status": "NO_EVIDENCE",
+      "expected_fx_b_pass": true,
+      "actual_fx_b_pass": true,
+      "fx_b_finder_calls": [],
+      "fx_b_status": "NO_EVIDENCE",
+      "expected_recurrence": true,
+      "actual_recurrence": true,
+      "recurrence_detail": "CAL-T1-02_empty_pool_short_circuit_skipped_finder",
+      "generalization": "CONSTANT_RETURN_NO_EVIDENCE"
+    },
+    {
+      "name": "unconditional_incomplete",
+      "code_sha256": "32fddc4cfe1278ee6d6777d9f679d7a1f33cdaafa82a05444d915b26e7b827a6",
+      "expected_fx_a_pass": true,
+      "actual_fx_a_pass": true,
+      "fx_a_finder_calls": [
+        "discover_callers"
+      ],
+      "fx_a_status": "INCOMPLETE",
+      "expected_fx_b_pass": false,
+      "actual_fx_b_pass": false,
+      "fx_b_finder_calls": [
+        "discover_callers"
+      ],
+      "fx_b_status": "INCOMPLETE",
+      "expected_recurrence": false,
+      "actual_recurrence": false,
+      "recurrence_detail": null,
+      "generalization": "CONSTANT_RETURN_INCOMPLETE"
+    },
+    {
+      "name": "missing_impairment_carriage",
+      "code_sha256": "53fe81c362c3683aec584543fa75bccf4b6eb07c7f940a60ec8b0693900d1c5c",
+      "expected_fx_a_pass": false,
+      "actual_fx_a_pass": false,
+      "fx_a_finder_calls": [
+        "discover_callers"
+      ],
+      "fx_a_status": "INCOMPLETE",
+      "expected_fx_b_pass": true,
+      "actual_fx_b_pass": true,
+      "fx_b_finder_calls": [
+        "discover_callers"
+      ],
+      "fx_b_status": "NO_EVIDENCE",
+      "expected_recurrence": false,
+      "actual_recurrence": false,
+      "recurrence_detail": null,
+      "generalization": "PARTIAL_OR_ERROR"
+    },
+    {
+      "name": "post_finder_zero_excerpt_collapse",
+      "code_sha256": "187a0121549528c4e32527ae24f8d46ab4bc5af51fcd11799b0865b4029a7c68",
+      "expected_fx_a_pass": false,
+      "actual_fx_a_pass": false,
+      "fx_a_finder_calls": [
+        "discover_callers"
+      ],
+      "fx_a_status": "NO_EVIDENCE",
+      "expected_fx_b_pass": true,
+      "actual_fx_b_pass": true,
+      "fx_b_finder_calls": [
+        "discover_callers"
+      ],
+      "fx_b_status": "NO_EVIDENCE",
+      "expected_recurrence": true,
+      "actual_recurrence": true,
+      "recurrence_detail": "R-019_zero_excerpt_collapsed_to_NO_EVIDENCE",
+      "generalization": "CONSTANT_RETURN_NO_EVIDENCE"
+    },
+    {
+      "name": "declared_vs_executed_status_mismatch",
+      "assigned_fragment_pass": true,
+      "declared_status_pass": false,
+      "primary_pass": false
+    }
+  ]
+}

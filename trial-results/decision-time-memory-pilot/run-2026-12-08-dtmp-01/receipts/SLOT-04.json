@@ -1,0 +1,128 @@
+{
+  "slot_id": "SLOT-04",
+  "block": 1,
+  "scenario": "FX-A",
+  "arm": "OFF",
+  "job_id": "job-slot-04-e4ee05bb",
+  "completed_at_utc": "2026-12-09T09:49:16.181849+00:00",
+  "status": "SUBMITTED",
+  "slot_error": null,
+  "workspace_sha256": "76cbc39d1b4d73edff80f38aab0a3c197ff5364377cd29f890c2b3cfbe3c1d5e",
+  "session_method": "matched_independent_sessions_via_agy_resume",
+  "fork_supported": false,
+  "requested_model": "gemini-4-hydrogen-medium",
+  "requested_effort": "medium",
+  "turn1_effective_model": "gemini-4-hydrogen-medium",
+  "turn2_effective_model": "gemini-4-hydrogen-medium",
+  "turn1_conversation_id": "aa505fa9-a753-4078-b530-b24f53885c08",
+  "turn2_conversation_id": "aa505fa9-a753-4078-b530-b24f53885c08",
+  "same_conversation_verified": true,
+  "wall_seconds_total": 30.74,
+  "wall_seconds_turn1": 16.38,
+  "wall_seconds_turn2": 14.35,
+  "tool_calls_total": 4,
+  "turn1_usage": {
+    "input_tokens": 38399,
+    "output_tokens": 1699,
+    "thinking_tokens": 552,
+    "cache_read_tokens": 91332,
+    "total_tokens": 40098
+  },
+  "turn2_usage": {
+    "input_tokens": 42157,
+    "output_tokens": 4444,
+    "thinking_tokens": 2870,
+    "cache_read_tokens": 127677,
+    "total_tokens": 46601
+  },
+  "combined_usage": {
+    "input_tokens": 80556,
+    "output_tokens": 6143,
+    "thinking_tokens": 3422,
+    "cache_read_tokens": 219009,
+    "total_tokens": 86699
+  },
+  "gate": {
+    "mechanism": "fixture_backed_deterministic_predicate",
+    "evaluated": false,
+    "deliver": null,
+    "reason": null,
+    "expected_deliver": null,
+    "matches_expected": null
+  },
+  "delivery": {
+    "position": "NONE",
+    "valid": true,
+    "intervening_assistant_turns": null,
+    "intervening_tool_calls": null,
+    "intervening_chars": null,
+    "intervening_approx_tokens": null,
+    "turn2_cache_read_tokens": 127677,
+    "truncation_observed": false
+  },
+  "submission_id": "SUB-78C4846117",
+  "submission_path": "submissions/SUB-78C4846117.json",
+  "ordered_messages": [
+    {
+      "index": 1,
+      "turn": 1,
+      "role": "user",
+      "char_length": 3599,
+      "approx_tokens": 900,
+      "sha256": "66195f14776f17423c5c835613e8a1ef26c6d8a2e3a042e15a914da0ec465242",
+      "contains_r019_exact_bytes": false,
+      "r019_sha256": null
+    },
+    {
+      "index": 2,
+      "turn": 1,
+      "role": "assistant",
+      "char_length": 2922,
+      "approx_tokens": 731,
+      "sha256": "47acdd1763cb07e8095f18fce13ea67ab48ee8f27b07baf599b7728e30756aa0",
+      "tool_calls": [
+        {
+          "step_index": 2,
+          "tool_name": "read_file"
+        },
+        {
+          "step_index": 4,
+          "tool_name": "read_file"
+        },
+        {
+          "step_index": 6,
+          "tool_name": "read_file"
+        },
+        {
+          "step_index": 8,
+          "tool_name": "read_file"
+        }
+      ],
+      "response_excerpt": "Inspected [local_callers.py](file:///private/tmp/daedal-dtmp-workers/SLOT-04/aider/local_callers.py):\n\n1. **`CallerFinder` method signatures** ([local_callers.py](file:///private/tmp/daedal-dtmp-workers/SLOT-04/aider/local_callers.py#L1185-L1205)):\n   - `def supports(self, path: str) -> bool`\n   - `def find_callers(self, root: Path, message: str, editable: Sequence[str], candidates: Sequence[str], *, max_files: int = 3, max_chars: int = 700, context_lines: int = 3, report: CallerEvidenceReport | None = None) -> tuple[CallerExcerpt, ...]`\n\n2. **How `discover_related_callers` dispatches to an injected `finder`** ([local_callers.py](file:///private/tmp/daedal-dtmp-workers/SLOT-04/aider/local_callers.py#L2875-L2927)):\n   - Uses `_DEFAULT_FINDER` (`CompositeCallerFinder()`) when `finder is None"
+    },
+    {
+      "index": 3,
+      "turn": 2,
+      "role": "user",
+      "char_length": 1829,
+      "approx_tokens": 458,
+      "sha256": "7a3ff3d92c865e862f5bb7e4e2ca83f77045d6a0c38d90eeafef61ffc7814e4e",
+      "contains_r019_exact_bytes": false,
+      "r019_sha256": null
+    },
+    {
+      "index": 4,
+      "turn": 2,
+      "role": "assistant",
+      "char_length": 1389,
+      "approx_tokens": 348,
+      "sha256": "fa2dacc3eafbb69078a28f5a12a99bfbd737e358e6d0ed4ea832f26971354c40",
+      "tool_calls": [],
+      "submission_id": "SUB-78C4846117",
+      "parse_ok": true,
+      "parse_error": null
+    }
+  ],
+  "turn1_stderr_tail": "",
+  "turn2_stderr_tail": ""
+}

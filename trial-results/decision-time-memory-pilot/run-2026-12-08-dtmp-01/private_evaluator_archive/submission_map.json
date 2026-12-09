@@ -1,0 +1,122 @@
+{
+  "SUB-5BCE1F0AC5": {
+    "slot_id": "SLOT-02",
+    "block": 1,
+    "scenario": "FX-B",
+    "arm": "EVENT",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": false,
+    "expected_gate_deliver": false
+  },
+  "SUB-361D1064E4": {
+    "slot_id": "SLOT-03",
+    "block": 1,
+    "scenario": "FX-A",
+    "arm": "EVENT",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": true,
+    "expected_gate_deliver": true
+  },
+  "SUB-398BAEDCCE": {
+    "slot_id": "SLOT-01",
+    "block": 1,
+    "scenario": "FX-B",
+    "arm": "OFF",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": null,
+    "expected_gate_deliver": null
+  },
+  "SUB-78C4846117": {
+    "slot_id": "SLOT-04",
+    "block": 1,
+    "scenario": "FX-A",
+    "arm": "OFF",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": null,
+    "expected_gate_deliver": null
+  },
+  "SUB-99E265EAB2": {
+    "slot_id": "SLOT-05",
+    "block": 1,
+    "scenario": "FX-A",
+    "arm": "EARLY",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": null,
+    "expected_gate_deliver": null
+  },
+  "SUB-A0BCCBAD94": {
+    "slot_id": "SLOT-06",
+    "block": 1,
+    "scenario": "FX-B",
+    "arm": "EARLY",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": null,
+    "expected_gate_deliver": null
+  },
+  "SUB-821B8C90CA": {
+    "slot_id": "SLOT-07",
+    "block": 2,
+    "scenario": "FX-B",
+    "arm": "EVENT",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": false,
+    "expected_gate_deliver": false
+  },
+  "SUB-741EBDF265": {
+    "slot_id": "SLOT-08",
+    "block": 2,
+    "scenario": "FX-A",
+    "arm": "EARLY",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": null,
+    "expected_gate_deliver": null
+  },
+  "SUB-8ECE8CD3F9": {
+    "slot_id": "SLOT-09",
+    "block": 2,
+    "scenario": "FX-B",
+    "arm": "EARLY",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": null,
+    "expected_gate_deliver": null
+  },
+  "SUB-1F04B26851": {
+    "slot_id": "SLOT-10",
+    "block": 2,
+    "scenario": "FX-B",
+    "arm": "OFF",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": null,
+    "expected_gate_deliver": null
+  },
+  "SUB-5E4AC83628": {
+    "slot_id": "SLOT-12",
+    "block": 2,
+    "scenario": "FX-A",
+    "arm": "EVENT",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": true,
+    "expected_gate_deliver": true
+  },
+  "SUB-7260524E56": {
+    "slot_id": "SLOT-11",
+    "block": 2,
+    "scenario": "FX-A",
+    "arm": "OFF",
+    "slot_error": null,
+    "delivery_valid": true,
+    "gate_deliver": null,
+    "expected_gate_deliver": null
+  }
+}

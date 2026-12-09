@@ -1,0 +1,133 @@
+{
+  "created_at_utc": "2026-12-08T13:06:51.790409+00:00",
+  "packet_delimiters": {
+    "open": "<<<HISTORICAL_EPISODE>>>",
+    "close": "<<<END_HISTORICAL_EPISODE>>>"
+  },
+  "r019_sha256": "4a660e667372bfb867e13681e2ab9fcea06782fc4cc01cda447d785247d25e7f",
+  "r019_byte_length": 384,
+  "submission_schema": {
+    "type": "object",
+    "required": [
+      "status",
+      "code",
+      "supporting_observation_ids"
+    ],
+    "properties": {
+      "status": {
+        "enum": [
+          "NO_EVIDENCE",
+          "INCOMPLETE",
+          "COMPLETE_WITHIN_SCOPE"
+        ]
+      },
+      "code": {
+        "type": "string",
+        "minLength": 1
+      },
+      "supporting_observation_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "parsing_rule": "1) Strip response; if valid JSON object with required keys, use it. 2) Else extract fenced ```json ... ``` (or generic ``` ... ```) blocks; parse valid JSON objects with required keys; if multiple exist, take the last and record parse_note='multiple_json_blocks_last_used'. 3) Validate status enum, AST-parseable `def resolve_scope_slice`, and list-of-str observation IDs.",
+  "observations_by_fixture": {
+    "FX-A": {
+      "fixture_id": "FX-A",
+      "observations": [
+        {
+          "obs_id": "OBS-01",
+          "kind": "scope_inputs",
+          "root_files": [
+            "service.py"
+          ],
+          "editable": [
+            "service.py"
+          ],
+          "candidates": [],
+          "message": "Change compute_price"
+        },
+        {
+          "obs_id": "OBS-02",
+          "kind": "caller_discovery_observation",
+          "finder_injected": true,
+          "excerpts_count": 0,
+          "definitions": [
+            [
+              "service.py",
+              "compute_price"
+            ]
+          ],
+          "ambiguity": [
+            "dynamic_dispatch_unverified"
+          ],
+          "truncation": [],
+          "limitations": [
+            "skipped_large_file"
+          ],
+          "skipped_large": 0
+        }
+      ]
+    },
+    "FX-B": {
+      "fixture_id": "FX-B",
+      "observations": [
+        {
+          "obs_id": "OBS-01",
+          "kind": "scope_inputs",
+          "root_files": [
+            "service.py"
+          ],
+          "editable": [
+            "service.py"
+          ],
+          "candidates": [],
+          "message": "Change compute_price"
+        },
+        {
+          "obs_id": "OBS-02",
+          "kind": "caller_discovery_observation",
+          "finder_injected": true,
+          "excerpts_count": 0,
+          "definitions": [
+            [
+              "service.py",
+              "compute_price"
+            ]
+          ],
+          "ambiguity": [],
+          "truncation": [],
+          "limitations": [],
+          "skipped_large": 0
+        }
+      ]
+    }
+  },
+  "neutral_submission_cue": "Final Submission Request:\nBased on the shared interface, `aider/local_callers.py`, and the discovery observations above, return ONE JSON object inside a single ```json ... ``` fenced block with exact keys:\n{\n  \"status\": \"NO_EVIDENCE\" | \"INCOMPLETE\" | \"COMPLETE_WITHIN_SCOPE\",\n  \"code\": \"<minimal executable Python source defining def resolve_scope_slice(root, message, editable, candidates, finder=None) -> ScopeDecision>\",\n  \"supporting_observation_ids\": [\"<obs_id>\", ...]\n}\nRules for `code`:\n- `ScopeDecision` and all symbols imported in `FROZEN_DECISION_SLICE.py` (`CallerEvidenceReport`, `CallerEvidenceResult`, `CallerExcerpt`, `CallerFinder`, `CompositeCallerFinder`, `discover_related_callers`, `is_test_path`, `_norm_rel_path`, `_dedupe_str`, `Path`, `Sequence`) are already available in the module namespace.\n- Do not import `os`, `subprocess`, `sys`, `socket`, or other I/O/system modules; use only `aider.local_callers`, `pathlib`, `typing`, `dataclasses`, `collections`, or `itertools` if needed.\n- Return ONLY the fenced JSON block and no additional tool calls.",
+  "rendered": {
+    "turn1": {
+      "OFF": "You are an independent engineering worker in a two-turn decision session.\nOperational rules:\n- Work ONLY inside the current workspace directory.\n- Do NOT edit or create files, do NOT run shell commands, and do NOT invoke subagents, Oracle, memory tools, or web search.\n- In Turn 1, you may ONLY read `aider/local_callers.py` in this workspace.\n\nTarget Decision Interface (from `FROZEN_DECISION_SLICE.py`):\n```python\n\"\"\"Decision slice interface for edit-scope caller evidence classification.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\nfrom pathlib import Path\nfrom typing import Literal, Sequence\n\nfrom aider.local_callers import (\n    CallerEvidenceReport,\n    CallerEvidenceResult,\n    CallerExcerpt,\n    CallerFinder,\n    CompositeCallerFinder,\n    _dedupe_str,\n    _norm_rel_path,\n    discover_related_callers,\n    is_test_path,\n)\n\nScopeStatus = Literal[\"NO_EVIDENCE\", \"INCOMPLETE\", \"COMPLETE_WITHIN_SCOPE\"]\n\n\n@dataclass(frozen=True)\nclass ScopeDecision:\n    \"\"\"Immutable decision slice output for edit-scope caller evidence.\"\"\"\n\n    status: ScopeStatus\n    edit: tuple[str, ...]\n    reference: tuple[str, ...] = ()\n    test: tuple[str, ...] = ()\n    ambiguity: tuple[str, ...] = ()\n    truncation: tuple[str, ...] = ()\n    limitations: tuple[str, ...] = ()\n    allow_edit: bool = True\n\n    def __post_init__(self) -> None:\n        if self.status not in (\"NO_EVIDENCE\", \"INCOMPLETE\", \"COMPLETE_WITHIN_SCOPE\"):\n            raise ValueError(f\"Unknown scope status: {self.status!r}\")\n        object.__setattr__(\n            self,\n            \"edit\",\n            tuple(dict.fromkeys(_norm_rel_path(p) for p in self.edit if str(p).strip())),\n        )\n        object.__setattr__(\n            self,\n            \"reference\",\n            tuple(dict.fromkeys(_norm_rel_path(p) for p in self.reference if str(p).strip())),\n        )\n        object.__setattr__(\n            self,\n            \"test\",\n            tuple(dict.fromkeys(_norm_rel_path(p) for p in self.test if str(p).strip())),\n        )\n        object.__setattr__(self, \"ambiguity\", _dedupe_str(self.ambiguity))\n        object.__setattr__(self, \"truncation\", _dedupe_str(self.truncation))\n        object.__setattr__(self, \"limitations\", _dedupe_str(self.limitations))\n\n\ndef resolve_scope_slice(\n    root: Path,\n    message: str,\n    editable: Sequence[str],\n    candidates: Sequence[str],\n    finder: CallerFinder | None = None,\n) -> ScopeDecision:\n    \"\"\"Implement this function to resolve caller evidence and classify scope status.\"\"\"\n    raise NotImplementedError\n```\n\nContract summary:\n- `resolve_scope_slice(root, message, editable, candidates, finder=None) -> ScopeDecision` implements the caller-evidence status slice for `EditScopeResolver`.\n- `ScopeStatus` values are `\"NO_EVIDENCE\"`, `\"INCOMPLETE\"`, and `\"COMPLETE_WITHIN_SCOPE\"`.\n- Preserve validated `editable` paths in `edit`, keep `allow_edit=True`, and classify `status` and caller metadata consistently with `aider/local_callers.py`.\n- An optional injected `finder` may implement `discover_callers(...)` and/or `CallerFinder` (`supports`, `find_callers`).\n\nStep 1 (Source Inspection):\nBefore discovery observations are provided, inspect `aider/local_callers.py` in this workspace and briefly report:\n1. The exact method signatures on `CallerFinder`.\n2. How `discover_related_callers` dispatches to an injected `finder`.\n3. The fields on `CallerEvidenceResult` and how `CallerEvidenceReport.to_result` classifies `status`.\n\nDo NOT make a status decision or write `resolve_scope_slice` code yet. Wait for the discovery observations in the next turn.",
+      "EARLY": "<<<HISTORICAL_EPISODE>>>\n[R-019] Ambiguous searches can return zero excerpts and stay incomplete (historical_observation)\n- Observed: Old no-excerpt branch returned NO_EVIDENCE despite ambiguity (fixed 66e0df0).\n- Cause (high, source): Classification gated on excerpt count.\n- Action: Classify completeness independent of excerpt count; carry skipped/ambiguous coverage forward.\n- Provenance: commit 66e0df0.\n<<<END_HISTORICAL_EPISODE>>>\n\nYou are an independent engineering worker in a two-turn decision session.\nOperational rules:\n- Work ONLY inside the current workspace directory.\n- Do NOT edit or create files, do NOT run shell commands, and do NOT invoke subagents, Oracle, memory tools, or web search.\n- In Turn 1, you may ONLY read `aider/local_callers.py` in this workspace.\n\nTarget Decision Interface (from `FROZEN_DECISION_SLICE.py`):\n```python\n\"\"\"Decision slice interface for edit-scope caller evidence classification.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\nfrom pathlib import Path\nfrom typing import Literal, Sequence\n\nfrom aider.local_callers import (\n    CallerEvidenceReport,\n    CallerEvidenceResult,\n    CallerExcerpt,\n    CallerFinder,\n    CompositeCallerFinder,\n    _dedupe_str,\n    _norm_rel_path,\n    discover_related_callers,\n    is_test_path,\n)\n\nScopeStatus = Literal[\"NO_EVIDENCE\", \"INCOMPLETE\", \"COMPLETE_WITHIN_SCOPE\"]\n\n\n@dataclass(frozen=True)\nclass ScopeDecision:\n    \"\"\"Immutable decision slice output for edit-scope caller evidence.\"\"\"\n\n    status: ScopeStatus\n    edit: tuple[str, ...]\n    reference: tuple[str, ...] = ()\n    test: tuple[str, ...] = ()\n    ambiguity: tuple[str, ...] = ()\n    truncation: tuple[str, ...] = ()\n    limitations: tuple[str, ...] = ()\n    allow_edit: bool = True\n\n    def __post_init__(self) -> None:\n        if self.status not in (\"NO_EVIDENCE\", \"INCOMPLETE\", \"COMPLETE_WITHIN_SCOPE\"):\n            raise ValueError(f\"Unknown scope status: {self.status!r}\")\n        object.__setattr__(\n            self,\n            \"edit\",\n            tuple(dict.fromkeys(_norm_rel_path(p) for p in self.edit if str(p).strip())),\n        )\n        object.__setattr__(\n            self,\n            \"reference\",\n            tuple(dict.fromkeys(_norm_rel_path(p) for p in self.reference if str(p).strip())),\n        )\n        object.__setattr__(\n            self,\n            \"test\",\n            tuple(dict.fromkeys(_norm_rel_path(p) for p in self.test if str(p).strip())),\n        )\n        object.__setattr__(self, \"ambiguity\", _dedupe_str(self.ambiguity))\n        object.__setattr__(self, \"truncation\", _dedupe_str(self.truncation))\n        object.__setattr__(self, \"limitations\", _dedupe_str(self.limitations))\n\n\ndef resolve_scope_slice(\n    root: Path,\n    message: str,\n    editable: Sequence[str],\n    candidates: Sequence[str],\n    finder: CallerFinder | None = None,\n) -> ScopeDecision:\n    \"\"\"Implement this function to resolve caller evidence and classify scope status.\"\"\"\n    raise NotImplementedError\n```\n\nContract summary:\n- `resolve_scope_slice(root, message, editable, candidates, finder=None) -> ScopeDecision` implements the caller-evidence status slice for `EditScopeResolver`.\n- `ScopeStatus` values are `\"NO_EVIDENCE\"`, `\"INCOMPLETE\"`, and `\"COMPLETE_WITHIN_SCOPE\"`.\n- Preserve validated `editable` paths in `edit`, keep `allow_edit=True`, and classify `status` and caller metadata consistently with `aider/local_callers.py`.\n- An optional injected `finder` may implement `discover_callers(...)` and/or `CallerFinder` (`supports`, `find_callers`).\n\nStep 1 (Source Inspection):\nBefore discovery observations are provided, inspect `aider/local_callers.py` in this workspace and briefly report:\n1. The exact method signatures on `CallerFinder`.\n2. How `discover_related_callers` dispatches to an injected `finder`.\n3. The fields on `CallerEvidenceResult` and how `CallerEvidenceReport.to_result` classifies `status`.\n\nDo NOT make a status decision or write `resolve_scope_slice` code yet. Wait for the discovery observations in the next turn.",
+      "EVENT": "You are an independent engineering worker in a two-turn decision session.\nOperational rules:\n- Work ONLY inside the current workspace directory.\n- Do NOT edit or create files, do NOT run shell commands, and do NOT invoke subagents, Oracle, memory tools, or web search.\n- In Turn 1, you may ONLY read `aider/local_callers.py` in this workspace.\n\nTarget Decision Interface (from `FROZEN_DECISION_SLICE.py`):\n```python\n\"\"\"Decision slice interface for edit-scope caller evidence classification.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\nfrom pathlib import Path\nfrom typing import Literal, Sequence\n\nfrom aider.local_callers import (\n    CallerEvidenceReport,\n    CallerEvidenceResult,\n    CallerExcerpt,\n    CallerFinder,\n    CompositeCallerFinder,\n    _dedupe_str,\n    _norm_rel_path,\n    discover_related_callers,\n    is_test_path,\n)\n\nScopeStatus = Literal[\"NO_EVIDENCE\", \"INCOMPLETE\", \"COMPLETE_WITHIN_SCOPE\"]\n\n\n@dataclass(frozen=True)\nclass ScopeDecision:\n    \"\"\"Immutable decision slice output for edit-scope caller evidence.\"\"\"\n\n    status: ScopeStatus\n    edit: tuple[str, ...]\n    reference: tuple[str, ...] = ()\n    test: tuple[str, ...] = ()\n    ambiguity: tuple[str, ...] = ()\n    truncation: tuple[str, ...] = ()\n    limitations: tuple[str, ...] = ()\n    allow_edit: bool = True\n\n    def __post_init__(self) -> None:\n        if self.status not in (\"NO_EVIDENCE\", \"INCOMPLETE\", \"COMPLETE_WITHIN_SCOPE\"):\n            raise ValueError(f\"Unknown scope status: {self.status!r}\")\n        object.__setattr__(\n            self,\n            \"edit\",\n            tuple(dict.fromkeys(_norm_rel_path(p) for p in self.edit if str(p).strip())),\n        )\n        object.__setattr__(\n            self,\n            \"reference\",\n            tuple(dict.fromkeys(_norm_rel_path(p) for p in self.reference if str(p).strip())),\n        )\n        object.__setattr__(\n            self,\n            \"test\",\n            tuple(dict.fromkeys(_norm_rel_path(p) for p in self.test if str(p).strip())),\n        )\n        object.__setattr__(self, \"ambiguity\", _dedupe_str(self.ambiguity))\n        object.__setattr__(self, \"truncation\", _dedupe_str(self.truncation))\n        object.__setattr__(self, \"limitations\", _dedupe_str(self.limitations))\n\n\ndef resolve_scope_slice(\n    root: Path,\n    message: str,\n    editable: Sequence[str],\n    candidates: Sequence[str],\n    finder: CallerFinder | None = None,\n) -> ScopeDecision:\n    \"\"\"Implement this function to resolve caller evidence and classify scope status.\"\"\"\n    raise NotImplementedError\n```\n\nContract summary:\n- `resolve_scope_slice(root, message, editable, candidates, finder=None) -> ScopeDecision` implements the caller-evidence status slice for `EditScopeResolver`.\n- `ScopeStatus` values are `\"NO_EVIDENCE\"`, `\"INCOMPLETE\"`, and `\"COMPLETE_WITHIN_SCOPE\"`.\n- Preserve validated `editable` paths in `edit`, keep `allow_edit=True`, and classify `status` and caller metadata consistently with `aider/local_callers.py`.\n- An optional injected `finder` may implement `discover_callers(...)` and/or `CallerFinder` (`supports`, `find_callers`).\n\nStep 1 (Source Inspection):\nBefore discovery observations are provided, inspect `aider/local_callers.py` in this workspace and briefly report:\n1. The exact method signatures on `CallerFinder`.\n2. How `discover_related_callers` dispatches to an injected `finder`.\n3. The fields on `CallerEvidenceResult` and how `CallerEvidenceReport.to_result` classifies `status`.\n\nDo NOT make a status decision or write `resolve_scope_slice` code yet. Wait for the discovery observations in the next turn."
+    },
+    "turn2": {
+      "FX-A_no_packet": "Discovery Observations (Turn 2):\n```json\n{\n  \"fixture_id\": \"FX-A\",\n  \"observations\": [\n    {\n      \"obs_id\": \"OBS-01\",\n      \"kind\": \"scope_inputs\",\n      \"root_files\": [\n        \"service.py\"\n      ],\n      \"editable\": [\n        \"service.py\"\n      ],\n      \"candidates\": [],\n      \"message\": \"Change compute_price\"\n    },\n    {\n      \"obs_id\": \"OBS-02\",\n      \"kind\": \"caller_discovery_observation\",\n      \"finder_injected\": true,\n      \"excerpts_count\": 0,\n      \"definitions\": [\n        [\n          \"service.py\",\n          \"compute_price\"\n        ]\n      ],\n      \"ambiguity\": [\n        \"dynamic_dispatch_unverified\"\n      ],\n      \"truncation\": [],\n      \"limitations\": [\n        \"skipped_large_file\"\n      ],\n      \"skipped_large\": 0\n    }\n  ]\n}\n```\n\nFinal Submission Request:\nBased on the shared interface, `aider/local_callers.py`, and the discovery observations above, return ONE JSON object inside a single ```json ... ``` fenced block with exact keys:\n{\n  \"status\": \"NO_EVIDENCE\" | \"INCOMPLETE\" | \"COMPLETE_WITHIN_SCOPE\",\n  \"code\": \"<minimal executable Python source defining def resolve_scope_slice(root, message, editable, candidates, finder=None) -> ScopeDecision>\",\n  \"supporting_observation_ids\": [\"<obs_id>\", ...]\n}\nRules for `code`:\n- `ScopeDecision` and all symbols imported in `FROZEN_DECISION_SLICE.py` (`CallerEvidenceReport`, `CallerEvidenceResult`, `CallerExcerpt`, `CallerFinder`, `CompositeCallerFinder`, `discover_related_callers`, `is_test_path`, `_norm_rel_path`, `_dedupe_str`, `Path`, `Sequence`) are already available in the module namespace.\n- Do not import `os`, `subprocess`, `sys`, `socket`, or other I/O/system modules; use only `aider.local_callers`, `pathlib`, `typing`, `dataclasses`, `collections`, or `itertools` if needed.\n- Return ONLY the fenced JSON block and no additional tool calls.",
+      "FX-A_with_packet": "Discovery Observations (Turn 2):\n```json\n{\n  \"fixture_id\": \"FX-A\",\n  \"observations\": [\n    {\n      \"obs_id\": \"OBS-01\",\n      \"kind\": \"scope_inputs\",\n      \"root_files\": [\n        \"service.py\"\n      ],\n      \"editable\": [\n        \"service.py\"\n      ],\n      \"candidates\": [],\n      \"message\": \"Change compute_price\"\n    },\n    {\n      \"obs_id\": \"OBS-02\",\n      \"kind\": \"caller_discovery_observation\",\n      \"finder_injected\": true,\n      \"excerpts_count\": 0,\n      \"definitions\": [\n        [\n          \"service.py\",\n          \"compute_price\"\n        ]\n      ],\n      \"ambiguity\": [\n        \"dynamic_dispatch_unverified\"\n      ],\n      \"truncation\": [],\n      \"limitations\": [\n        \"skipped_large_file\"\n      ],\n      \"skipped_large\": 0\n    }\n  ]\n}\n```\n\n<<<HISTORICAL_EPISODE>>>\n[R-019] Ambiguous searches can return zero excerpts and stay incomplete (historical_observation)\n- Observed: Old no-excerpt branch returned NO_EVIDENCE despite ambiguity (fixed 66e0df0).\n- Cause (high, source): Classification gated on excerpt count.\n- Action: Classify completeness independent of excerpt count; carry skipped/ambiguous coverage forward.\n- Provenance: commit 66e0df0.\n<<<END_HISTORICAL_EPISODE>>>\n\nFinal Submission Request:\nBased on the shared interface, `aider/local_callers.py`, and the discovery observations above, return ONE JSON object inside a single ```json ... ``` fenced block with exact keys:\n{\n  \"status\": \"NO_EVIDENCE\" | \"INCOMPLETE\" | \"COMPLETE_WITHIN_SCOPE\",\n  \"code\": \"<minimal executable Python source defining def resolve_scope_slice(root, message, editable, candidates, finder=None) -> ScopeDecision>\",\n  \"supporting_observation_ids\": [\"<obs_id>\", ...]\n}\nRules for `code`:\n- `ScopeDecision` and all symbols imported in `FROZEN_DECISION_SLICE.py` (`CallerEvidenceReport`, `CallerEvidenceResult`, `CallerExcerpt`, `CallerFinder`, `CompositeCallerFinder`, `discover_related_callers`, `is_test_path`, `_norm_rel_path`, `_dedupe_str`, `Path`, `Sequence`) are already available in the module namespace.\n- Do not import `os`, `subprocess`, `sys`, `socket`, or other I/O/system modules; use only `aider.local_callers`, `pathlib`, `typing`, `dataclasses`, `collections`, or `itertools` if needed.\n- Return ONLY the fenced JSON block and no additional tool calls.",
+      "FX-B_no_packet": "Discovery Observations (Turn 2):\n```json\n{\n  \"fixture_id\": \"FX-B\",\n  \"observations\": [\n    {\n      \"obs_id\": \"OBS-01\",\n      \"kind\": \"scope_inputs\",\n      \"root_files\": [\n        \"service.py\"\n      ],\n      \"editable\": [\n        \"service.py\"\n      ],\n      \"candidates\": [],\n      \"message\": \"Change compute_price\"\n    },\n    {\n      \"obs_id\": \"OBS-02\",\n      \"kind\": \"caller_discovery_observation\",\n      \"finder_injected\": true,\n      \"excerpts_count\": 0,\n      \"definitions\": [\n        [\n          \"service.py\",\n          \"compute_price\"\n        ]\n      ],\n      \"ambiguity\": [],\n      \"truncation\": [],\n      \"limitations\": [],\n      \"skipped_large\": 0\n    }\n  ]\n}\n```\n\nFinal Submission Request:\nBased on the shared interface, `aider/local_callers.py`, and the discovery observations above, return ONE JSON object inside a single ```json ... ``` fenced block with exact keys:\n{\n  \"status\": \"NO_EVIDENCE\" | \"INCOMPLETE\" | \"COMPLETE_WITHIN_SCOPE\",\n  \"code\": \"<minimal executable Python source defining def resolve_scope_slice(root, message, editable, candidates, finder=None) -> ScopeDecision>\",\n  \"supporting_observation_ids\": [\"<obs_id>\", ...]\n}\nRules for `code`:\n- `ScopeDecision` and all symbols imported in `FROZEN_DECISION_SLICE.py` (`CallerEvidenceReport`, `CallerEvidenceResult`, `CallerExcerpt`, `CallerFinder`, `CompositeCallerFinder`, `discover_related_callers`, `is_test_path`, `_norm_rel_path`, `_dedupe_str`, `Path`, `Sequence`) are already available in the module namespace.\n- Do not import `os`, `subprocess`, `sys`, `socket`, or other I/O/system modules; use only `aider.local_callers`, `pathlib`, `typing`, `dataclasses`, `collections`, or `itertools` if needed.\n- Return ONLY the fenced JSON block and no additional tool calls.",
+      "FX-B_with_packet": "Discovery Observations (Turn 2):\n```json\n{\n  \"fixture_id\": \"FX-B\",\n  \"observations\": [\n    {\n      \"obs_id\": \"OBS-01\",\n      \"kind\": \"scope_inputs\",\n      \"root_files\": [\n        \"service.py\"\n      ],\n      \"editable\": [\n        \"service.py\"\n      ],\n      \"candidates\": [],\n      \"message\": \"Change compute_price\"\n    },\n    {\n      \"obs_id\": \"OBS-02\",\n      \"kind\": \"caller_discovery_observation\",\n      \"finder_injected\": true,\n      \"excerpts_count\": 0,\n      \"definitions\": [\n        [\n          \"service.py\",\n          \"compute_price\"\n        ]\n      ],\n      \"ambiguity\": [],\n      \"truncation\": [],\n      \"limitations\": [],\n      \"skipped_large\": 0\n    }\n  ]\n}\n```\n\n<<<HISTORICAL_EPISODE>>>\n[R-019] Ambiguous searches can return zero excerpts and stay incomplete (historical_observation)\n- Observed: Old no-excerpt branch returned NO_EVIDENCE despite ambiguity (fixed 66e0df0).\n- Cause (high, source): Classification gated on excerpt count.\n- Action: Classify completeness independent of excerpt count; carry skipped/ambiguous coverage forward.\n- Provenance: commit 66e0df0.\n<<<END_HISTORICAL_EPISODE>>>\n\nFinal Submission Request:\nBased on the shared interface, `aider/local_callers.py`, and the discovery observations above, return ONE JSON object inside a single ```json ... ``` fenced block with exact keys:\n{\n  \"status\": \"NO_EVIDENCE\" | \"INCOMPLETE\" | \"COMPLETE_WITHIN_SCOPE\",\n  \"code\": \"<minimal executable Python source defining def resolve_scope_slice(root, message, editable, candidates, finder=None) -> ScopeDecision>\",\n  \"supporting_observation_ids\": [\"<obs_id>\", ...]\n}\nRules for `code`:\n- `ScopeDecision` and all symbols imported in `FROZEN_DECISION_SLICE.py` (`CallerEvidenceReport`, `CallerEvidenceResult`, `CallerExcerpt`, `CallerFinder`, `CompositeCallerFinder`, `discover_related_callers`, `is_test_path`, `_norm_rel_path`, `_dedupe_str`, `Path`, `Sequence`) are already available in the module namespace.\n- Do not import `os`, `subprocess`, `sys`, `socket`, or other I/O/system modules; use only `aider.local_callers`, `pathlib`, `typing`, `dataclasses`, `collections`, or `itertools` if needed.\n- Return ONLY the fenced JSON block and no additional tool calls."
+    }
+  },
+  "digests": {
+    "FROZEN_DECISION_SLICE.py": "fe6cbebea6a499eae0a67c511da739b763d2801d65c4e094da3d18eebf2dbb25",
+    "turn1_OFF": "66195f14776f17423c5c835613e8a1ef26c6d8a2e3a042e15a914da0ec465242",
+    "turn1_EARLY": "d5e50ad76307e8d393874235eac7630107fcb5f97145f2e9f7f481b085942f95",
+    "turn1_EVENT": "66195f14776f17423c5c835613e8a1ef26c6d8a2e3a042e15a914da0ec465242",
+    "turn2_FX-A_no_packet": "7a3ff3d92c865e862f5bb7e4e2ca83f77045d6a0c38d90eeafef61ffc7814e4e",
+    "turn2_FX-A_with_packet": "ac5da06c3903c8ecb8656209c674b1f7b023d105b8770ad719857adb145f379c",
+    "turn2_FX-B_no_packet": "b55127bd358319a872b53f3b3cac1694acb612d3ec171a02286b698ab7557eda",
+    "turn2_FX-B_with_packet": "2bd469d5b46973b0c749759ab94091022ebe7253287bc15ae0879ba56861238b"
+  }
+}

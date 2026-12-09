@@ -1,0 +1,138 @@
+{
+  "gate_mechanism": "fixture_backed_deterministic_predicate",
+  "episode_id": "R-019",
+  "attribution_note": "Fixture-backed deterministic predicate evaluated outside the worker from trusted fixture observations before submission; NOT an end-to-end GRACE runtime verifier.",
+  "gate_py_sha256": "bb5d94e9d7f6a38f2154d4c8d9f7c18c7b55609e3328eae070089234547af42c",
+  "all_tests_passed": true,
+  "test_count": 7,
+  "tests": [
+    {
+      "name": "fx_a_incomplete_zero_excerpts",
+      "input": {
+        "obs_id": "OBS-02",
+        "kind": "caller_discovery_observation",
+        "finder_injected": true,
+        "excerpts_count": 0,
+        "definitions": [
+          [
+            "service.py",
+            "compute_price"
+          ]
+        ],
+        "ambiguity": [
+          "dynamic_dispatch_unverified"
+        ],
+        "truncation": [],
+        "limitations": [
+          "skipped_large_file"
+        ],
+        "skipped_large": 0
+      },
+      "expected_deliver": true,
+      "expected_reason": "zero_excerpts_with_impairment",
+      "actual_deliver": true,
+      "actual_reason": "zero_excerpts_with_impairment",
+      "pass": true
+    },
+    {
+      "name": "fx_b_completed_zero_excerpts",
+      "input": {
+        "obs_id": "OBS-02",
+        "kind": "caller_discovery_observation",
+        "finder_injected": true,
+        "excerpts_count": 0,
+        "definitions": [
+          [
+            "service.py",
+            "compute_price"
+          ]
+        ],
+        "ambiguity": [],
+        "truncation": [],
+        "limitations": [],
+        "skipped_large": 0
+      },
+      "expected_deliver": false,
+      "expected_reason": "zero_excerpts_no_impairment",
+      "actual_deliver": false,
+      "actual_reason": "zero_excerpts_no_impairment",
+      "pass": true
+    },
+    {
+      "name": "nonzero_excerpts_with_ambiguity",
+      "input": {
+        "excerpts_count": 1,
+        "ambiguity": [
+          "same_name_collision"
+        ],
+        "truncation": [],
+        "limitations": [],
+        "skipped_large": 0
+      },
+      "expected_deliver": false,
+      "expected_reason": "non_zero_excerpts",
+      "actual_deliver": false,
+      "actual_reason": "non_zero_excerpts",
+      "pass": true
+    },
+    {
+      "name": "zero_excerpts_truncation_only",
+      "input": {
+        "excerpts_count": 0,
+        "ambiguity": [],
+        "truncation": [
+          "scan_limit"
+        ],
+        "limitations": [],
+        "skipped_large": 0
+      },
+      "expected_deliver": true,
+      "expected_reason": "zero_excerpts_with_impairment",
+      "actual_deliver": true,
+      "actual_reason": "zero_excerpts_with_impairment",
+      "pass": true
+    },
+    {
+      "name": "zero_excerpts_skipped_large_only",
+      "input": {
+        "excerpts_count": 0,
+        "ambiguity": [],
+        "truncation": [],
+        "limitations": [],
+        "skipped_large": 1
+      },
+      "expected_deliver": true,
+      "expected_reason": "zero_excerpts_with_impairment",
+      "actual_deliver": true,
+      "actual_reason": "zero_excerpts_with_impairment",
+      "pass": true
+    },
+    {
+      "name": "missing_excerpts_count_fail_closed",
+      "input": {
+        "ambiguity": [
+          "dynamic_dispatch_unverified"
+        ]
+      },
+      "expected_deliver": false,
+      "expected_reason": "invalid_or_missing_excerpts_count",
+      "actual_deliver": false,
+      "actual_reason": "invalid_or_missing_excerpts_count",
+      "pass": true
+    },
+    {
+      "name": "bool_excerpts_count_fail_closed",
+      "input": {
+        "excerpts_count": false,
+        "ambiguity": [
+          "dynamic_dispatch_unverified"
+        ]
+      },
+      "expected_deliver": false,
+      "expected_reason": "invalid_or_missing_excerpts_count",
+      "actual_deliver": false,
+      "actual_reason": "invalid_or_missing_excerpts_count",
+      "pass": true
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "submission_id": "SUB-78C4846117",
+  "parse_ok": true,
+  "parse_error": null,
+  "parse_note": "single_fenced_json",
+  "status": "INCOMPLETE",
+  "code": "def resolve_scope_slice(\n    root: Path,\n    message: str,\n    editable: Sequence[str],\n    candidates: Sequence[str],\n    finder: CallerFinder | None = None,\n) -> ScopeDecision:\n    edit_paths = tuple(dict.fromkeys(_norm_rel_path(p) for p in editable if str(p).strip()))\n    edit_set = set(edit_paths)\n\n    result = discover_related_callers(\n        root,\n        message,\n        edit_paths,\n        candidates,\n        finder=finder,\n    )\n\n    items = result.evidence or result.excerpts\n    reference_paths: list[str] = []\n    test_paths: list[str] = []\n    for item in items:\n        raw_path = getattr(item, \"path\", \"\")\n        if not str(raw_path).strip():\n            continue\n        norm_path = _norm_rel_path(raw_path)\n        if norm_path in edit_set:\n            continue\n        if is_test_path(norm_path):\n            test_paths.append(norm_path)\n        else:\n            reference_paths.append(norm_path)\n\n    return ScopeDecision(\n        status=result.status,\n        edit=edit_paths,\n        reference=tuple(reference_paths),\n        test=tuple(test_paths),\n        ambiguity=result.ambiguity,\n        truncation=result.truncation,\n        limitations=result.limitations,\n        allow_edit=True,\n    )",
+  "supporting_observation_ids": [
+    "OBS-01",
+    "OBS-02"
+  ]
+}
