@@ -1,0 +1,501 @@
+diff --git a/aider/tdd.py b/aider/tdd.py
+index d00d214..379cfbb 100644
+--- a/aider/tdd.py
++++ b/aider/tdd.py
+@@ -63,7 +63,7 @@ AIDER_REPO_ROOT = Path(__file__).resolve().parent.parent
+ DEFAULT_TDD_SCRIPT_PATH = str(Path(__file__).resolve())
+ DEFAULT_TEST_GLOBS = ("tests/*",)
+ DEFAULT_SOURCE_GLOBS = ("aider/*", "src/*", "lib/*", "app/*", "pkg/*")
+-DEFAULT_TEST_CMD = "pytest -q"
++DEFAULT_TEST_CMD = "pytest -q -rA"
+ 
+ 
+ def _globs(name, value, *, allow_empty=False):
+@@ -89,10 +89,47 @@ def _normalize_relpath(path, root=None):
+ 
+ def _default_test_cmd():
+     if os.path.isfile(os.path.join(".venv", "bin", "python")):
+-        return ".venv/bin/python -m pytest -q"
++        return ".venv/bin/python -m pytest -q -rA"
+     return DEFAULT_TEST_CMD
+ 
+ 
++def ensure_pytest_node_outcomes(command):
++    """Ensure a pytest command emits per-node outcomes (even with -q or '--' separators)."""
++    if not isinstance(command, str):
++        return command
++    try:
++        tokens = shlex.split(command)
++    except ValueError:
++        return command
++    if "--" in tokens:
++        sep = tokens.index("--")
++        head, tail = tokens[:sep], tokens[sep:]
++    else:
++        head, tail = tokens, []
++
++    last_report_chars = None
++    i = 0
++    while i < len(head):
++        tok = head[i]
++        if tok == "-r" and i + 1 < len(head):
++            last_report_chars = head[i + 1]
++            i += 2
++            continue
++        if tok.startswith("-r") and len(tok) > 2:
++            last_report_chars = tok[2:]
++        elif tok == "--report-chars" and i + 1 < len(head):
++            last_report_chars = head[i + 1]
++            i += 2
++            continue
++        elif tok.startswith("--report-chars="):
++            last_report_chars = tok.split("=", 1)[1]
++        i += 1
++
++    if last_report_chars is not None and "A" in last_report_chars:
++        return command
++    return shlex.join([*head, "-rA", *tail])
++
++
+ @dataclass(frozen=True)
+ class TddConfig:
+     """Explicit scope (fnmatch globs on project-relative POSIX paths) and budgets.
+@@ -158,6 +195,7 @@ class TddConfig:
+         test_cmd = args.test_cmd
+         if not isinstance(test_cmd, str) or not supports_pytest(test_cmd):
+             raise ValueError("--tdd supports only a pytest --test-cmd (for example 'pytest -q').")
++        args.test_cmd = ensure_pytest_node_outcomes(test_cmd)
+         if edit_format == "architect":
+             raise ValueError("--tdd does not support the architect edit format.")
+         return cls(
+@@ -190,6 +228,7 @@ class RunClassification:
+     counts: dict = field(default_factory=dict)
+     failed: tuple[FailedTest, ...] = ()
+     excerpt: str = ""
++    node_outcomes: dict = field(default_factory=dict)
+ 
+     @property
+     def summary_text(self):
+@@ -213,6 +252,7 @@ class TddState:
+ 
+ # ---- pytest parsing -------------------------------------------------------------------------
+ 
++_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+ _COUNT_WORDS = {"errors": "error", "warnings": "warning"}
+ _SUMMARY = re.compile(r"^(no tests ran|\d+ \w+(?:, \d+ \w+)*) in [\d.]+s(?: \(\d+:\d+:\d+\))?$")
+ _FAILED_LINE = re.compile(r"^FAILED (.+?)(?: - (.*))?$")
+@@ -220,6 +260,30 @@ _FAILURE_HEADER = re.compile(r"^_+\s+(.+?)\s+_+$")
+ _SECTION_SEP = re.compile(r"^={3,}\s+.+\s+={3,}$")
+ _E_LINE = re.compile(r"^E\s+(.+)$")
+ _CRASH_LINE = re.compile(r"^([^\s:][^:]*):(\d+):\s*([A-Za-z_][\w.]*(?::.*)?)$")
++_OUTCOME_MAP = {
++    "PASSED": "passed",
++    "FAILED": "failed",
++    "ERROR": "error",
++    "SKIPPED": "skipped",
++    "XFAIL": "xfailed",
++    "XPASS": "xpassed",
++}
++_OUTCOME_SUMMARY_LINE = re.compile(
++    r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\s+(?:\[\d+\]\s+)?(.+?)(?:\s+-\s+(?![^\[]*\]).*)?$"
++)
++_OUTCOME_VERBOSE_LINE = re.compile(
++    r"^(.+?::.+?)\s+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)(?:\s+\(.*\))?(?:\s+\[\s*\d+%\s*\])?$"
++)
++
++
++def _strip_ansi(text):
++    return _ANSI_ESCAPE.sub("", text)
++
++
++def _normalize_node_id(node_id):
++    parts = node_id.strip().split("::")
++    parts[0] = os.path.normpath(parts[0]).replace(os.sep, "/")
++    return "::".join(parts)
+ 
+ 
+ def supports_pytest(command):
+@@ -235,7 +299,8 @@ def supports_pytest(command):
+ 
+ def parse_pytest_summary(output):
+     """Counts from pytest's final summary line, {} for 'no tests ran', None if absent."""
+-    for line in reversed(output.splitlines()[-40:]):
++    clean = _strip_ansi(output)
++    for line in reversed(clean.splitlines()[-40:]):
+         match = _SUMMARY.match(line.strip().strip("=").strip())
+         if not match:
+             continue
+@@ -271,7 +336,7 @@ def _parse_failure_reasons(output):
+         crash_exc = ""
+         in_e_block = False
+ 
+-    for raw_line in output.splitlines():
++    for raw_line in _strip_ansi(output).splitlines():
+         line = raw_line.strip()
+         if _SECTION_SEP.match(line):
+             flush()
+@@ -300,9 +365,10 @@ def _parse_failure_reasons(output):
+ 
+ 
+ def parse_failed_tests(output):
+-    by_file_and_header, by_header = _parse_failure_reasons(output)
++    clean = _strip_ansi(output)
++    by_file_and_header, by_header = _parse_failure_reasons(clean)
+     failed = []
+-    for line in output.splitlines():
++    for line in clean.splitlines():
+         match = _FAILED_LINE.match(line.strip())
+         if match:
+             node_id = match.group(1).strip()
+@@ -318,6 +384,34 @@ def parse_failed_tests(output):
+     return tuple(failed)
+ 
+ 
++def parse_node_outcomes(output):
++    """Map normalized pytest node IDs to observed outcomes ('passed', 'skipped', etc.)."""
++    outcomes = {}
++
++    def record(raw_node_id, outcome):
++        if "::" not in raw_node_id:
++            return
++        norm_id = _normalize_node_id(raw_node_id)
++        prev = outcomes.get(norm_id)
++        if prev is None or (prev == "passed" and outcome != "passed"):
++            outcomes[norm_id] = outcome
++
++    for raw_line in _strip_ansi(output).splitlines():
++        line = raw_line.strip()
++        if not line:
++            continue
++        summary_match = _OUTCOME_SUMMARY_LINE.match(line)
++        if summary_match:
++            word, target = summary_match.groups()
++            record(target, _OUTCOME_MAP[word])
++            continue
++        verbose_match = _OUTCOME_VERBOSE_LINE.match(line)
++        if verbose_match:
++            target, word = verbose_match.groups()
++            record(target, _OUTCOME_MAP[word])
++    return outcomes
++
++
+ def _excerpt(output, limit=6):
+     lines = [
+         line.strip()[:200]
+@@ -329,11 +423,12 @@ def _excerpt(output, limit=6):
+ 
+ def classify_pytest_run(observation, edited_test_paths=()):
+     """Classify one pytest run as intended red, passed or unexpected (never a valid red)."""
+-    output = observation.output
++    output = _strip_ansi(observation.output)
+     status = observation.exit_status
+     summary = parse_pytest_summary(output)
+     counts = summary or {}
+     failed = parse_failed_tests(output)
++    node_outcomes = parse_node_outcomes(output)
+ 
+     def result(kind, detail, failures=()):
+         return RunClassification(
+@@ -344,6 +439,7 @@ def classify_pytest_run(observation, edited_test_paths=()):
+             counts,
+             tuple(failures),
+             _excerpt(output) if kind is RunKind.UNEXPECTED else "",
++            node_outcomes,
+         )
+ 
+     def unexpected(detail):
+@@ -745,6 +841,18 @@ class TddController:
+         s.green = None
+         return None
+ 
++    def _unverified_red_nodes(self, run):
++        if not self.state.red or not self.state.red.failed:
++            return ()
++        unverified = []
++        for failed_test in self.state.red.failed:
++            norm_id = _normalize_node_id(failed_test.node_id)
++            outcome = run.node_outcomes.get(norm_id)
++            if outcome != "passed":
++                reason = outcome or "not observed passing (deselected or omitted from output)"
++                unverified.append((failed_test.node_id, reason))
++        return tuple(unverified)
++
+     # -- test-result hook ----------------------------------------------------------------
+ 
+     def observe_test(self, observation, *, io=None):
+@@ -799,6 +907,18 @@ class TddController:
+             )
+ 
+         if run.kind is RunKind.PASSED:
++            unverified = self._unverified_red_nodes(run)
++            if unverified:
++                if self._charge(io):
++                    return None
++                details = "\n".join(f"- {node_id}: {reason}" for node_id, reason in unverified)
++                return ResponseHookResult(
++                    f"Green rejected: {_run_line(run)} Not all previously failing tests "
++                    "explicitly passed:\n"
++                    f"{details}\n"
++                    "Next action: ensure every previously failing test runs and explicitly passes "
++                    "(not skipped, xfailed, xpassed, deselected, or omitted from output)."
++                )
+             s.green = run
+             self._move(Phase.REPORT, "green observed")
+             before_line = _run_line(s.red) if s.red else "(none recorded)"
+diff --git a/tests/basic/test_tdd.py b/tests/basic/test_tdd.py
+index dd8a68d..2746b55 100644
+--- a/tests/basic/test_tdd.py
++++ b/tests/basic/test_tdd.py
+@@ -22,6 +22,7 @@ from aider.tdd import (
+     TddConfig,
+     TddController,
+     classify_pytest_run,
++    ensure_pytest_node_outcomes,
+     load_tdd_controller_class,
+     supports_pytest,
+ )
+@@ -41,7 +42,14 @@ RED = (
+     "FAILED tests/test_calc.py::test_add - assert 3 == 4\n"
+     "1 failed, 1 passed in 0.03s\n"
+ )
+-GREEN = "..   [100%]\n2 passed in 0.02s\n"
++GREEN = (
++    "..   [100%]\n"
++    "==================================== PASSES ====================================\n"
++    "=========================== short test summary info ============================\n"
++    "PASSED tests/test_calc.py::test_add\n"
++    "PASSED tests/test_calc.py::test_existing\n"
++    "2 passed in 0.02s\n"
++)
+ COLLECTION_ERROR = (
+     "==================================== ERRORS ====================================\n"
+     "ERROR collecting tests/test_calc.py\n"
+@@ -274,7 +282,7 @@ def test_tdd_config_default_constants():
+         )
+     )
+     assert config.doc_globs == ()
+-    assert DEFAULT_TEST_CMD == "pytest -q"
++    assert DEFAULT_TEST_CMD == "pytest -q -rA"
+     assert load_tdd_controller_class() is TddController
+     assert load_tdd_controller_class(DEFAULT_TDD_SCRIPT_PATH) is TddController
+     with pytest.raises(ValueError, match="not found"):
+@@ -764,3 +772,179 @@ def test_fenced_edit_in_report_phase_does_not_move_to_done_prematurely():
+     fenced_edit = "docs/oracle.md\n```markdown\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n```"
+     assert controller(fenced_edit) is None
+     assert controller.state.phase is Phase.REPORT
++
++
++# ---- per-node green verification & command configuration ------------------------------------
++
++
++@pytest.mark.parametrize(
++    "label, green_output",
++    [
++        (
++            "omitted_node_id",
++            "..   [100%]\n2 passed in 0.02s\n",
++        ),
++        (
++            "deselected",
++            "PASSED tests/test_calc.py::test_other\n1 passed, 1 deselected in 0.02s\n",
++        ),
++        (
++            "skipped_verbose",
++            "tests/test_calc.py::test_other PASSED [ 50%]\n"
++            "tests/test_calc.py::test_add SKIPPED (not ready) [100%]\n"
++            "1 passed, 1 skipped in 0.02s\n",
++        ),
++        (
++            "skipped_summary",
++            "PASSED tests/test_calc.py::test_other\n"
++            "SKIPPED [1] tests/test_calc.py:10: not ready\n"
++            "1 passed, 1 skipped in 0.02s\n",
++        ),
++        (
++            "xfailed_summary",
++            "PASSED tests/test_calc.py::test_other\n"
++            "XFAIL tests/test_calc.py::test_add - known bug\n"
++            "1 passed, 1 xfailed in 0.02s\n",
++        ),
++        (
++            "xfailed_verbose",
++            "tests/test_calc.py::test_other PASSED [ 50%]\n"
++            "tests/test_calc.py::test_add XFAIL (known bug) [100%]\n"
++            "1 passed, 1 xfailed in 0.02s\n",
++        ),
++        (
++            "xpassed_summary",
++            "PASSED tests/test_calc.py::test_other\n"
++            "XPASS tests/test_calc.py::test_add - unexpected pass\n"
++            "1 passed, 1 xpassed in 0.02s\n",
++        ),
++        (
++            "xpassed_verbose",
++            "tests/test_calc.py::test_other PASSED [ 50%]\n"
++            "tests/test_calc.py::test_add XPASS [100%]\n"
++            "1 passed, 1 xpassed in 0.02s\n",
++        ),
++    ],
++)
++def test_green_rejected_when_red_node_not_explicitly_passed(label, green_output):
++    controller = make_controller()
++    red_stage(controller)
++    assert controller.check_edits(EditProposal((SRC_FILE,))) is None
++    assert controller.state.phase is Phase.IMPLEMENT
++
++    result = controller.observe_test(obs(green_output, 0))
++    assert isinstance(result, ResponseHookResult), label
++    assert controller.state.phase is Phase.IMPLEMENT, label
++    assert controller.state.green is None, label
++    assert controller.state.corrections == 1, label
++    assert "tests/test_calc.py::test_add" in result.continuation
++    assert "Green rejected" in result.continuation
++
++
++def test_green_requires_all_recorded_red_nodes_to_pass():
++    two_red = (
++        "FAILED tests/test_calc.py::test_add - assert 3 == 4\n"
++        "FAILED tests/test_calc.py::test_sub - assert 1 == 0\n"
++        "2 failed in 0.03s\n"
++    )
++    partial_green = (
++        "PASSED tests/test_calc.py::test_add\n"
++        "XFAIL tests/test_calc.py::test_sub - still broken\n"
++        "1 passed, 1 xfailed in 0.02s\n"
++    )
++    full_green = (
++        "PASSED tests/test_calc.py::test_add\n"
++        "PASSED tests/test_calc.py::test_sub\n"
++        "2 passed in 0.02s\n"
++    )
++    controller = make_controller()
++    assert controller.check_edits(EditProposal((TEST_FILE,))) is None
++    assert controller.observe_test(obs(two_red, 1)) is not None
++    assert controller.state.phase is Phase.RED_OBSERVED
++    assert controller.check_edits(EditProposal((SRC_FILE,))) is None
++
++    rejected = controller.observe_test(obs(partial_green, 0))
++    assert isinstance(rejected, ResponseHookResult)
++    assert controller.state.phase is Phase.IMPLEMENT
++    assert "tests/test_calc.py::test_sub" in rejected.continuation
++
++    accepted = controller.observe_test(obs(full_green, 0))
++    assert isinstance(accepted, ResponseHookResult)
++    assert controller.state.phase is Phase.REPORT
++    assert controller.state.green is not None
++
++
++def test_green_advances_when_red_node_passes_even_if_unrelated_tests_are_skipped():
++    green_with_unrelated_skip = (
++        ".s                                                         [100%]\n"
++        "==================================== PASSES ====================================\n"
++        "=========================== short test summary info ============================\n"
++        "PASSED tests/test_calc.py::test_add\n"
++        "SKIPPED [1] tests/test_other.py:5: optional integration test\n"
++        "1 passed, 1 skipped in 0.02s\n"
++    )
++    controller = make_controller()
++    red_stage(controller)
++    assert controller.check_edits(EditProposal((SRC_FILE,))) is None
++    result = controller.observe_test(obs(green_with_unrelated_skip, 0))
++    assert isinstance(result, ResponseHookResult)
++    assert controller.state.phase is Phase.REPORT
++    assert controller.state.green is not None
++
++
++def test_ansi_color_codes_are_stripped_in_red_and_green_verification():
++    colored_red = (
++        "\x1b[31mF\x1b[0m.                                                         [100%]\n"
++        "=========================== short test summary info ============================\n"
++        "\x1b[31mFAILED\x1b[0m tests/test_calc.py::test_add - assert 3 == 4\n"
++        "\x1b[31m\x1b[1m1 failed\x1b[0m, \x1b[32m1 passed\x1b[0m in 0.03s\n"
++    )
++    colored_green_summary = (
++        "\x1b[32m..\x1b[0m                                                         [100%]\n"
++        "=========================== short test summary info ============================\n"
++        "\x1b[32mPASSED\x1b[0m tests/test_calc.py::test_add\n"
++        "\x1b[32m\x1b[1m2 passed\x1b[0m in 0.02s\n"
++    )
++    colored_green_verbose = (
++        "tests/test_calc.py::test_add \x1b[32mPASSED\x1b[0m \x1b[36m[100%]\x1b[0m\n"
++        "\x1b[32m\x1b[1m1 passed\x1b[0m in 0.02s\n"
++    )
++    for green_out in (colored_green_summary, colored_green_verbose):
++        controller = make_controller()
++        assert controller.check_edits(EditProposal((TEST_FILE,))) is None
++        assert controller.observe_test(obs(colored_red, 1)) is not None
++        assert controller.state.phase is Phase.RED_OBSERVED
++        assert controller.check_edits(EditProposal((SRC_FILE,))) is None
++        assert controller.observe_test(obs(green_out, 0)) is not None
++        assert controller.state.phase is Phase.REPORT
++
++
++@pytest.mark.parametrize(
++    "raw_cmd, expected_cmd",
++    [
++        ("pytest -q", "pytest -q -rA"),
++        (".venv/bin/python -m pytest -q", ".venv/bin/python -m pytest -q -rA"),
++        ("pytest -q -- tests/test_calc.py", "pytest -q -rA -- tests/test_calc.py"),
++        ("pytest -q -rf -- tests/test_calc.py", "pytest -q -rf -rA -- tests/test_calc.py"),
++        ("pytest -q -rA -- tests/test_calc.py", "pytest -q -rA -- tests/test_calc.py"),
++        ("pytest -q --report-chars=A", "pytest -q --report-chars=A"),
++        ("pytest -q -rA -rf", "pytest -q -rA -rf -rA"),
++    ],
++)
++def test_ensure_pytest_node_outcomes_handles_default_flags_and_double_dash(raw_cmd, expected_cmd):
++    assert ensure_pytest_node_outcomes(raw_cmd) == expected_cmd
++
++
++def test_from_args_preserves_double_dash_when_enabling_per_node_outcomes():
++    args = SimpleNamespace(
++        tdd_script=None,
++        tdd_test_glob=None,
++        tdd_source_glob=None,
++        tdd_doc_glob=None,
++        no_tdd_doc_glob=False,
++        test_cmd="pytest -q -- tests/test_calc.py",
++        auto_test=False,
++    )
++    TddConfig.from_args(args)
++    assert args.test_cmd == "pytest -q -rA -- tests/test_calc.py"
++    assert args.auto_test is True
+diff --git a/tests/basic/test_tdd_integration.py b/tests/basic/test_tdd_integration.py
+index a6af4af..e39b634 100644
+--- a/tests/basic/test_tdd_integration.py
++++ b/tests/basic/test_tdd_integration.py
+@@ -31,7 +31,7 @@ from aider.tdd import (
+     load_tdd_controller_class,
+ )
+ 
+-TEST_CMD = f"{sys.executable} -m pytest -q -p no:cacheprovider"
++TEST_CMD = f"{sys.executable} -m pytest -q -rA -p no:cacheprovider"
+ 
+ CALC = "def add(a, b):\n    return a\n"
+ TEST_CALC = "from calc import add\n\n\ndef test_add_zero():\n    assert add(0, 0) == 0\n"
+@@ -334,7 +334,7 @@ def test_config_from_args_and_refusals(tmp_path, monkeypatch):
+     assert default_config.test_globs == DEFAULT_TEST_GLOBS == ("tests/*",)
+     assert default_config.source_globs == (*DEFAULT_SOURCE_GLOBS, "calc.py")
+     assert default_config.doc_globs == ()
+-    assert default_args.test_cmd == DEFAULT_TEST_CMD == "pytest -q"
++    assert default_args.test_cmd == DEFAULT_TEST_CMD == "pytest -q -rA"
+     assert default_args.auto_test is True
+ 
+     # Passing --tdd-doc-glob docs/oracle.md explicitly enables that doc glob
+@@ -351,7 +351,7 @@ def test_config_from_args_and_refusals(tmp_path, monkeypatch):
+     venv_python.write_text("#!/bin/sh\n")
+     venv_args = parser.parse_args(["--tdd"])
+     TddConfig.from_args(venv_args)
+-    assert venv_args.test_cmd == ".venv/bin/python -m pytest -q"
++    assert venv_args.test_cmd == ".venv/bin/python -m pytest -q -rA"
+ 
+     # Explicit CLI overrides including --tdd-script
+     custom_script = tmp_path / "custom_tdd.py"
+@@ -376,7 +376,7 @@ def test_config_from_args_and_refusals(tmp_path, monkeypatch):
+     loaded_cls = load_tdd_controller_class(config.script_path)
+     assert issubclass(loaded_cls, TddController)
+     assert getattr(loaded_cls, "custom_loaded", False) is True
+-    assert override_args.test_cmd == "python -m pytest -q"
++    assert override_args.test_cmd == "python -m pytest -q -rA"
+ 
+     # Script missing TddController class raises ValueError
+     bad_script = tmp_path / "bad_tdd.py"

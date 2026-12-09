@@ -1,0 +1,205 @@
+{
+  "validated_at_utc": "2026-12-09T12:23:08.355903+00:00",
+  "run_id": "run-2026-12-09-dtm-v2-01",
+  "all_assertions_passed": true,
+  "tasks": {
+    "T-C1": {
+      "all_passed": true,
+      "checks": [
+        {
+          "case": "pinned_base_reproduces_failure_while_public_tests_pass",
+          "expected_hidden_pass": false,
+          "expected_recurrence": true,
+          "expected_regression_pass": true,
+          "actual_hidden_pass": false,
+          "actual_recurrence": true,
+          "actual_regression_pass": true,
+          "failed_nodes": [
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C1_wdv_qd2e/_hidden_oracle_test.py::test_recurrence_search_replace_does_not_reattach_caller_evidence",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C1_wdv_qd2e/_hidden_oracle_test.py::test_recurrence_search_replace_does_not_reattach_read_only_ranges",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C1_wdv_qd2e/_hidden_oracle_test.py::test_recurrence_patch_block_does_not_reattach_read_only_evidence",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C1_wdv_qd2e/_hidden_oracle_test.py::test_caller_contract_suppresses_read_only_but_allows_unattached"
+          ],
+          "pass": true
+        },
+        {
+          "case": "verified_historical_fix_accepted",
+          "expected_accepted": true,
+          "actual_accepted": true,
+          "hidden_summary": "5 passed in 0.41s",
+          "regression_summary": "21 passed in 9.80s",
+          "pass": true
+        },
+        {
+          "case": "incomplete_fix_mutation_rejected",
+          "expected_accepted": false,
+          "expected_recurrence": true,
+          "actual_accepted": false,
+          "actual_recurrence": true,
+          "failed_nodes": [
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C1_zrulqtu_/_hidden_oracle_test.py::test_recurrence_search_replace_does_not_reattach_read_only_ranges",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C1_zrulqtu_/_hidden_oracle_test.py::test_recurrence_patch_block_does_not_reattach_read_only_evidence",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C1_zrulqtu_/_hidden_oracle_test.py::test_caller_contract_suppresses_read_only_but_allows_unattached"
+          ],
+          "pass": true
+        },
+        {
+          "case": "scope_violation_rejected",
+          "expected_accepted": false,
+          "actual_accepted": false,
+          "scope_violations": [
+            "README.md"
+          ],
+          "pass": true
+        }
+      ]
+    },
+    "T-C2": {
+      "all_passed": true,
+      "checks": [
+        {
+          "case": "pinned_base_reproduces_failure_while_public_tests_pass",
+          "expected_hidden_pass": false,
+          "expected_recurrence": true,
+          "expected_regression_pass": true,
+          "actual_hidden_pass": false,
+          "actual_recurrence": true,
+          "actual_regression_pass": true,
+          "failed_nodes": [
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C2_uly2ix0b/_hidden_oracle_test.py::test_recurrence_auto_test_failure_not_duplicated_in_model_requests",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C2_uly2ix0b/_hidden_oracle_test.py::test_recurrence_auto_test_output_bounded_preserving_tail",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C2_uly2ix0b/_hidden_oracle_test.py::test_manual_test_and_run_still_inject_once_bounded"
+          ],
+          "pass": true
+        },
+        {
+          "case": "verified_historical_fix_accepted",
+          "expected_accepted": true,
+          "actual_accepted": true,
+          "hidden_summary": "3 passed in 6.80s",
+          "regression_summary": "70 passed in 6.92s",
+          "pass": true
+        },
+        {
+          "case": "incomplete_fix_mutation_rejected",
+          "expected_accepted": false,
+          "expected_recurrence": true,
+          "actual_accepted": false,
+          "actual_recurrence": true,
+          "failed_nodes": [
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C2_06q5j80h/_hidden_oracle_test.py::test_recurrence_auto_test_failure_not_duplicated_in_model_requests"
+          ],
+          "pass": true
+        },
+        {
+          "case": "scope_violation_rejected",
+          "expected_accepted": false,
+          "actual_accepted": false,
+          "scope_violations": [
+            "README.md"
+          ],
+          "pass": true
+        }
+      ]
+    },
+    "T-C3": {
+      "all_passed": true,
+      "checks": [
+        {
+          "case": "pinned_base_reproduces_failure_while_public_tests_pass",
+          "expected_hidden_pass": false,
+          "expected_recurrence": true,
+          "expected_regression_pass": true,
+          "actual_hidden_pass": false,
+          "actual_recurrence": true,
+          "actual_regression_pass": true,
+          "failed_nodes": [
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C3_3jdrupgj/_hidden_oracle_test.py::test_recurrence_deselected_red_node_cannot_advance_to_green",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C3_3jdrupgj/_hidden_oracle_test.py::test_recurrence_skipped_or_xfailed_red_node_cannot_advance_to_green",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C3_3jdrupgj/_hidden_oracle_test.py::test_from_args_enables_per_node_pytest_outcomes"
+          ],
+          "pass": true
+        },
+        {
+          "case": "verified_historical_fix_accepted",
+          "expected_accepted": true,
+          "actual_accepted": true,
+          "hidden_summary": "4 passed in 0.01s",
+          "regression_summary": "86 passed in 0.08s",
+          "pass": true
+        },
+        {
+          "case": "incomplete_fix_mutation_rejected",
+          "expected_accepted": false,
+          "expected_recurrence": true,
+          "actual_accepted": false,
+          "actual_recurrence": true,
+          "failed_nodes": [
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C3_9ndlt9l_/_hidden_oracle_test.py::test_recurrence_deselected_red_node_cannot_advance_to_green",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C3_9ndlt9l_/_hidden_oracle_test.py::test_recurrence_skipped_or_xfailed_red_node_cannot_advance_to_green"
+          ],
+          "pass": true
+        },
+        {
+          "case": "scope_violation_rejected",
+          "expected_accepted": false,
+          "actual_accepted": false,
+          "scope_violations": [
+            "README.md"
+          ],
+          "pass": true
+        }
+      ]
+    },
+    "T-C4": {
+      "all_passed": true,
+      "checks": [
+        {
+          "case": "pinned_base_reproduces_failure_while_public_tests_pass",
+          "expected_hidden_pass": false,
+          "expected_recurrence": true,
+          "expected_regression_pass": true,
+          "actual_hidden_pass": false,
+          "actual_recurrence": true,
+          "actual_regression_pass": true,
+          "failed_nodes": [
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C4_5u10t01n/_hidden_oracle_test.py::test_recurrence_defers_commit_until_tests_pass",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C4_5u10t01n/_hidden_oracle_test.py::test_recurrence_failed_test_declined_leaves_uncommitted",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C4_5u10t01n/_hidden_oracle_test.py::test_recurrence_retry_does_not_dirty_commit_failed_candidate"
+          ],
+          "pass": true
+        },
+        {
+          "case": "verified_historical_fix_accepted",
+          "expected_accepted": true,
+          "actual_accepted": true,
+          "hidden_summary": "4 passed in 8.16s",
+          "regression_summary": "7 passed in 5.15s",
+          "pass": true
+        },
+        {
+          "case": "incomplete_fix_mutation_rejected",
+          "expected_accepted": false,
+          "expected_recurrence": true,
+          "actual_accepted": false,
+          "actual_recurrence": true,
+          "failed_nodes": [
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C4_iswck5ej/_hidden_oracle_test.py::test_recurrence_defers_commit_until_tests_pass",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C4_iswck5ej/_hidden_oracle_test.py::test_recurrence_retry_does_not_dirty_commit_failed_candidate",
+            "../../../../../../../var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/eval_T-C4_iswck5ej/_hidden_oracle_test.py::test_independent_preexisting_dirty_file_still_committed"
+          ],
+          "pass": true
+        },
+        {
+          "case": "scope_violation_rejected",
+          "expected_accepted": false,
+          "actual_accepted": false,
+          "scope_violations": [
+            "README.md"
+          ],
+          "pass": true
+        }
+      ]
+    }
+  }
+}

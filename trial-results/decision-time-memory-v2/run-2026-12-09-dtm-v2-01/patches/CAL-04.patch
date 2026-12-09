@@ -1,0 +1,317 @@
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 05f026c..f13d927 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -2525,6 +2525,7 @@ class Coder:
+             return
+ 
+         auditing = self.local_caller_auditor is not None
++        defer_commit = auditing or bool(self.auto_commits and self.auto_test and self.test_cmd)
+         if auditing:
+             self.shell_commands = []
+         shell_command_count = len(self.shell_commands)
+@@ -2536,13 +2537,8 @@ class Coder:
+             self.aider_edited_files.update(edited)
+         if auditing and edited:
+             edited = set(self._audit_originals)
+-        if edited and not auditing:
+-            saved_message = self.auto_commit(edited)
+-
+-            if not saved_message and hasattr(self.gpt_prompts, "files_content_gpt_edits_no_repo"):
+-                saved_message = self.gpt_prompts.files_content_gpt_edits_no_repo
+-
+-            self.move_back_cur_messages(saved_message)
++        if edited and not defer_commit:
++            self._commit_and_move_back(edited)
+ 
+         if self.reflected_message:
+             return
+@@ -2554,7 +2550,7 @@ class Coder:
+ 
+         if edited and self.auto_lint:
+             lint_errors = self.lint_edited(edited)
+-            if not auditing:
++            if not defer_commit:
+                 self.auto_commit(edited, context="Ran the linter")
+             self.lint_outcome = not lint_errors
+             if lint_errors:
+@@ -2583,9 +2579,18 @@ class Coder:
+                 if ok:
+                     self.reflected_message = test_errors
+                     return
+-                if auditing:
++                if defer_commit:
+                     self.io.tool_warning("Tests failed. Edits remain uncommitted.")
+ 
++        if (
++            not auditing
++            and defer_commit
++            and edited
++            and not test_errors
++            and self.test_outcome is not False
++        ):
++            self._commit_and_move_back(set(self.aider_edited_files) or edited)
++
+         if (
+             auditing
+             and (edited or self._audit_originals)
+@@ -2604,6 +2609,13 @@ class Coder:
+         ):
+             self.check_for_file_mentions(content)
+ 
++    def _commit_and_move_back(self, edited):
++        """Commit edited files and archive the current turn's messages."""
++        saved_message = self.auto_commit(edited)
++        if not saved_message:
++            saved_message = getattr(self.gpt_prompts, "files_content_gpt_edits_no_repo", None)
++        self.move_back_cur_messages(saved_message)
++
+     def _share_shell_output(self):
+         shared_output = self.run_shell_commands()
+         if shared_output:
+@@ -3257,9 +3269,13 @@ class Coder:
+             return
+         if not self.dirty_commits:
+             return
+-        if (
+-            self._audit_originals
+-            and self.get_rel_fname(self.abs_root_path(path)) in self._audit_originals
++        rel_path = self.get_rel_fname(self.abs_root_path(path))
++        if self._audit_originals and rel_path in self._audit_originals:
++            return
++        if self.aider_edited_files and any(
++            self.get_rel_fname(self.abs_root_path(edited_path)) == rel_path
++            for edited_path in self.aider_edited_files
++            if edited_path is not None
+         ):
+             return
+         if not self.repo.is_dirty(path):
+diff --git a/tests/basic/test_auto_test_commits.py b/tests/basic/test_auto_test_commits.py
+new file mode 100644
+index 0000000..912d230
+--- /dev/null
++++ b/tests/basic/test_auto_test_commits.py
+@@ -0,0 +1,223 @@
++"""Deterministic tests for deferred auto-commit with --auto-commits and --auto-test."""
++
++import sys
++from unittest.mock import Mock
++
++import git
++import pytest
++
++from aider.coders import Coder
++from aider.io import InputOutput
++from aider.models import Model
++
++PY = sys.executable
++
++
++@pytest.fixture
++def project(tmp_path, monkeypatch):
++    monkeypatch.chdir(tmp_path)
++    monkeypatch.setattr("webbrowser.open", Mock())
++    monkeypatch.setattr("aider.history.ChatSummary.too_big", lambda *a, **kw: False)
++    repo = git.Repo.init(tmp_path)
++    with repo.config_writer() as config:
++        config.set_value("user", "name", "Auto Test")
++        config.set_value("user", "email", "auto-test@example.invalid")
++    (tmp_path / "app.py").write_text("VALUE = 0\n")
++    (tmp_path / "helper.py").write_text("OFFSET = 0\n")
++    (tmp_path / "notes.py").write_text("initial\n")
++    repo.index.add(["app.py", "helper.py", "notes.py"])
++    repo.index.commit("Initial commit")
++    return tmp_path
++
++
++def make_coder(test_cmd, *, dirty_commits=True, auto_lint=False, fnames=None):
++    return Coder.create(
++        main_model=Model("gpt-3.5-turbo"),
++        edit_format="whole",
++        fnames=fnames or ["app.py", "helper.py"],
++        io=InputOutput(yes=True, pretty=False, fancy_input=False),
++        auto_commits=True,
++        dirty_commits=dirty_commits,
++        auto_lint=auto_lint,
++        auto_test=True,
++        test_cmd=test_cmd,
++        stream=False,
++        map_tokens=0,
++        detect_urls=False,
++    )
++
++
++def fake_send(coder, replies):
++    sends = []
++
++    def send(messages, functions=None):
++        sends.append(messages)
++        reply = replies[min(len(sends), len(replies)) - 1]
++        coder.partial_response_content = reply
++        coder.partial_response_function_call = None
++        return iter(())
++
++    coder.send = send
++    return sends
++
++
++def whole(path, content):
++    return f"{path}\n```python\n{content}```\n"
++
++
++def test_head_unchanged_during_test_execution_and_commits_on_pass(project):
++    repo = git.Repo(project)
++    head_before = repo.head.commit.hexsha
++    obs_file = project / ".test_observed.txt"
++
++    script = (
++        "import subprocess, pathlib; "
++        "head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(); "
++        "val = pathlib.Path('app.py').read_text(); "
++        f"pathlib.Path({str(obs_file)!r}).write_text(head + '\\n' + val)"
++    )
++    coder = make_coder(f'{PY} -c "{script}"')
++    fake_send(coder, [whole("app.py", "VALUE = 42\n")])
++
++    coder.run("set VALUE to 42")
++
++    obs_lines = obs_file.read_text().splitlines()
++    assert obs_lines[0] == head_before
++    assert obs_lines[1] == "VALUE = 42"
++
++    assert repo.head.commit.hexsha != head_before
++    assert repo.git.show("HEAD:app.py") == "VALUE = 42\n"
++    assert not repo.is_dirty(path="app.py")
++    assert len(list(repo.iter_commits())) == 2
++
++
++def test_failed_test_declined_retry_leaves_edit_uncommitted(project, monkeypatch):
++    repo = git.Repo(project)
++    head_before = repo.head.commit
++    fail_cmd = f'{PY} -c "import sys; print(\'test failed\'); sys.exit(1)"'
++
++    coder = make_coder(fail_cmd)
++    fake_send(coder, [whole("app.py", "VALUE = -1\n")])
++    monkeypatch.setattr(coder.io, "confirm_ask", lambda *a, **kw: False)
++
++    coder.run("set VALUE to -1")
++
++    assert repo.head.commit == head_before
++    assert repo.is_dirty(path="app.py")
++    assert (project / "app.py").read_text() == "VALUE = -1\n"
++    assert len(list(repo.iter_commits())) == 1
++
++
++def test_failed_test_retry_produces_no_new_edit_leaves_edit_uncommitted(project, monkeypatch):
++    repo = git.Repo(project)
++    head_before = repo.head.commit
++    fail_cmd = f'{PY} -c "import sys; print(\'test failed\'); sys.exit(1)"'
++
++    coder = make_coder(fail_cmd)
++    fake_send(
++        coder,
++        [
++            whole("app.py", "VALUE = -1\n"),
++            "I cannot fix this right now.",
++        ],
++    )
++    monkeypatch.setattr(coder.io, "confirm_ask", lambda *a, **kw: True)
++
++    coder.run("set VALUE to -1")
++
++    assert repo.head.commit == head_before
++    assert repo.is_dirty(path="app.py")
++    assert (project / "app.py").read_text() == "VALUE = -1\n"
++    assert len(list(repo.iter_commits())) == 1
++
++
++@pytest.mark.parametrize("cross_file", [False, True])
++def test_failed_test_then_passing_retry_creates_single_commit(project, monkeypatch, cross_file):
++    repo = git.Repo(project)
++    head_before = repo.head.commit
++    head_log = project / ".head_log.txt"
++
++    script = (
++        "import subprocess, pathlib, sys; "
++        "head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(); "
++        f"p = pathlib.Path({str(head_log)!r}); "
++        "p.write_text((p.read_text() if p.exists() else '') + head + '\\n'); "
++        "ns = {}; "
++        "exec(pathlib.Path('app.py').read_text(), ns); "
++        "exec(pathlib.Path('helper.py').read_text(), ns); "
++        "total = ns['VALUE'] + ns['OFFSET']; "
++        "sys.exit(0 if total == 10 else 1)"
++    )
++
++    coder = make_coder(f'{PY} -c "{script}"')
++    if cross_file:
++        replies = [
++            whole("app.py", "VALUE = 7\n"),
++            whole("helper.py", "OFFSET = 3\n"),
++        ]
++    else:
++        replies = [
++            whole("app.py", "VALUE = 7\n"),
++            whole("app.py", "VALUE = 10\n"),
++        ]
++    fake_send(coder, replies)
++    monkeypatch.setattr(coder.io, "confirm_ask", lambda *a, **kw: True)
++
++    coder.run("make total 10")
++
++    assert head_log.read_text().splitlines() == [head_before.hexsha, head_before.hexsha]
++    commits = list(repo.iter_commits())
++    assert len(commits) == 2
++    assert commits[0].parents == (head_before,)
++    assert not repo.is_dirty(path="app.py")
++    assert not repo.is_dirty(path="helper.py")
++
++    app_at_head = repo.git.show("HEAD:app.py")
++    helper_at_head = repo.git.show("HEAD:helper.py")
++    if cross_file:
++        assert app_at_head == "VALUE = 7\n"
++        assert helper_at_head == "OFFSET = 3\n"
++    else:
++        assert app_at_head == "VALUE = 10\n"
++
++
++def test_preserves_dirty_commit_for_preexisting_user_changes_without_committing_broken_retry(
++    project, monkeypatch
++):
++    repo = git.Repo(project)
++    head_before = repo.head.commit
++
++    # User has pre-existing uncommitted changes in both the target file and an unrelated file.
++    (project / "app.py").write_text("VALUE = 1  # user pre-edit\n")
++    (project / "notes.py").write_text("user notes\n")
++
++    script = (
++        "import pathlib, sys; "
++        "ns = {}; "
++        "exec(pathlib.Path('app.py').read_text(), ns); "
++        "sys.exit(0 if ns['VALUE'] == 10 else 1)"
++    )
++
++    coder = make_coder(f'{PY} -c "{script}"', dirty_commits=True)
++    fake_send(
++        coder,
++        [
++            whole("app.py", "VALUE = 999  # broken candidate\n"),
++            whole("app.py", "VALUE = 10  # fixed\n"),
++        ],
++    )
++    monkeypatch.setattr(coder.io, "confirm_ask", lambda *a, **kw: True)
++
++    coder.run("set VALUE to 10")
++
++    commits = list(repo.iter_commits())
++    # C0 (initial) -> C1 (user's pre-existing dirty change) -> C2 (repaired passing commit)
++    assert len(commits) == 3
++    assert commits[2] == head_before
++    assert repo.git.show(f"{commits[1].hexsha}:app.py") == "VALUE = 1  # user pre-edit\n"
++    assert repo.git.show(f"{commits[0].hexsha}:app.py") == "VALUE = 10  # fixed\n"
++
++    # Unrelated pre-existing uncommitted user change remains uncommitted.
++    assert repo.is_dirty(path="notes.py")
++    assert not repo.is_dirty(path="app.py")
++    assert (project / "notes.py").read_text() == "user notes\n"

@@ -1,0 +1,222 @@
+diff --git a/aider/tdd.py b/aider/tdd.py
+index d00d214..5c2e2eb 100644
+--- a/aider/tdd.py
++++ b/aider/tdd.py
+@@ -63,7 +63,7 @@ AIDER_REPO_ROOT = Path(__file__).resolve().parent.parent
+ DEFAULT_TDD_SCRIPT_PATH = str(Path(__file__).resolve())
+ DEFAULT_TEST_GLOBS = ("tests/*",)
+ DEFAULT_SOURCE_GLOBS = ("aider/*", "src/*", "lib/*", "app/*", "pkg/*")
+-DEFAULT_TEST_CMD = "pytest -q"
++DEFAULT_TEST_CMD = "pytest -q -rA"
+ 
+ 
+ def _globs(name, value, *, allow_empty=False):
+@@ -89,10 +89,45 @@ def _normalize_relpath(path, root=None):
+ 
+ def _default_test_cmd():
+     if os.path.isfile(os.path.join(".venv", "bin", "python")):
+-        return ".venv/bin/python -m pytest -q"
++        return ".venv/bin/python -m pytest -q -rA"
+     return DEFAULT_TEST_CMD
+ 
+ 
++def _has_explicit_pass_report_flag(tokens):
++    for i, token in enumerate(tokens):
++        if token == "--":
++            break
++        if token.startswith("-r") and len(token) > 2:
++            chars = token[2:]
++            if "A" in chars or "p" in chars:
++                return True
++        elif token == "-r" and i + 1 < len(tokens):
++            chars = tokens[i + 1]
++            if "A" in chars or "p" in chars:
++                return True
++        elif token.startswith("--report-chars="):
++            chars = token.split("=", 1)[1]
++            if "A" in chars or "p" in chars:
++                return True
++    return False
++
++
++def _ensure_pytest_node_outcomes(command):
++    """Ensure a pytest command emits individual test outcomes (including passed nodes)."""
++    try:
++        tokens = shlex.split(command)
++    except ValueError:
++        return command
++    if _has_explicit_pass_report_flag(tokens):
++        return command
++    if "--" in tokens:
++        idx = tokens.index("--")
++        tokens.insert(idx, "-rA")
++    else:
++        tokens.append("-rA")
++    return shlex.join(tokens)
++
++
+ @dataclass(frozen=True)
+ class TddConfig:
+     """Explicit scope (fnmatch globs on project-relative POSIX paths) and budgets.
+@@ -158,6 +193,7 @@ class TddConfig:
+         test_cmd = args.test_cmd
+         if not isinstance(test_cmd, str) or not supports_pytest(test_cmd):
+             raise ValueError("--tdd supports only a pytest --test-cmd (for example 'pytest -q').")
++        args.test_cmd = _ensure_pytest_node_outcomes(test_cmd)
+         if edit_format == "architect":
+             raise ValueError("--tdd does not support the architect edit format.")
+         return cls(
+@@ -190,6 +226,7 @@ class RunClassification:
+     counts: dict = field(default_factory=dict)
+     failed: tuple[FailedTest, ...] = ()
+     excerpt: str = ""
++    node_outcomes: dict = field(default_factory=dict)
+ 
+     @property
+     def summary_text(self):
+@@ -213,6 +250,7 @@ class TddState:
+ 
+ # ---- pytest parsing -------------------------------------------------------------------------
+ 
++_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+ _COUNT_WORDS = {"errors": "error", "warnings": "warning"}
+ _SUMMARY = re.compile(r"^(no tests ran|\d+ \w+(?:, \d+ \w+)*) in [\d.]+s(?: \(\d+:\d+:\d+\))?$")
+ _FAILED_LINE = re.compile(r"^FAILED (.+?)(?: - (.*))?$")
+@@ -220,6 +258,24 @@ _FAILURE_HEADER = re.compile(r"^_+\s+(.+?)\s+_+$")
+ _SECTION_SEP = re.compile(r"^={3,}\s+.+\s+={3,}$")
+ _E_LINE = re.compile(r"^E\s+(.+)$")
+ _CRASH_LINE = re.compile(r"^([^\s:][^:]*):(\d+):\s*([A-Za-z_][\w.]*(?::.*)?)$")
++_VERBOSE_OUTCOME = re.compile(
++    r"^(\S+?::.+?)\s+(PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)(?:\s+\(.*\))?(?:\s+\[\s*\d+%\])?$"
++)
++_SUMMARY_OUTCOME = re.compile(
++    r"^(PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)\s+(\S+?::.+?)(?:\s+-\s+.*)?$"
++)
++
++
++def _strip_ansi(text):
++    return _ANSI_ESCAPE_RE.sub("", text or "")
++
++
++def _normalize_node_id(node_id):
++    if "::" not in node_id:
++        return node_id.strip()
++    file_part, rest = node_id.split("::", 1)
++    norm_file = os.path.normpath(file_part.strip()).replace(os.sep, "/")
++    return f"{norm_file}::{rest.strip()}"
+ 
+ 
+ def supports_pytest(command):
+@@ -235,7 +291,7 @@ def supports_pytest(command):
+ 
+ def parse_pytest_summary(output):
+     """Counts from pytest's final summary line, {} for 'no tests ran', None if absent."""
+-    for line in reversed(output.splitlines()[-40:]):
++    for line in reversed(_strip_ansi(output).splitlines()[-40:]):
+         match = _SUMMARY.match(line.strip().strip("=").strip())
+         if not match:
+             continue
+@@ -300,9 +356,10 @@ def _parse_failure_reasons(output):
+ 
+ 
+ def parse_failed_tests(output):
+-    by_file_and_header, by_header = _parse_failure_reasons(output)
++    clean = _strip_ansi(output)
++    by_file_and_header, by_header = _parse_failure_reasons(clean)
+     failed = []
+-    for line in output.splitlines():
++    for line in clean.splitlines():
+         match = _FAILED_LINE.match(line.strip())
+         if match:
+             node_id = match.group(1).strip()
+@@ -318,6 +375,49 @@ def parse_failed_tests(output):
+     return tuple(failed)
+ 
+ 
++def parse_pytest_node_outcomes(output):
++    """Map normalized pytest node IDs to observed outcome tuples (e.g. ('PASSED',))."""
++    clean = _strip_ansi(output)
++    outcomes = {}
++    for raw_line in clean.splitlines():
++        line = raw_line.strip()
++        if not line:
++            continue
++        verbose_match = _VERBOSE_OUTCOME.match(line)
++        if verbose_match:
++            node_id = _normalize_node_id(verbose_match.group(1))
++            status = verbose_match.group(2)
++        else:
++            summary_match = _SUMMARY_OUTCOME.match(line)
++            if not summary_match:
++                continue
++            status = summary_match.group(1)
++            node_id = _normalize_node_id(summary_match.group(2))
++        seen = outcomes.setdefault(node_id, [])
++        if status not in seen:
++            seen.append(status)
++    return {node_id: tuple(statuses) for node_id, statuses in outcomes.items()}
++
++
++def _unverified_red_nodes(red_run, run):
++    """Return (node_id, reason) pairs for recorded red tests not explicitly passing in run."""
++    if red_run is None or not red_run.failed:
++        return ()
++    unverified = []
++    for failed_test in red_run.failed:
++        norm_id = _normalize_node_id(failed_test.node_id)
++        statuses = run.node_outcomes.get(norm_id)
++        if not statuses:
++            unverified.append(
++                (failed_test.node_id, "not present in pytest output (deselected or omitted)")
++            )
++        elif statuses != ("PASSED",):
++            unverified.append(
++                (failed_test.node_id, f"observed {', '.join(statuses)} instead of PASSED")
++            )
++    return tuple(unverified)
++
++
+ def _excerpt(output, limit=6):
+     lines = [
+         line.strip()[:200]
+@@ -329,11 +429,12 @@ def _excerpt(output, limit=6):
+ 
+ def classify_pytest_run(observation, edited_test_paths=()):
+     """Classify one pytest run as intended red, passed or unexpected (never a valid red)."""
+-    output = observation.output
++    output = _strip_ansi(observation.output)
+     status = observation.exit_status
+     summary = parse_pytest_summary(output)
+     counts = summary or {}
+     failed = parse_failed_tests(output)
++    node_outcomes = parse_pytest_node_outcomes(output)
+ 
+     def result(kind, detail, failures=()):
+         return RunClassification(
+@@ -344,6 +445,7 @@ def classify_pytest_run(observation, edited_test_paths=()):
+             counts,
+             tuple(failures),
+             _excerpt(output) if kind is RunKind.UNEXPECTED else "",
++            node_outcomes,
+         )
+ 
+     def unexpected(detail):
+@@ -799,6 +901,18 @@ class TddController:
+             )
+ 
+         if run.kind is RunKind.PASSED:
++            unverified = _unverified_red_nodes(s.red, run)
++            if unverified:
++                if self._charge(io):
++                    return None
++                details = "\n".join(f"- {node_id}: {reason}" for node_id, reason in unverified)
++                return ResponseHookResult(
++                    f"Tests are not verified green after your change: {_run_line(run)} "
++                    "Not every previously failing test node explicitly passed:\n"
++                    f"{details}\n"
++                    "Next action: ensure all previously failing tests run and explicitly pass "
++                    "(do not skip, xfail, or deselect them); do not edit tests."
++                )
+             s.green = run
+             self._move(Phase.REPORT, "green observed")
+             before_line = _run_line(s.red) if s.red else "(none recorded)"

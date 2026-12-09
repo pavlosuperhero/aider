@@ -1,0 +1,18 @@
+{
+  "reviewed_at_utc": "2026-12-09T17:11:24.731139+00:00",
+  "requested_model": "gemini-4-carbon-medium",
+  "requested_effort": "medium",
+  "effective_model": "gemini-4-carbon-medium",
+  "conversation_id": "da293ffc-d39d-4c9e-9958-3f196b55e7df",
+  "exit_code": 0,
+  "status": "SUCCESS",
+  "wall_seconds": 159.32,
+  "usage": {
+    "input_tokens": 29344,
+    "output_tokens": 18391,
+    "thinking_tokens": 16578,
+    "cache_read_tokens": 0,
+    "total_tokens": 47735
+  },
+  "stderr_tail": ""
+}

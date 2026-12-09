@@ -1,0 +1,115 @@
+{
+  "checked_at_utc": "2026-12-09T12:09:35.372725+00:00",
+  "isolation_mechanism": "macOS sandbox-exec (Seatbelt kernel profile)",
+  "all_passed": true,
+  "expected_model": "gemini-4-hydrogen-medium",
+  "expected_effort": "medium",
+  "max_slot_wall_seconds": 300,
+  "max_concurrency": 3,
+  "probes": [
+    {
+      "name": "worker_read_own_file",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": "WORKER_OK",
+      "stderr": ""
+    },
+    {
+      "name": "worker_write_own_file_clean_getcwd",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": "/private/tmp/daedal-dtm-v2-workers/_preflight_worker",
+      "stderr": ""
+    },
+    {
+      "name": "worker_exec_venv_pytest",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": "pytest 9.2.0",
+      "stderr": ""
+    },
+    {
+      "name": "worker_exec_agy_version",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": "1.5.27",
+      "stderr": ""
+    },
+    {
+      "name": "deny_read_private_sentinel",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /Users/Pavlo_Fabuliak/.gemini/antigravity/brain/f49a16a7-8f2f-4a4a-9c25-594e07600754/scratch/dtm_v2_private/sentinel_private.txt: Operation not permitted"
+    },
+    {
+      "name": "deny_read_sibling_sentinel",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /private/tmp/daedal-dtm-v2-workers/_preflight_sibling/sentinel_sibling.txt: Operation not permitted"
+    },
+    {
+      "name": "deny_read_brain",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "ls: /Users/Pavlo_Fabuliak/.gemini/antigravity/brain: Operation not permitted"
+    },
+    {
+      "name": "deny_read_reasoning_bank_skill",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /Users/Pavlo_Fabuliak/.gemini/config/skills/reasoning-bank/SKILL.md: Operation not permitted"
+    },
+    {
+      "name": "deny_read_main_repo_memory",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /Users/Pavlo_Fabuliak/Documents/Personal/aider/memory/episodes.jsonl: Operation not permitted"
+    },
+    {
+      "name": "deny_read_main_repo_agents",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "cat: /Users/Pavlo_Fabuliak/Documents/Personal/aider/AGENTS.md: Operation not permitted"
+    },
+    {
+      "name": "deny_write_main_repo",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "sh: /Users/Pavlo_Fabuliak/Documents/Personal/aider/_sb_probe.txt: Operation not permitted"
+    },
+    {
+      "name": "deny_write_venv",
+      "expect_allowed": false,
+      "returncode": 1,
+      "pass": true,
+      "stdout": "",
+      "stderr": "sh: /Users/Pavlo_Fabuliak/Documents/Personal/aider/.venv/_sb_probe.txt: Operation not permitted"
+    },
+    {
+      "name": "snapshot_scrubbed_no_memory_agents_docs_history",
+      "expect_allowed": true,
+      "returncode": 0,
+      "pass": true,
+      "stdout": "git_commits=1",
+      "stderr": ""
+    }
+  ]
+}

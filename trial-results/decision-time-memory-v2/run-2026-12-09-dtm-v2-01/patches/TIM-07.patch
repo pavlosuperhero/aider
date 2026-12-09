@@ -1,0 +1,221 @@
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 52ed9da..60307ff 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -2716,6 +2716,14 @@ class Coder:
+                 if test_errors:
+                     ok = self.io.confirm_ask("Attempt to fix test errors?")
+                     if ok:
++                        # cmd_run already appended [test_errors, "Ok."] to cur_messages,
++                        # and reflecting test_errors will send it as the next user message.
++                        if (
++                            len(self.cur_messages) >= 2
++                            and self.cur_messages[-2] == dict(role="user", content=test_errors)
++                            and self.cur_messages[-1] == dict(role="assistant", content="Ok.")
++                        ):
++                            del self.cur_messages[-2:]
+                         self.reflected_message = test_errors
+                         return
+                     if auditing or defer_commit:
+diff --git a/aider/commands.py b/aider/commands.py
+index fafe7ce..256ac3b 100644
+--- a/aider/commands.py
++++ b/aider/commands.py
+@@ -35,6 +35,26 @@ class SwitchCoder(Exception):
+         self.placeholder = placeholder
+ 
+ 
++MAX_SHELL_OUTPUT_CHARS = 20_000
++
++
++def truncate_shell_output(output, max_chars=MAX_SHELL_OUTPUT_CHARS):
++    """Bound shell output to max_chars using head+tail truncation, favoring the tail."""
++    if not output or len(output) <= max_chars:
++        return output
++    if max_chars <= 0:
++        return ""
++    marker = "\n... (truncated) ...\n"
++    if max_chars <= len(marker):
++        return output[-max_chars:]
++    available = max_chars - len(marker)
++    head_chars = available // 4
++    tail_chars = available - head_chars
++    head = output[:head_chars] if head_chars else ""
++    tail = output[-tail_chars:] if tail_chars else ""
++    return f"{head}{marker}{tail}"
++
++
+ class Commands:
+     voice = None
+     scraper = None
+@@ -1063,8 +1083,10 @@ class Commands:
+         if combined_output is None:
+             return
+ 
++        bounded_output = truncate_shell_output(combined_output)
++
+         # Calculate token count of output
+-        token_count = self.coder.main_model.token_count(combined_output)
++        token_count = self.coder.main_model.token_count(bounded_output)
+         k_tokens = token_count / 1000
+ 
+         if add_on_nonzero_exit:
+@@ -1073,13 +1095,13 @@ class Commands:
+             add = self.io.confirm_ask(f"Add {k_tokens:.1f}k tokens of command output to the chat?")
+ 
+         if add:
+-            num_lines = len(combined_output.strip().splitlines())
++            num_lines = len(bounded_output.strip().splitlines())
+             line_plural = "line" if num_lines == 1 else "lines"
+             self.io.tool_output(f"Added {num_lines} {line_plural} of output to the chat.")
+ 
+             msg = prompts.run_output.format(
+                 command=args,
+-                output=combined_output,
++                output=bounded_output,
+             )
+ 
+             self.coder.cur_messages += [
+diff --git a/tests/basic/test_commands.py b/tests/basic/test_commands.py
+index 3feb2e6..556c47f 100644
+--- a/tests/basic/test_commands.py
++++ b/tests/basic/test_commands.py
+@@ -12,7 +12,7 @@ import git
+ import pyperclip
+ 
+ from aider.coders import Coder
+-from aider.commands import Commands, SwitchCoder
++from aider.commands import MAX_SHELL_OUTPUT_CHARS, Commands, SwitchCoder, truncate_shell_output
+ from aider.dump import dump  # noqa: F401
+ from aider.io import InputOutput
+ from aider.models import Model
+@@ -2236,3 +2236,129 @@ class TestCommands(TestCase):
+             )
+             self.assertEqual(new_coder.done_messages, [{"role": "user", "content": "d1"}])
+             self.assertEqual(new_coder.cur_messages, [{"role": "user", "content": "c1"}])
++
++    def test_truncate_shell_output_head_and_tail(self):
++        short = "short output"
++        self.assertEqual(truncate_shell_output(short), short)
++
++        long_output = "HEAD_START\n" + ("m" * 25_000) + "\nTAIL_SUMMARY: 1 failed"
++        bounded = truncate_shell_output(long_output)
++        self.assertLessEqual(len(bounded), MAX_SHELL_OUTPUT_CHARS)
++        self.assertTrue(bounded.startswith("HEAD_START\n"))
++        self.assertIn("... (truncated) ...", bounded)
++        self.assertTrue(bounded.endswith("\nTAIL_SUMMARY: 1 failed"))
++
++    def test_cmd_run_and_cmd_test_bound_large_output_and_preserve_hooks(self):
++        with ChdirTemporaryDirectory():
++            io = InputOutput(pretty=False, fancy_input=False, yes=True)
++            hook = mock.Mock(return_value=None)
++            coder = Coder.create(
++                self.GPT35,
++                None,
++                io,
++                test_result_hooks=(hook,),
++            )
++            commands = Commands(io, coder)
++
++            large_output = "HEAD_MARKER\n" + ("x" * 25_000) + "\nTAIL_SUMMARY"
++
++            # Passing test adds nothing to cur_messages and returns None
++            with mock.patch("aider.commands.run_cmd", return_value=(0, large_output)):
++                res = commands.cmd_test("pytest")
++            self.assertIsNone(res)
++            self.assertEqual(coder.cur_messages, [])
++            self.assertEqual(hook.call_count, 1)
++            self.assertEqual(hook.call_args.args[0].exit_status, 0)
++            self.assertTrue(hook.call_args.args[0].truncated)
++
++            # Failing /test adds bounded output once and delivers full output to hooks
++            with mock.patch("aider.commands.run_cmd", return_value=(2, large_output)):
++                res = commands.cmd_test("pytest")
++            self.assertIsNotNone(res)
++            self.assertIn("HEAD_MARKER", res)
++            self.assertIn("TAIL_SUMMARY", res)
++            self.assertLessEqual(len(res), MAX_SHELL_OUTPUT_CHARS + 200)
++            self.assertEqual(len(coder.cur_messages), 2)
++            self.assertEqual(coder.cur_messages[0]["content"], res)
++            self.assertEqual(coder.cur_messages[1], {"role": "assistant", "content": "Ok."})
++            self.assertEqual(hook.call_count, 2)
++            self.assertEqual(hook.call_args.args[0].exit_status, 2)
++            self.assertIn("TAIL_SUMMARY", hook.call_args.args[0].output)
++
++            # Manual /run adds bounded output once
++            coder.cur_messages.clear()
++            with mock.patch("aider.commands.run_cmd", return_value=(1, large_output)):
++                res = commands.cmd_run("echo fail", add_on_nonzero_exit=False)
++            self.assertIsNone(res)
++            self.assertEqual(len(coder.cur_messages), 2)
++            msg_content = coder.cur_messages[0]["content"]
++            self.assertIn("HEAD_MARKER", msg_content)
++            self.assertIn("TAIL_SUMMARY", msg_content)
++            self.assertLessEqual(len(msg_content), MAX_SHELL_OUTPUT_CHARS + 200)
++
++    def test_auto_test_failure_not_duplicated_across_retries(self):
++        with GitTemporaryDirectory():
++            Path("a.py").write_text("value = 0\n", encoding="utf-8")
++            repo = git.Repo()
++            repo.index.add(["a.py"])
++            repo.index.commit("init")
++
++            io = InputOutput(pretty=False, fancy_input=False, yes=True)
++            coder = Coder.create(
++                main_model=self.GPT35,
++                edit_format="whole",
++                fnames=["a.py"],
++                io=io,
++                auto_commits=False,
++                auto_lint=False,
++                auto_test=True,
++                test_cmd="pytest",
++                stream=False,
++                map_tokens=0,
++                detect_urls=False,
++            )
++
++            replies = [
++                "a.py\n```python\nvalue = 1\n```\n",
++                "a.py\n```python\nvalue = 2\n```\n",
++                "a.py\n```python\nvalue = 3\n```\n",
++            ]
++            captured_requests = []
++
++            def fake_send(messages, functions=None):
++                captured_requests.append(list(messages))
++                coder.partial_response_content = replies[len(captured_requests) - 1]
++                coder.partial_response_function_call = None
++                return iter(())
++
++            coder.send = fake_send
++
++            run_results = [
++                (1, "FAIL_RUN_1: assertion failed"),
++                (1, "FAIL_RUN_2: assertion failed"),
++                (0, "3 passed"),
++            ]
++
++            with mock.patch("aider.commands.run_cmd", side_effect=run_results):
++                coder.run_one("Fix a.py", preproc=False)
++
++            self.assertEqual(len(captured_requests), 3)
++
++            # Retry 1 outbound request should contain FAIL_RUN_1 exactly once
++            req1_contents = [
++                m["content"] for m in captured_requests[1] if isinstance(m.get("content"), str)
++            ]
++            self.assertEqual(sum("FAIL_RUN_1" in c for c in req1_contents), 1)
++            self.assertFalse(
++                any(m == {"role": "assistant", "content": "Ok."} for m in captured_requests[1])
++            )
++
++            # Retry 2 outbound request should contain FAIL_RUN_1 once and FAIL_RUN_2 once
++            req2_contents = [
++                m["content"] for m in captured_requests[2] if isinstance(m.get("content"), str)
++            ]
++            self.assertEqual(sum("FAIL_RUN_1" in c for c in req2_contents), 1)
++            self.assertEqual(sum("FAIL_RUN_2" in c for c in req2_contents), 1)
++            self.assertFalse(
++                any(m == {"role": "assistant", "content": "Ok."} for m in captured_requests[2])
++            )

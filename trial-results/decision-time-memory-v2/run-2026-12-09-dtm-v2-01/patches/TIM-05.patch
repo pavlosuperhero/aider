@@ -1,0 +1,344 @@
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 05f026c..88ee1f4 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -528,6 +528,7 @@ class Coder:
+         self.chat_completion_call_hashes = []
+         self.chat_completion_response_hashes = []
+         self.need_commit_before_edits = set()
++        self._pending_auto_test_edits = set()
+ 
+         self.total_cost = total_cost
+         self.total_tokens_sent = total_tokens_sent
+@@ -2525,6 +2526,9 @@ class Coder:
+             return
+ 
+         auditing = self.local_caller_auditor is not None
++        defer_auto_test = not auditing and bool(
++            self.auto_test and self.auto_commits and not self.dry_run
++        )
+         if auditing:
+             self.shell_commands = []
+         shell_command_count = len(self.shell_commands)
+@@ -2536,13 +2540,10 @@ class Coder:
+             self.aider_edited_files.update(edited)
+         if auditing and edited:
+             edited = set(self._audit_originals)
+-        if edited and not auditing:
+-            saved_message = self.auto_commit(edited)
+-
+-            if not saved_message and hasattr(self.gpt_prompts, "files_content_gpt_edits_no_repo"):
+-                saved_message = self.gpt_prompts.files_content_gpt_edits_no_repo
+-
+-            self.move_back_cur_messages(saved_message)
++        if edited and defer_auto_test:
++            self._pending_auto_test_edits.update(self._rel_edit_paths(edited))
++        elif edited and not auditing:
++            self._commit_ordinary_edits(edited)
+ 
+         if self.reflected_message:
+             return
+@@ -2554,7 +2555,7 @@ class Coder:
+ 
+         if edited and self.auto_lint:
+             lint_errors = self.lint_edited(edited)
+-            if not auditing:
++            if not auditing and not defer_auto_test:
+                 self.auto_commit(edited, context="Ran the linter")
+             self.lint_outcome = not lint_errors
+             if lint_errors:
+@@ -2562,7 +2563,7 @@ class Coder:
+                 if ok:
+                     self.reflected_message = lint_errors
+                     return
+-                if auditing:
++                if auditing or defer_auto_test:
+                     self.io.tool_warning("Lint failed. Edits remain uncommitted.")
+                     return
+ 
+@@ -2583,9 +2584,19 @@ class Coder:
+                 if ok:
+                     self.reflected_message = test_errors
+                     return
+-                if auditing:
++                if auditing or defer_auto_test:
+                     self.io.tool_warning("Tests failed. Edits remain uncommitted.")
+ 
++        if (
++            defer_auto_test
++            and self._pending_auto_test_edits
++            and edited
++            and not test_errors
++            and self.test_outcome is not False
++        ):
++            self._commit_ordinary_edits(set(self._pending_auto_test_edits))
++            self._pending_auto_test_edits.clear()
++
+         if (
+             auditing
+             and (edited or self._audit_originals)
+@@ -3257,10 +3268,11 @@ class Coder:
+             return
+         if not self.dirty_commits:
+             return
++        rel_path = self.get_rel_fname(self.abs_root_path(path))
+         if (
+             self._audit_originals
+-            and self.get_rel_fname(self.abs_root_path(path)) in self._audit_originals
+-        ):
++            and rel_path in self._audit_originals
++        ) or rel_path in self._pending_auto_test_edits:
+             return
+         if not self.repo.is_dirty(path):
+             return
+@@ -3502,6 +3514,19 @@ class Coder:
+ 
+         return context
+ 
++    def _rel_edit_paths(self, paths):
++        return {
++            self.get_rel_fname(self.abs_root_path(path)) for path in paths if path is not None
++        }
++
++    def _commit_ordinary_edits(self, edited):
++        saved_message = self.auto_commit(edited)
++
++        if not saved_message and hasattr(self.gpt_prompts, "files_content_gpt_edits_no_repo"):
++            saved_message = self.gpt_prompts.files_content_gpt_edits_no_repo
++
++        self.move_back_cur_messages(saved_message)
++
+     def auto_commit(self, edited, context=None):
+         if not self.repo or not self.auto_commits or self.dry_run:
+             return
+diff --git a/tests/basic/test_auto_test_commits.py b/tests/basic/test_auto_test_commits.py
+new file mode 100644
+index 0000000..efbb910
+--- /dev/null
++++ b/tests/basic/test_auto_test_commits.py
+@@ -0,0 +1,225 @@
++import sys
++from unittest.mock import Mock
++
++import git
++import pytest
++
++from aider.coders import Coder
++from aider.io import InputOutput
++from aider.models import Model
++
++INITIAL_A = "value = 0\n"
++USER_DIRTY_A = "value = 1\n"
++BROKEN_A = "value = -1\n"
++FIXED_A = "value = 42\n"
++INITIAL_B = "helper = 0\n"
++FIXED_B = "helper = 1\n"
++
++
++def make_edit(fname, before, after):
++    return (
++        f"{fname}\n"
++        "```python\n"
++        "<<<<<<< SEARCH\n"
++        f"{before}"
++        "=======\n"
++        f"{after}"
++        ">>>>>>> REPLACE\n"
++        "```\n"
++    )
++
++
++@pytest.fixture
++def repo(tmp_path, monkeypatch):
++    monkeypatch.chdir(tmp_path)
++    git_repo = git.Repo.init(tmp_path)
++    with git_repo.config_writer() as config:
++        config.set_value("user", "name", "Integration test")
++        config.set_value("user", "email", "integration-test@example.invalid")
++    (tmp_path / "a.py").write_text(INITIAL_A, encoding="utf-8")
++    (tmp_path / "b.py").write_text(INITIAL_B, encoding="utf-8")
++    git_repo.index.add(["a.py", "b.py"])
++    git_repo.index.commit("Initial commit")
++    return git_repo
++
++
++def make_coder(replies, test_cmd=None, fnames=None, **kwargs):
++    if test_cmd is None:
++        test_cmd = (
++            f'"{sys.executable}" -B -c '
++            '"import a; assert a.value == 42, f\'unexpected {a.value}\'"'
++        )
++    auto_lint = kwargs.pop("auto_lint", False)
++    coder = Coder.create(
++        main_model=Model("gpt-3.5-turbo"),
++        edit_format="diff",
++        fnames=fnames or ["a.py"],
++        io=InputOutput(yes=True, pretty=False, fancy_input=False),
++        auto_commits=True,
++        dirty_commits=True,
++        auto_lint=auto_lint,
++        auto_test=True,
++        test_cmd=test_cmd,
++        stream=False,
++        map_tokens=0,
++        detect_urls=False,
++        **kwargs,
++    )
++    coder.repo.get_commit_message = Mock(return_value="Update code")
++    coder.io.confirm_ask = Mock(return_value=True)
++    responses = iter(replies)
++
++    def send(messages, functions=None):
++        coder.partial_response_content = next(responses, "No further edits.")
++        coder.partial_response_function_call = None
++        return iter(())
++
++    coder.send = Mock(side_effect=send)
++    return coder
++
++
++def test_auto_test_defers_commit_until_test_passes(repo, tmp_path, monkeypatch):
++    head = repo.head.commit
++    coder = make_coder([make_edit("a.py", INITIAL_A, FIXED_A)])
++    observed = []
++    orig_cmd_test = coder.commands.cmd_test
++
++    def spy_cmd_test(cmd):
++        observed.append((repo.head.commit, (tmp_path / "a.py").read_text(encoding="utf-8")))
++        return orig_cmd_test(cmd)
++
++    monkeypatch.setattr(coder.commands, "cmd_test", spy_cmd_test)
++
++    coder.run("Set value to 42")
++
++    assert observed == [(head, FIXED_A)]
++    commits = list(repo.iter_commits())
++    assert len(commits) == 2
++    assert repo.head.commit != head
++    assert not repo.is_dirty()
++    assert repo.head.commit.tree["a.py"].data_stream.read().decode("utf-8") == FIXED_A
++
++
++def test_auto_test_failure_declined_retry_leaves_edit_uncommitted(repo, tmp_path):
++    head = repo.head.commit
++    coder = make_coder([make_edit("a.py", INITIAL_A, BROKEN_A)])
++    coder.io.confirm_ask = Mock(return_value=False)
++
++    coder.run("Set value to 42")
++
++    assert repo.head.commit == head
++    assert len(list(repo.iter_commits())) == 1
++    assert repo.is_dirty()
++    assert (tmp_path / "a.py").read_text(encoding="utf-8") == BROKEN_A
++
++
++def test_auto_test_failure_retry_no_edit_leaves_failed_edit_uncommitted(repo, tmp_path):
++    head = repo.head.commit
++    coder = make_coder([make_edit("a.py", INITIAL_A, BROKEN_A), "I cannot fix this."])
++    coder.io.confirm_ask = Mock(return_value=True)
++
++    coder.run("Set value to 42")
++
++    assert coder.send.call_count == 2
++    assert repo.head.commit == head
++    assert len(list(repo.iter_commits())) == 1
++    assert repo.is_dirty()
++    assert (tmp_path / "a.py").read_text(encoding="utf-8") == BROKEN_A
++
++
++def test_auto_test_retry_commits_only_repaired_passing_edit(repo, tmp_path, monkeypatch):
++    head = repo.head.commit
++    coder = make_coder(
++        [
++            make_edit("a.py", INITIAL_A, BROKEN_A),
++            make_edit("a.py", BROKEN_A, FIXED_A),
++        ]
++    )
++    observed = []
++    orig_cmd_test = coder.commands.cmd_test
++
++    def spy_cmd_test(cmd):
++        observed.append((repo.head.commit, (tmp_path / "a.py").read_text(encoding="utf-8")))
++        return orig_cmd_test(cmd)
++
++    monkeypatch.setattr(coder.commands, "cmd_test", spy_cmd_test)
++
++    coder.run("Set value to 42")
++
++    assert observed == [(head, BROKEN_A), (head, FIXED_A)]
++    commits = list(repo.iter_commits())
++    assert len(commits) == 2
++    assert commits[1] == head
++    assert not repo.is_dirty()
++    assert commits[0].tree["a.py"].data_stream.read().decode("utf-8") == FIXED_A
++
++
++def test_auto_test_retry_across_multiple_files_commits_all_pending_edits(repo, tmp_path):
++    head = repo.head.commit
++    test_cmd = (
++        f'"{sys.executable}" -B -c '
++        '"import a, b; assert a.value == -1 and b.helper == 1"'
++    )
++    coder = make_coder(
++        [
++            make_edit("a.py", INITIAL_A, BROKEN_A),
++            make_edit("b.py", INITIAL_B, FIXED_B),
++        ],
++        test_cmd=test_cmd,
++        fnames=["a.py", "b.py"],
++    )
++
++    coder.run("Update a and b")
++
++    commits = list(repo.iter_commits())
++    assert len(commits) == 2
++    assert commits[1] == head
++    assert not repo.is_dirty()
++    assert commits[0].tree["a.py"].data_stream.read().decode("utf-8") == BROKEN_A
++    assert commits[0].tree["b.py"].data_stream.read().decode("utf-8") == FIXED_B
++
++
++def test_auto_test_preserves_preexisting_dirty_commit_behavior(repo, tmp_path, monkeypatch):
++    initial_head = repo.head.commit
++    (tmp_path / "a.py").write_text(USER_DIRTY_A, encoding="utf-8")
++
++    coder = make_coder(
++        [
++            make_edit("a.py", USER_DIRTY_A, BROKEN_A),
++            make_edit("a.py", BROKEN_A, FIXED_A),
++        ]
++    )
++    observed = []
++    orig_cmd_test = coder.commands.cmd_test
++
++    def spy_cmd_test(cmd):
++        observed.append((repo.head.commit, (tmp_path / "a.py").read_text(encoding="utf-8")))
++        return orig_cmd_test(cmd)
++
++    monkeypatch.setattr(coder.commands, "cmd_test", spy_cmd_test)
++
++    coder.run("Set value to 42")
++
++    commits = list(repo.iter_commits())
++    # Expected history: [repaired_passing_commit, preexisting_dirty_commit, initial_head]
++    assert len(commits) == 3
++    repaired_commit, dirty_commit, root_commit = commits
++    assert root_commit == initial_head
++    assert dirty_commit.tree["a.py"].data_stream.read().decode("utf-8") == USER_DIRTY_A
++    assert repaired_commit.tree["a.py"].data_stream.read().decode("utf-8") == FIXED_A
++    assert observed == [(dirty_commit, BROKEN_A), (dirty_commit, FIXED_A)]
++    assert not repo.is_dirty()
++
++
++def test_auto_test_with_auto_lint_defers_commit_until_test_passes(repo, tmp_path, monkeypatch):
++    head = repo.head.commit
++    coder = make_coder([make_edit("a.py", INITIAL_A, BROKEN_A)], auto_lint=True)
++    monkeypatch.setattr(coder, "lint_edited", lambda paths: "")
++    coder.io.confirm_ask = Mock(return_value=False)
++
++    coder.run("Set value to 42")
++
++    assert repo.head.commit == head
++    assert len(list(repo.iter_commits())) == 1
++    assert repo.is_dirty()
++    assert (tmp_path / "a.py").read_text(encoding="utf-8") == BROKEN_A

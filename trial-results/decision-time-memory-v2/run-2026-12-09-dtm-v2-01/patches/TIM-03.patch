@@ -1,0 +1,410 @@
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 05f026c..748574f 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -236,9 +236,11 @@ class Coder:
+             if hasattr(coder, "edit_format") and coder.edit_format == edit_format:
+                 res = coder(main_model, io, **kwargs)
+                 res.original_kwargs = dict(kwargs)
+-                if from_coder and res.local_caller_auditor is not None:
+-                    res._unreviewed_paths.update(from_coder._unreviewed_paths)
+-                    res._unreviewed_paths.update(from_coder._audit_originals)
++                if from_coder:
++                    res._pending_test_edits.update(from_coder._pending_test_edits)
++                    if res.local_caller_auditor is not None:
++                        res._unreviewed_paths.update(from_coder._unreviewed_paths)
++                        res._unreviewed_paths.update(from_coder._audit_originals)
+                 return res
+ 
+         valid_formats = [
+@@ -454,6 +456,7 @@ class Coder:
+         self._audit_originals = {}
+         self._last_audited_diff = None
+         self._unreviewed_paths = {}
++        self._pending_test_edits = set()
+         self.local_callers_audit = local_callers_audit
+         self.oracle_provider = oracle_provider
+         self.response_hooks = tuple(response_hooks)
+@@ -1713,6 +1716,10 @@ class Coder:
+         self._unreviewed_paths.update(self._audit_originals)
+         self._audit_originals.clear()
+         self._last_audited_diff = None
++        if self._pending_test_edits and self.repo:
++            self._pending_test_edits = {
++                p for p in self._pending_test_edits if self.repo.is_dirty(p)
++            }
+         self.reflected_message = None
+         self.num_reflections = 0
+         self.lint_outcome = None
+@@ -2525,6 +2532,9 @@ class Coder:
+             return
+ 
+         auditing = self.local_caller_auditor is not None
++        defer_commit = not auditing and bool(
++            self.auto_commits and self.auto_test and self.test_cmd
++        )
+         if auditing:
+             self.shell_commands = []
+         shell_command_count = len(self.shell_commands)
+@@ -2534,9 +2544,11 @@ class Coder:
+ 
+         if edited:
+             self.aider_edited_files.update(edited)
++            if defer_commit:
++                self._add_pending_test_edits(edited)
+         if auditing and edited:
+             edited = set(self._audit_originals)
+-        if edited and not auditing:
++        if edited and not auditing and not defer_commit:
+             saved_message = self.auto_commit(edited)
+ 
+             if not saved_message and hasattr(self.gpt_prompts, "files_content_gpt_edits_no_repo"):
+@@ -2554,7 +2566,7 @@ class Coder:
+ 
+         if edited and self.auto_lint:
+             lint_errors = self.lint_edited(edited)
+-            if not auditing:
++            if not auditing and not defer_commit:
+                 self.auto_commit(edited, context="Ran the linter")
+             self.lint_outcome = not lint_errors
+             if lint_errors:
+@@ -2583,9 +2595,23 @@ class Coder:
+                 if ok:
+                     self.reflected_message = test_errors
+                     return
+-                if auditing:
++                if auditing or defer_commit:
+                     self.io.tool_warning("Tests failed. Edits remain uncommitted.")
+ 
++        if (
++            defer_commit
++            and edited
++            and not test_errors
++            and self.test_outcome is not False
++        ):
++            pending = sorted(self._pending_test_edits)
++            saved_message = self.auto_commit(pending)
++            if saved_message or not self.repo:
++                self._pending_test_edits.clear()
++            if not saved_message and hasattr(self.gpt_prompts, "files_content_gpt_edits_no_repo"):
++                saved_message = self.gpt_prompts.files_content_gpt_edits_no_repo
++            self.move_back_cur_messages(saved_message)
++
+         if (
+             auditing
+             and (edited or self._audit_originals)
+@@ -3252,14 +3278,20 @@ class Coder:
+         read_only_files = set(self.get_rel_fname(fname) for fname in self.abs_read_only_fnames)
+         return all_files - inchat_files - read_only_files
+ 
++    def _add_pending_test_edits(self, paths):
++        for path in paths:
++            if path:
++                self._pending_test_edits.add(self.get_rel_fname(self.abs_root_path(path)))
++
+     def check_for_dirty_commit(self, path):
+         if not self.repo:
+             return
+         if not self.dirty_commits:
+             return
++        rel_path = self.get_rel_fname(self.abs_root_path(path))
+         if (
+-            self._audit_originals
+-            and self.get_rel_fname(self.abs_root_path(path)) in self._audit_originals
++            (self._audit_originals and rel_path in self._audit_originals)
++            or rel_path in self._pending_test_edits
+         ):
+             return
+         if not self.repo.is_dirty(path):
+diff --git a/tests/basic/test_auto_test_commits.py b/tests/basic/test_auto_test_commits.py
+new file mode 100644
+index 0000000..9c4e598
+--- /dev/null
++++ b/tests/basic/test_auto_test_commits.py
+@@ -0,0 +1,286 @@
++from unittest.mock import Mock
++
++import git
++import pytest
++
++from aider.coders import Coder
++from aider.io import InputOutput
++from aider.models import Model
++
++
++INITIAL_CALC = "def add(a, b):\n    return a + b\n"
++INITIAL_HELPER = "def scale(x):\n    return x\n"
++BROKEN_CALC_EDIT = (
++    "calc.py\n"
++    "```python\n"
++    "<<<<<<< SEARCH\n"
++    "def add(a, b):\n"
++    "    return a + b\n"
++    "=======\n"
++    "def add(a, b):\n"
++    "    return a - b\n"
++    ">>>>>>> REPLACE\n"
++    "```\n"
++)
++FIXED_CALC_EDIT = (
++    "calc.py\n"
++    "```python\n"
++    "<<<<<<< SEARCH\n"
++    "def add(a, b):\n"
++    "    return a - b\n"
++    "=======\n"
++    "def add(a, b):\n"
++    "    return a + b + 1\n"
++    ">>>>>>> REPLACE\n"
++    "```\n"
++)
++HELPER_EDIT = (
++    "helper.py\n"
++    "```python\n"
++    "<<<<<<< SEARCH\n"
++    "def scale(x):\n"
++    "    return x\n"
++    "=======\n"
++    "def scale(x):\n"
++    "    return x * 2\n"
++    ">>>>>>> REPLACE\n"
++    "```\n"
++)
++
++
++@pytest.fixture
++def project(tmp_path, monkeypatch):
++    monkeypatch.chdir(tmp_path)
++    monkeypatch.setattr("webbrowser.open", Mock())
++    monkeypatch.setattr("aider.repo.GitRepo.get_commit_message", lambda *a, **kw: "aider commit")
++    monkeypatch.setattr("aider.history.ChatSummary.too_big", lambda *a, **kw: False)
++    repo = git.Repo.init(tmp_path)
++    with repo.config_writer() as config:
++        config.set_value("user", "name", "Test User")
++        config.set_value("user", "email", "test@example.invalid")
++    (tmp_path / "calc.py").write_text(INITIAL_CALC)
++    (tmp_path / "helper.py").write_text(INITIAL_HELPER)
++    repo.index.add(["calc.py", "helper.py"])
++    repo.index.commit("Initial commit")
++    return tmp_path
++
++
++def make_coder(
++    fnames=None,
++    *,
++    auto_commits=True,
++    dirty_commits=True,
++    auto_lint=True,
++    auto_test=True,
++    test_cmd="pytest -q",
++    yes=True,
++):
++    return Coder.create(
++        main_model=Model("gpt-3.5-turbo"),
++        edit_format="diff",
++        fnames=fnames or ["calc.py", "helper.py"],
++        io=InputOutput(yes=yes, pretty=False, fancy_input=False),
++        auto_commits=auto_commits,
++        dirty_commits=dirty_commits,
++        auto_lint=auto_lint,
++        auto_test=auto_test,
++        test_cmd=test_cmd,
++        stream=False,
++        map_tokens=0,
++        detect_urls=False,
++    )
++
++
++def fake_send(coder, replies):
++    calls = []
++
++    def send(messages, functions=None):
++        calls.append(messages)
++        idx = min(len(calls) - 1, len(replies) - 1)
++        coder.partial_response_content = replies[idx]
++        coder.partial_response_function_call = None
++        return iter(())
++
++    coder.send = send
++    return calls
++
++
++def test_passing_auto_test_defers_commit_until_after_tests(project, monkeypatch):
++    repo = git.Repo(project)
++    pre_edit_head = repo.head.commit.hexsha
++
++    coder = make_coder(auto_lint=True, auto_test=True, test_cmd="pytest -q")
++    fake_send(coder, [BROKEN_CALC_EDIT])
++
++    observed = []
++
++    def fake_cmd_test(cmd):
++        observed.append(
++            (
++                cmd,
++                repo.head.commit.hexsha,
++                (project / "calc.py").read_text(),
++            )
++        )
++        return None
++
++    monkeypatch.setattr(coder.commands, "cmd_test", fake_cmd_test)
++    coder.run("update add")
++
++    assert len(observed) == 1
++    assert observed[0][0] == "pytest -q"
++    assert observed[0][1] == pre_edit_head
++    assert "return a - b" in observed[0][2]
++
++    commits = list(repo.iter_commits())
++    assert len(commits) == 2
++    assert repo.head.commit.hexsha != pre_edit_head
++    assert not repo.is_dirty()
++    assert "return a - b" in repo.git.show(f"{repo.head.commit.hexsha}:calc.py")
++
++
++def test_failed_auto_test_declined_leaves_edit_uncommitted(project, monkeypatch):
++    repo = git.Repo(project)
++    pre_edit_head = repo.head.commit.hexsha
++
++    coder = make_coder(auto_test=True, test_cmd="pytest -q", yes=False)
++    fake_send(coder, [BROKEN_CALC_EDIT])
++    monkeypatch.setattr(coder.commands, "cmd_test", lambda cmd: "FAILED test_add")
++    monkeypatch.setattr(coder.io, "confirm_ask", lambda *a, **kw: False)
++
++    coder.run("update add")
++
++    assert repo.head.commit.hexsha == pre_edit_head
++    assert len(list(repo.iter_commits())) == 1
++    assert repo.is_dirty()
++    assert "return a - b" in (project / "calc.py").read_text()
++
++
++def test_failed_auto_test_retry_with_no_new_edit_leaves_uncommitted(project, monkeypatch):
++    repo = git.Repo(project)
++    pre_edit_head = repo.head.commit.hexsha
++
++    coder = make_coder(auto_test=True, test_cmd="pytest -q", yes=True)
++    fake_send(coder, [BROKEN_CALC_EDIT, "I cannot fix this without more info."])
++
++    test_calls = 0
++
++    def fake_cmd_test(cmd):
++        nonlocal test_calls
++        test_calls += 1
++        assert repo.head.commit.hexsha == pre_edit_head
++        return "FAILED test_add"
++
++    monkeypatch.setattr(coder.commands, "cmd_test", fake_cmd_test)
++
++    coder.run("update add")
++
++    assert test_calls == 1
++    assert repo.head.commit.hexsha == pre_edit_head
++    assert len(list(repo.iter_commits())) == 1
++    assert repo.is_dirty()
++    assert "return a - b" in (project / "calc.py").read_text()
++
++
++def test_failed_auto_test_retry_commits_only_repaired_fix(project, monkeypatch):
++    repo = git.Repo(project)
++    pre_edit_head = repo.head.commit.hexsha
++
++    coder = make_coder(auto_lint=True, auto_test=True, test_cmd="pytest -q", yes=True)
++    fake_send(coder, [BROKEN_CALC_EDIT, FIXED_CALC_EDIT])
++
++    observed = []
++
++    def fake_cmd_test(cmd):
++        observed.append(
++            (
++                repo.head.commit.hexsha,
++                (project / "calc.py").read_text(),
++            )
++        )
++        if len(observed) == 1:
++            return "FAILED test_add"
++        return None
++
++    monkeypatch.setattr(coder.commands, "cmd_test", fake_cmd_test)
++
++    coder.run("update add")
++
++    assert len(observed) == 2
++    assert observed[0][0] == pre_edit_head
++    assert "return a - b" in observed[0][1]
++    assert observed[1][0] == pre_edit_head
++    assert "return a + b + 1" in observed[1][1]
++
++    commits = list(repo.iter_commits())
++    assert len(commits) == 2
++    assert not repo.is_dirty()
++    committed_calc = repo.git.show(f"{repo.head.commit.hexsha}:calc.py")
++    assert "return a + b + 1" in committed_calc
++    assert "return a - b" not in committed_calc
++
++
++def test_retry_editing_different_file_commits_both_pending_files(project, monkeypatch):
++    repo = git.Repo(project)
++    pre_edit_head = repo.head.commit.hexsha
++
++    coder = make_coder(auto_test=True, test_cmd="pytest -q", yes=True)
++    fake_send(coder, [BROKEN_CALC_EDIT, HELPER_EDIT])
++
++    calls = 0
++
++    def fake_cmd_test(cmd):
++        nonlocal calls
++        calls += 1
++        assert repo.head.commit.hexsha == pre_edit_head
++        return "FAILED" if calls == 1 else None
++
++    monkeypatch.setattr(coder.commands, "cmd_test", fake_cmd_test)
++
++    coder.run("update add and helper")
++
++    assert calls == 2
++    commits = list(repo.iter_commits())
++    assert len(commits) == 2
++    assert not repo.is_dirty()
++    assert "return a - b" in repo.git.show(f"{repo.head.commit.hexsha}:calc.py")
++    assert "return x * 2" in repo.git.show(f"{repo.head.commit.hexsha}:helper.py")
++
++
++def test_preserves_dirty_commit_for_preexisting_user_changes(project, monkeypatch):
++    repo = git.Repo(project)
++    initial_head = repo.head.commit.hexsha
++
++    # Pre-existing uncommitted user changes before Aider's turn
++    (project / "calc.py").write_text("# user comment\n" + INITIAL_CALC)
++    (project / "helper.py").write_text("# untouched user edit\n" + INITIAL_HELPER)
++
++    coder = make_coder(dirty_commits=True, auto_test=True, test_cmd="pytest -q", yes=True)
++    fake_send(coder, [BROKEN_CALC_EDIT, FIXED_CALC_EDIT])
++
++    observed_heads = []
++
++    def fake_cmd_test(cmd):
++        observed_heads.append(repo.head.commit.hexsha)
++        if len(observed_heads) == 1:
++            return "FAILED"
++        return None
++
++    monkeypatch.setattr(coder.commands, "cmd_test", fake_cmd_test)
++
++    coder.run("update add")
++
++    # Initial commit -> pre-existing dirty commit for calc.py -> repaired passing commit
++    commits = list(repo.iter_commits())
++    assert len(commits) == 3
++    dirty_commit_sha = commits[1].hexsha
++    assert dirty_commit_sha != initial_head
++    assert observed_heads == [dirty_commit_sha, dirty_commit_sha]
++
++    assert "# user comment" in repo.git.show(f"{dirty_commit_sha}:calc.py")
++    assert "return a - b" not in repo.git.show(f"{dirty_commit_sha}:calc.py")
++    assert "return a + b + 1" in repo.git.show(f"{commits[0].hexsha}:calc.py")
++
++    # Untouched dirty helper.py remains uncommitted in the working tree
++    assert repo.is_dirty(path="helper.py")
++    assert "# untouched user edit" in (project / "helper.py").read_text()

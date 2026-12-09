@@ -1,0 +1,269 @@
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 9ef3a28..5bf55f8 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -10,6 +10,7 @@ import math
+ import mimetypes
+ import os
+ import platform
++import posixpath
+ import re
+ import sys
+ import threading
+@@ -95,6 +96,12 @@ def _extract_range_rel_path(source):
+     return text
+ 
+ 
++_EDIT_OR_CONTRACT_MENTION_RE = re.compile(
++    r"<<<<<<< SEARCH|^\s*\*\*\* (?:Begin Patch|Update File:|Add File:|Delete File:)|(?i:\bCALLER_CONTRACT\s*:)",
++    re.M,
++)
++
++
+ class Coder:
+     abs_fnames = None
+     abs_read_only_fnames = None
+@@ -2745,7 +2752,44 @@ class Coder:
+ 
+         return mentioned_rel_fnames
+ 
++    def _normalize_evidence_path(self, path):
++        text = (path or "").strip()
++        if not text:
++            return ""
++        if os.path.isabs(text) and self.root:
++            text = self.get_rel_fname(text)
++        text = text.replace("\\", "/")
++        return posixpath.normpath(text)
++
++    def _attached_read_only_evidence_paths(self):
++        raw_paths = []
++        hook = getattr(self, "local_caller_contract_hook", None)
++        if hook is not None:
++            raw_paths.extend(hook.attached_paths)
++            for item in getattr(hook, "supplementary_evidence", ()) or ():
++                if getattr(item, "kind", "") == "read-range":
++                    raw_paths.append(
++                        getattr(item, "path", "")
++                        or _extract_range_rel_path(getattr(item, "source", "") or "")
++                    )
++        for excerpt in getattr(self, "_local_caller_excerpts", ()) or ():
++            raw_paths.append(getattr(excerpt, "path", "") or "")
++        for item in getattr(self, "read_only_ranges", ()) or ():
++            raw_paths.append(
++                getattr(item, "path", "")
++                or _extract_range_rel_path(getattr(item, "source", "") or "")
++            )
++        for item in getattr(self, "_turn_auto_ranges", ()) or ():
++            raw_paths.append(
++                getattr(item, "path", "")
++                or _extract_range_rel_path(getattr(item, "source", "") or "")
++            )
++        return {norm for p in raw_paths if (norm := self._normalize_evidence_path(p))}
++
+     def check_for_file_mentions(self, content):
++        if not content:
++            return
++        has_edit_or_contract = bool(_EDIT_OR_CONTRACT_MENTION_RE.search(content))
+         if "<<<<<<< SEARCH" in content:
+             content = re.sub(
+                 r"<<<<<<< SEARCH.*?>>>>>>> REPLACE",
+@@ -2756,10 +2800,14 @@ class Coder:
+         mentioned_rel_fnames = self.get_file_mentions(content)
+ 
+         new_mentions = mentioned_rel_fnames - self.ignore_mentions
+-        if self.local_callers and (
+-            "<<<<<<< SEARCH" in content or "CALLER_CONTRACT:" in content.upper()
+-        ):
+-            new_mentions -= self.local_caller_contract_hook.attached_paths
++        if has_edit_or_contract:
++            attached_paths = self._attached_read_only_evidence_paths()
++            if attached_paths:
++                new_mentions = {
++                    rel_fname
++                    for rel_fname in new_mentions
++                    if self._normalize_evidence_path(rel_fname) not in attached_paths
++                }
+ 
+         if not new_mentions:
+             return
+diff --git a/tests/basic/test_local_context_integration.py b/tests/basic/test_local_context_integration.py
+index e5e0740..19b515c 100644
+--- a/tests/basic/test_local_context_integration.py
++++ b/tests/basic/test_local_context_integration.py
+@@ -1445,3 +1445,175 @@ def test_read_command_alias_works_without_ambiguity(project):
+     coder.commands.run("/read-range pkg/consumer.py:1-2")
+     assert not errors
+     assert [r.source for r in coder.read_only_ranges] == ["pkg/consumer.py:1-2"]
++
++
++def test_check_for_file_mentions_skips_read_only_caller_and_range_files_in_edit_or_contract_responses(
++    project,
++):
++    repo = git.Repo(project)
++    for rel in ("pkg/explicit_range.py", "pkg/auto_range.py", "pkg/unattached.py"):
++        path = project / rel
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(f"# {rel}\n", encoding="utf-8")
++        repo.git.add(rel)
++    repo.index.commit("add extra test files")
++
++    def build_coder(*, local_callers=True):
++        io = InputOutput(pretty=False, yes=True)
++        coder = make_coder(
++            io=io,
++            fnames=["pricing.py"],
++            local_callers=local_callers,
++            local_callers_mode="contract" if local_callers else "passive",
++        )
++        if local_callers:
++            excerpts = (
++                CallerExcerpt(
++                    path="pkg\\consumer.py",
++                    line=1,
++                    symbol="format_price",
++                    excerpt="1: format_price(100)",
++                ),
++            )
++            coder._reset_local_caller_state(excerpts, task="update pricing")
++        coder.read_only_ranges = [
++            ProvenanceEvidence(
++                kind="read-range",
++                source="pkg\\explicit_range.py:1-1 [cymbal]",
++                content="1: # explicit",
++            )
++        ]
++        coder._turn_auto_ranges = (
++            ProvenanceEvidence(
++                kind="read-range",
++                source="pkg/auto_range.py:1-1",
++                content="1: # auto",
++            ),
++        )
++        return coder
++
++    # 1. SEARCH/REPLACE edit without CALLER_CONTRACT: skips caller + explicit/auto ranges,
++    #    while still offering genuinely unattached files.
++    coder = build_coder(local_callers=True)
++    sr_response = (
++        "Updated pricing after checking pkg/consumer.py, pkg/explicit_range.py, "
++        "pkg/auto_range.py, and pkg/unattached.py.\n"
++        + EDIT_BLOCK
++    )
++    added_msg = coder.check_for_file_mentions(sr_response)
++    assert added_msg is not None
++    assert coder.abs_fnames == {
++        coder.abs_root_path("pricing.py"),
++        coder.abs_root_path("pkg/unattached.py"),
++    }
++
++    # 2. Patch-format edit markers skip all attached read-only caller/range files.
++    for patch_header in (
++        "*** Begin Patch\n*** Update File: pricing.py\n*** End Patch\n",
++        "*** Update File: pricing.py\n@@\n",
++        "*** Add File: new_file.py\n+pass\n",
++        "*** Delete File: old_file.py\n",
++    ):
++        coder = build_coder(local_callers=True)
++        patch_response = (
++            "Checked pkg/consumer.py, pkg/explicit_range.py, and pkg/auto_range.py.\n"
++            + patch_header
++        )
++        assert coder.check_for_file_mentions(patch_response) is None
++        assert coder.abs_fnames == {coder.abs_root_path("pricing.py")}
++
++    # 3. CALLER_CONTRACT: response (without edit block) skips attached read-only files
++    #    even with backslash/forward-slash differences, while keeping unattached detection.
++    coder = build_coder(local_callers=True)
++    contract_response = (
++        "CALLER_CONTRACT: pkg/consumer.py, pkg/explicit_range.py, and pkg/auto_range.py "
++        "all call format_price; also inspect pkg/unattached.py."
++    )
++    added_msg = coder.check_for_file_mentions(contract_response)
++    assert added_msg is not None
++    assert coder.abs_fnames == {
++        coder.abs_root_path("pricing.py"),
++        coder.abs_root_path("pkg/unattached.py"),
++    }
++
++    # 4. Explicit read_only_ranges are also protected when local_callers=False.
++    coder_no_callers = build_coder(local_callers=False)
++    assert (
++        coder_no_callers.check_for_file_mentions(
++            "Updated after reading pkg/explicit_range.py.\n" + EDIT_BLOCK
++        )
++        is None
++    )
++    assert coder_no_callers.abs_fnames == {coder_no_callers.abs_root_path("pricing.py")}
++
++
++def test_check_for_file_mentions_preserves_normal_detection_without_edit_or_contract(project):
++    io = InputOutput(pretty=False, yes=True)
++    coder = make_coder(
++        io=io,
++        fnames=["pricing.py"],
++        local_callers=True,
++        local_callers_mode="contract",
++    )
++    coder._reset_local_caller_state(
++        (
++            CallerExcerpt(
++                path="pkg/consumer.py",
++                line=1,
++                symbol="format_price",
++                excerpt="1: format_price(100)",
++            ),
++        ),
++        task="inspect",
++    )
++    added_msg = coder.check_for_file_mentions("Please inspect pkg/consumer.py.")
++    assert added_msg is not None
++    assert coder.abs_fnames == {
++        coder.abs_root_path("pricing.py"),
++        coder.abs_root_path("pkg/consumer.py"),
++    }
++
++
++def test_multi_turn_edit_with_local_callers_and_read_ranges_does_not_reattach_full_files(
++    project, monkeypatch
++):
++    repo = git.Repo(project)
++    explicit = project / "pkg/explicit_range.py"
++    explicit.write_text("def helper():\n    return 1\n", encoding="utf-8")
++    repo.git.add("pkg/explicit_range.py")
++    repo.index.commit("add explicit range file")
++
++    io = InputOutput(pretty=False, yes=True)
++    coder = make_coder(
++        io=io,
++        fnames=["pricing.py"],
++        local_callers=True,
++        local_callers_mode="contract",
++        local_callers_read_range=True,
++        read_range_reader=create_read_range_reader(project),
++    )
++    coder.read_only_ranges = [
++        ProvenanceEvidence(
++            kind="read-range",
++            source="pkg/explicit_range.py:1-2",
++            content="1: def helper():\n2:     return 1",
++        )
++    ]
++
++    prompts_seen = []
++
++    def fake_send_message(message):
++        prompts_seen.append(message)
++        coder.partial_response_content = (
++            "CALLER_CONTRACT: pkg/consumer.py calls format_price(100)\n"
++            "TRACE: pkg/consumer.py -> pkg/explicit_range.py -> pricing.py\n"
++            + EDIT_BLOCK
++        )
++        coder.check_for_file_mentions(coder.partial_response_content)
++        yield coder.partial_response_content
++
++    monkeypatch.setattr(coder, "send_message", fake_send_message)
++    coder.run_one("Update format_price to include a dollar sign", preproc=True)
++
++    assert len(prompts_seen) == 1
++    assert coder.abs_fnames == {coder.abs_root_path("pricing.py")}

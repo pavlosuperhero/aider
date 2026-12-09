@@ -1,0 +1,42 @@
+{
+  "resolved_at_utc": "2026-12-09T12:31:30+00:00",
+  "carbon_review_file": "CARBON_REVIEW.md",
+  "carbon_verdict": "REVISE_BEFORE_DISPATCH",
+  "blocking_defects_resolved": [
+    {
+      "id": "B1",
+      "summary": "De-leaked turn1_OFF task prompts across T-C1..T-C4 to state external behavioral invariants rather than internal Episode root causes/fixes.",
+      "changes": [
+        "T-C1: Removed internal attribute names (local_caller_contract_hook.attached_paths, read_only_ranges, _turn_auto_ranges) and tightened diagnosis_marker to require inspecting check_for_file_mentions.",
+        "T-C2: Replaced dual-channel cause hint with outbound-request behavioral wording and added explicit <=20,000-char head+tail cap so valid fixes cannot fail the hidden 35,000-char bound.",
+        "T-C3: Removed TddConfig.from_args, -rA before --, Phase.REPORT, and ANSI-stripping mechanics; replaced with behavioral per-node verification contract.",
+        "T-C4: Removed explicit mention of dirty_commits from Requirements 3-4; replaced with git-history invariant across retries and pre-existing user changes."
+      ]
+    },
+    {
+      "id": "B2",
+      "summary": "Closed Step 1 premature-diagnosis loophole and made Turn 2 resume/context-retention validation symmetric.",
+      "changes": [
+        "Updated Step 1 instruction across all tasks to prohibit reading, searching, or editing source files in Turn 1 (run ONLY baseline_test_cmd).",
+        "Added symmetric resume_context_lost check across OFF, EARLY, and EVENT in dtm_v2_runner.py."
+      ]
+    },
+    {
+      "id": "B3",
+      "summary": "Verified untracked-file diff capture, Seatbelt skill-directory coverage, network-fetch detection, and agy token schema.",
+      "changes": [
+        "Confirmed capture_git_diff uses git add -N for untracked files prior to git diff HEAD.",
+        "Added ~/.gemini/antigravity-cli/skills to Seatbelt deny list alongside ~/.gemini/skills and ~/.gemini/config/skills.",
+        "Added deterministic network_fetch_violation check over worker run_command actions.",
+        "Verified agy result.usage semantics against dtmp-01 SLOT-01.json (input_tokens is uncached input; cache_read_tokens reported separately and tracked in gross_tokens_incl_cache sensitivity check)."
+      ]
+    }
+  ],
+  "re_frozen_artifacts": [
+    "SOURCE_MANIFEST.json",
+    "CANDIDATE_TASKS.jsonl",
+    "MEMORY_PACKETS.jsonl",
+    "FROZEN_PROMPTS.json",
+    "PROTOCOL.md"
+  ]
+}

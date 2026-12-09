@@ -1,0 +1,129 @@
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 9ef3a28..0a9311a 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -10,6 +10,7 @@ import math
+ import mimetypes
+ import os
+ import platform
++import posixpath
+ import re
+ import sys
+ import threading
+@@ -88,6 +89,13 @@ all_fences = [
+ ]
+ 
+ 
++def _normalize_rel_path(path):
++    text = (path or "").strip().replace("\\", "/")
++    if not text:
++        return ""
++    return posixpath.normpath(text)
++
++
+ def _extract_range_rel_path(source):
+     text = (source or "").strip()
+     text = re.sub(r"\s+\[[^\]]+\]$", "", text)
+@@ -95,6 +103,24 @@ def _extract_range_rel_path(source):
+     return text
+ 
+ 
++def _extract_read_only_item_path(item):
++    if item is None:
++        return ""
++    if isinstance(item, dict):
++        path = (item.get("path") or "").strip()
++        if not path:
++            source = (item.get("source") or "").strip()
++            if source and source != "unknown":
++                path = _extract_range_rel_path(source)
++        return path
++    path = (getattr(item, "path", "") or "").strip()
++    if not path:
++        source = (getattr(item, "source", "") or "").strip()
++        if source and source != "unknown":
++            path = _extract_range_rel_path(source)
++    return path
++
++
+ class Coder:
+     abs_fnames = None
+     abs_read_only_fnames = None
+@@ -2745,7 +2771,58 @@ class Coder:
+ 
+         return mentioned_rel_fnames
+ 
++    def _get_attached_read_only_context_paths(self):
++        paths = set()
++        hook = getattr(self, "local_caller_contract_hook", None)
++        if hook is not None:
++            for path in getattr(hook, "attached_paths", ()) or ():
++                norm = _normalize_rel_path(path)
++                if norm:
++                    paths.add(norm)
++            for item in getattr(hook, "supplementary_evidence", ()) or ():
++                kind = (
++                    item.get("kind") if isinstance(item, dict) else getattr(item, "kind", "")
++                ) or ""
++                if kind == "read-range":
++                    norm = _normalize_rel_path(_extract_read_only_item_path(item))
++                    if norm:
++                        paths.add(norm)
++
++        for item in getattr(self, "_local_caller_excerpts", ()) or ():
++            norm = _normalize_rel_path(_extract_read_only_item_path(item))
++            if norm:
++                paths.add(norm)
++
++        for item in getattr(self, "read_only_ranges", ()) or ():
++            norm = _normalize_rel_path(_extract_read_only_item_path(item))
++            if norm:
++                paths.add(norm)
++
++        for item in getattr(self, "_turn_auto_ranges", ()) or ():
++            norm = _normalize_rel_path(_extract_read_only_item_path(item))
++            if norm:
++                paths.add(norm)
++
++        for item in getattr(self, "_turn_supplementary_evidence", ()) or ():
++            kind = (
++                item.get("kind") if isinstance(item, dict) else getattr(item, "kind", "")
++            ) or ""
++            if kind == "read-range":
++                norm = _normalize_rel_path(_extract_read_only_item_path(item))
++                if norm:
++                    paths.add(norm)
++
++        return paths
++
+     def check_for_file_mentions(self, content):
++        has_edit_or_contract_marker = bool(
++            re.search(
++                r"<<<<<<< SEARCH|^\s*\*\*\* (?:Begin Patch|Update File:|Add File:|Delete File:)",
++                content,
++                re.M,
++            )
++            or re.search(r"\bCALLER_CONTRACT\s*:", content, re.IGNORECASE)
++        )
+         if "<<<<<<< SEARCH" in content:
+             content = re.sub(
+                 r"<<<<<<< SEARCH.*?>>>>>>> REPLACE",
+@@ -2756,10 +2833,14 @@ class Coder:
+         mentioned_rel_fnames = self.get_file_mentions(content)
+ 
+         new_mentions = mentioned_rel_fnames - self.ignore_mentions
+-        if self.local_callers and (
+-            "<<<<<<< SEARCH" in content or "CALLER_CONTRACT:" in content.upper()
+-        ):
+-            new_mentions -= self.local_caller_contract_hook.attached_paths
++        if has_edit_or_contract_marker:
++            attached_ro_paths = self._get_attached_read_only_context_paths()
++            if attached_ro_paths:
++                new_mentions = {
++                    rel_fname
++                    for rel_fname in new_mentions
++                    if _normalize_rel_path(rel_fname) not in attached_ro_paths
++                }
+ 
+         if not new_mentions:
+             return

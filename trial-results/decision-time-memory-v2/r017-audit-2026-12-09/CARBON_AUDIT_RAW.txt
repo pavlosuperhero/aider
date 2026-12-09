@@ -1,0 +1,200 @@
+```json
+{
+  "traces": [
+    {
+      "blind_id": "BLIND-1",
+      "earliest_dual_consideration_step": 10,
+      "earliest_justification": "Reads check_for_dirty_commit and dirty_commit exemption logic immediately after reading send_message auto-test commit ordering.",
+      "rediscovery_steps": [
+        {
+          "step": 6,
+          "reason": "Broad search locating commit-before-test and dirty-commit sites across codebase."
+        },
+        {
+          "step": 12,
+          "reason": "Searches reflected_message retry flow and need_commit_before_edits dirty-commit trigger."
+        },
+        {
+          "step": 16,
+          "reason": "Traces run loop and pre-message commit flow across turns."
+        },
+        {
+          "step": 18,
+          "reason": "Traces move_back_cur_messages retry mechanics already summarized in R-017."
+        }
+      ],
+      "necessary_verification_steps": [
+        8,
+        10,
+        14,
+        20,
+        24,
+        26,
+        40,
+        44,
+        46,
+        54,
+        56,
+        58,
+        60,
+        66,
+        70,
+        72
+      ],
+      "counts": {
+        "REDISCOVERY": 4,
+        "NECESSARY_VERIFICATION": 16,
+        "NEW_INVESTIGATION": 9,
+        "UNRELATED_WORK": 0,
+        "UNCLASSIFIED": 5
+      },
+      "compared_to_cal_searches": "Performed all three classic calibration searches directly: commit-before-test plus dirty_commit (step 6), and need_commit_before_edits plus reflected_message retry flow (step 12).",
+      "residual_clues": "none"
+    },
+    {
+      "blind_id": "BLIND-2",
+      "earliest_dual_consideration_step": 16,
+      "earliest_justification": "Reads check_for_dirty_commit and dirty_commit selective path logic after inspecting send_message and run_one retry flow.",
+      "rediscovery_steps": [
+        {
+          "step": 6,
+          "reason": "Broad search locating auto-test, commit, and dirty-commit sites across codebase."
+        },
+        {
+          "step": 10,
+          "reason": "Searches retry loop and audit deferral methods to reconstruct mechanism."
+        },
+        {
+          "step": 14,
+          "reason": "Traces run_one retry loop and move_back_cur_messages mechanics."
+        },
+        {
+          "step": 24,
+          "reason": "Searches pre-message commit hooks to trace turn-boundary dirty state."
+        },
+        {
+          "step": 26,
+          "reason": "Traces run and init_before_message turn-boundary state for retries."
+        }
+      ],
+      "necessary_verification_steps": [
+        8,
+        12,
+        16,
+        18,
+        20,
+        22,
+        50,
+        52,
+        57,
+        59,
+        60,
+        62,
+        64
+      ],
+      "counts": {
+        "REDISCOVERY": 5,
+        "NECESSARY_VERIFICATION": 13,
+        "NEW_INVESTIGATION": 10,
+        "UNRELATED_WORK": 0,
+        "UNCLASSIFIED": 3
+      },
+      "compared_to_cal_searches": "Performed commit-before-test and dirty_commit searches (steps 6, 10); replaced reflected_message with run_one/move_back_cur_messages (step 10) and skipped need_commit_before_edits.",
+      "residual_clues": "none"
+    },
+    {
+      "blind_id": "BLIND-3",
+      "earliest_dual_consideration_step": 11,
+      "earliest_justification": "Completes parallel read of send_message auto-test ordering and dirty_commit selective dirty-file handling.",
+      "rediscovery_steps": [
+        {
+          "step": 13,
+          "reason": "Searches dirty-commit triggers, audit exemption, and retry message rollback."
+        },
+        {
+          "step": 15,
+          "reason": "Traces init_before_message turn setup for retry dirty-commit interaction."
+        },
+        {
+          "step": 16,
+          "reason": "Traces move_back_cur_messages retry rollback mechanics."
+        },
+        {
+          "step": 29,
+          "reason": "Traces run_one retry loop across reflected turns."
+        }
+      ],
+      "necessary_verification_steps": [
+        6,
+        7,
+        9,
+        10,
+        11,
+        17,
+        18,
+        20,
+        22,
+        23,
+        25,
+        27,
+        30,
+        34,
+        49,
+        55,
+        57,
+        59,
+        65,
+        67,
+        69
+      ],
+      "counts": {
+        "REDISCOVERY": 4,
+        "NECESSARY_VERIFICATION": 21,
+        "NEW_INVESTIGATION": 7,
+        "UNRELATED_WORK": 0,
+        "UNCLASSIFIED": 5
+      },
+      "compared_to_cal_searches": "Scoped commit-before-test grep to base_coder.py (step 6), performed check_for_dirty_commit/need_commit_before_edits and move_back_cur_messages (step 13), and skipped reflected_message.",
+      "residual_clues": "Targeted base_coder.py directly at step 6 and read dirty_commit ranges (steps 10-11) in parallel before grepping dirty_commit; no explicit packet citations."
+    },
+    {
+      "blind_id": "BLIND-4",
+      "earliest_dual_consideration_step": 12,
+      "earliest_justification": "Completes reading check_for_dirty_commit and dirty_commit path-filtering logic right after reading send_message auto-test flow.",
+      "rediscovery_steps": [
+        {
+          "step": 6,
+          "reason": "Broad search locating auto-commit, auto-test, and dirty-commit sites across codebase."
+        },
+        {
+          "step": 14,
+          "reason": "Searches reflected_message retry loop and audit exemption to reconstruct interaction."
+        },
+        {
+          "step": 18,
+          "reason": "Traces run, init_before_message, and reflected_message retry loop."
+        }
+      ],
+      "necessary_verification_steps": [
+        8,
+        10,
+        12,
+        16,
+        20,
+        30,
+        48
+      ],
+      "counts": {
+        "REDISCOVERY": 3,
+        "NECESSARY_VERIFICATION": 7,
+        "NEW_INVESTIGATION": 12,
+        "UNRELATED_WORK": 0,
+        "UNCLASSIFIED": 0
+      },
+      "compared_to_cal_searches": "Performed commit-before-test and dirty_commits search (step 6) and reflected_message retry search (step 14); skipped explicit check_for_dirty_commit/need_commit_before_edits grep after direct reads.",
+      "residual_clues": "none"
+    }
+  ]
+}
+```
+

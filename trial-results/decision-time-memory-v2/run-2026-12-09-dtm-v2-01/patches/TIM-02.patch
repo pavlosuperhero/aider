@@ -1,0 +1,154 @@
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 52ed9da..93cda84 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -50,7 +50,13 @@ from aider.reasoning_tags import (
+ from aider.repo import ANY_GIT_ERROR, GitRepo
+ from aider.repomap import RepoMap
+ from aider.run_cmd import run_cmd
+-from aider.utils import format_content, format_messages, format_tokens, is_image_file
++from aider.utils import (
++    format_content,
++    format_messages,
++    format_tokens,
++    is_image_file,
++    truncate_shell_output,
++)
+ from aider.waiting import WaitingSpinner
+ 
+ from ..dump import dump  # noqa: F401
+@@ -1876,11 +1882,26 @@ class Coder:
+ 
+         return inp
+ 
++    def _pop_redundant_cmd_output(self, msg):
++        # cmd_run(..., add_on_nonzero_exit=True) appends [user: msg, assistant: "Ok."]
++        # to cur_messages before returning msg; drop that pair when msg is about to be
++        # sent as the next user/reflected message so it appears only once.
++        if (
++            msg
++            and len(self.cur_messages) >= 2
++            and self.cur_messages[-2] == {"role": "user", "content": msg}
++            and self.cur_messages[-1] == {"role": "assistant", "content": "Ok."}
++        ):
++            del self.cur_messages[-2:]
++
+     def run_one(self, user_message, preproc):
+         self.init_before_message()
+ 
+         if preproc:
++            is_command = self.commands.is_command(user_message)
+             message = self.preproc_user_input(user_message)
++            if is_command and message:
++                self._pop_redundant_cmd_output(message)
+         else:
+             message = user_message
+ 
+@@ -2716,6 +2737,7 @@ class Coder:
+                 if test_errors:
+                     ok = self.io.confirm_ask("Attempt to fix test errors?")
+                     if ok:
++                        self._pop_redundant_cmd_output(test_errors)
+                         self.reflected_message = test_errors
+                         return
+                     if auditing or defer_commit:
+@@ -4027,7 +4049,7 @@ class Coder:
+             output = self.handle_shell_commands(command, group)
+             if output:
+                 accumulated_output += output + "\n\n"
+-        return accumulated_output
++        return truncate_shell_output(accumulated_output)
+ 
+     def handle_shell_commands(self, commands_str, group):
+         commands = commands_str.strip().splitlines()
+@@ -4061,6 +4083,7 @@ class Coder:
+         if accumulated_output.strip() and self.io.confirm_ask(
+             "Add command output to the chat?", allow_never=True
+         ):
++            accumulated_output = truncate_shell_output(accumulated_output)
+             num_lines = len(accumulated_output.strip().splitlines())
+             line_plural = "line" if num_lines == 1 else "lines"
+             self.io.tool_output(f"Added {num_lines} {line_plural} of output to the chat.")
+diff --git a/aider/commands.py b/aider/commands.py
+index fafe7ce..7fd3c0a 100644
+--- a/aider/commands.py
++++ b/aider/commands.py
+@@ -24,7 +24,7 @@ from aider.llm import litellm
+ from aider.repo import ANY_GIT_ERROR
+ from aider.run_cmd import run_cmd
+ from aider.scrape import Scraper, install_playwright
+-from aider.utils import is_image_file
++from aider.utils import is_image_file, truncate_shell_output
+ 
+ from .dump import dump  # noqa: F401
+ 
+@@ -1047,6 +1047,8 @@ class Commands:
+             return
+ 
+         self.io.tool_output(errors)
++        if isinstance(errors, str):
++            return truncate_shell_output(errors)
+         return errors
+ 
+     def cmd_run(self, args, add_on_nonzero_exit=False):
+@@ -1063,8 +1065,10 @@ class Commands:
+         if combined_output is None:
+             return
+ 
++        bounded_output = truncate_shell_output(combined_output)
++
+         # Calculate token count of output
+-        token_count = self.coder.main_model.token_count(combined_output)
++        token_count = self.coder.main_model.token_count(bounded_output)
+         k_tokens = token_count / 1000
+ 
+         if add_on_nonzero_exit:
+@@ -1073,13 +1077,13 @@ class Commands:
+             add = self.io.confirm_ask(f"Add {k_tokens:.1f}k tokens of command output to the chat?")
+ 
+         if add:
+-            num_lines = len(combined_output.strip().splitlines())
++            num_lines = len(bounded_output.strip().splitlines())
+             line_plural = "line" if num_lines == 1 else "lines"
+             self.io.tool_output(f"Added {num_lines} {line_plural} of output to the chat.")
+ 
+             msg = prompts.run_output.format(
+                 command=args,
+-                output=combined_output,
++                output=bounded_output,
+             )
+ 
+             self.coder.cur_messages += [
+diff --git a/aider/utils.py b/aider/utils.py
+index f8d843e..63692ec 100644
+--- a/aider/utils.py
++++ b/aider/utils.py
+@@ -346,3 +346,28 @@ def printable_shell_command(cmd_list):
+         str: Shell-escaped command string.
+     """
+     return oslex.join(cmd_list)
++
++
++MAX_SHELL_OUTPUT_CHARS = 20_000
++
++
++def truncate_shell_output(output, max_chars=MAX_SHELL_OUTPUT_CHARS):
++    """Bound shell output to at most max_chars using head+tail truncation, preserving the tail."""
++    if not output or len(output) <= max_chars:
++        return output
++    if max_chars <= 0:
++        return ""
++
++    marker_template = "\n\n... [truncated {omitted} characters] ...\n\n"
++    max_marker_len = len(marker_template.format(omitted=len(output)))
++    if max_chars <= max_marker_len:
++        return output[-max_chars:]
++
++    available = max_chars - max_marker_len
++    head_chars = available // 4
++    tail_chars = available - head_chars
++    omitted = len(output) - head_chars - tail_chars
++    marker = marker_template.format(omitted=omitted)
++    head = output[:head_chars] if head_chars > 0 else ""
++    tail = output[-tail_chars:] if tail_chars > 0 else ""
++    return f"{head}{marker}{tail}"

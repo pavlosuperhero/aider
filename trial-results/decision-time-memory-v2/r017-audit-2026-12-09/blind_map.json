@@ -1,0 +1,22 @@
+{
+  "BLIND-1": {
+    "slot_id": "TIM-05",
+    "arm": "EVENT",
+    "block": 1
+  },
+  "BLIND-2": {
+    "slot_id": "TIM-09",
+    "arm": "OFF",
+    "block": 2
+  },
+  "BLIND-3": {
+    "slot_id": "TIM-03",
+    "arm": "EARLY",
+    "block": 1
+  },
+  "BLIND-4": {
+    "slot_id": "TIM-04",
+    "arm": "OFF",
+    "block": 1
+  }
+}

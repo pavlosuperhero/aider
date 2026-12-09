@@ -1,0 +1,59 @@
+{
+  "generated_at_utc": "2026-12-09T17:32:01.175225+00:00",
+  "directory": "trial-results/decision-time-memory-v2/r017-audit-2026-12-09",
+  "file_count": 13,
+  "files": {
+    "CARBON_AUDIT_RAW.txt": {
+      "bytes": 6102,
+      "sha256": "05ad45371cc6510ec50fa937db8bcb35510cb5f79793dea280f169ac8faab90c"
+    },
+    "CARBON_AUDIT_RECEIPT.json": {
+      "bytes": 492,
+      "sha256": "cf8821a5ce023f5378aa45e18077eca07cf749e875a8970e64f1761f91a03459"
+    },
+    "REPORT.md": {
+      "bytes": 12256,
+      "sha256": "2a468626fc2d55a577b90ed67c80e2597da82c59f26d2ef379f6303c0a24af16"
+    },
+    "blind_map.json": {
+      "bytes": 319,
+      "sha256": "b789f34d9a22eb7e3df3cd263ca4438910e0c134c08ea448041cea1a863d8226"
+    },
+    "enriched_traces/CAL-04.json": {
+      "bytes": 13123,
+      "sha256": "c37b78e8e2d1bb78560a70c0dc15f9c946165cb59ca83a58a776dec9e95ca298"
+    },
+    "enriched_traces/CAL-08.json": {
+      "bytes": 11741,
+      "sha256": "6d7a2c5cc6ffcd7d54bf0ccec9955da49831235a89c8c2b4403508ce24d639f0"
+    },
+    "enriched_traces/TIM-03.json": {
+      "bytes": 15360,
+      "sha256": "c651ec8b3fceb4feb9fda1d13d8c48c95501be8b957bc7265e7108a69cccbbcc"
+    },
+    "enriched_traces/TIM-04.json": {
+      "bytes": 7754,
+      "sha256": "b404b26fd30982693c7c6c022fc88e6df9aff468f5e357ca977e5f192b171004"
+    },
+    "enriched_traces/TIM-05.json": {
+      "bytes": 11731,
+      "sha256": "72ee5587914682e9ca180a376ad8977bcff19737007326db85308ebee4ff1164"
+    },
+    "enriched_traces/TIM-09.json": {
+      "bytes": 11383,
+      "sha256": "f6d0d8982d088c1c7f79899b48b9968f86547ceada1ef5f71a644ac6c1b6cfc1"
+    },
+    "enriched_traces/TIM-11.json": {
+      "bytes": 1251,
+      "sha256": "6e7aad6609484795054955ce1d549f3a0ef792d551dc6e8bba8a194541dad96b"
+    },
+    "enriched_traces/TIM-12.json": {
+      "bytes": 514,
+      "sha256": "2b532bb69aaa929b9a4b174dee876c855edafcd62464e0c2846250d8d7013a2d"
+    },
+    "run_carbon_audit.py": {
+      "bytes": 6861,
+      "sha256": "c325d2b616ab223e656175c8b9d9563e5bf7660d4b5f9c74c0e294924dd43f23"
+    }
+  }
+}

@@ -1,0 +1,118 @@
+diff --git a/aider/coders/base_coder.py b/aider/coders/base_coder.py
+index 52ed9da..5e7df18 100644
+--- a/aider/coders/base_coder.py
++++ b/aider/coders/base_coder.py
+@@ -2716,6 +2716,13 @@ class Coder:
+                 if test_errors:
+                     ok = self.io.confirm_ask("Attempt to fix test errors?")
+                     if ok:
++                        # cmd_test/cmd_run already appended [user: test_errors, assistant: "Ok."]
++                        # to cur_messages; drop those so send_message(reflected_message) sends it once.
++                        if len(self.cur_messages) >= 2 and self.cur_messages[-2:] == [
++                            dict(role="user", content=test_errors),
++                            dict(role="assistant", content="Ok."),
++                        ]:
++                            del self.cur_messages[-2:]
+                         self.reflected_message = test_errors
+                         return
+                     if auditing or defer_commit:
+@@ -4061,7 +4068,8 @@ class Coder:
+         if accumulated_output.strip() and self.io.confirm_ask(
+             "Add command output to the chat?", allow_never=True
+         ):
+-            num_lines = len(accumulated_output.strip().splitlines())
++            bounded_output = utils.truncate_shell_output(accumulated_output)
++            num_lines = len(bounded_output.strip().splitlines())
+             line_plural = "line" if num_lines == 1 else "lines"
+             self.io.tool_output(f"Added {num_lines} {line_plural} of output to the chat.")
+-            return accumulated_output
++            return bounded_output
+diff --git a/aider/commands.py b/aider/commands.py
+index fafe7ce..7fd3c0a 100644
+--- a/aider/commands.py
++++ b/aider/commands.py
+@@ -24,7 +24,7 @@ from aider.llm import litellm
+ from aider.repo import ANY_GIT_ERROR
+ from aider.run_cmd import run_cmd
+ from aider.scrape import Scraper, install_playwright
+-from aider.utils import is_image_file
++from aider.utils import is_image_file, truncate_shell_output
+ 
+ from .dump import dump  # noqa: F401
+ 
+@@ -1047,6 +1047,8 @@ class Commands:
+             return
+ 
+         self.io.tool_output(errors)
++        if isinstance(errors, str):
++            return truncate_shell_output(errors)
+         return errors
+ 
+     def cmd_run(self, args, add_on_nonzero_exit=False):
+@@ -1063,8 +1065,10 @@ class Commands:
+         if combined_output is None:
+             return
+ 
++        bounded_output = truncate_shell_output(combined_output)
++
+         # Calculate token count of output
+-        token_count = self.coder.main_model.token_count(combined_output)
++        token_count = self.coder.main_model.token_count(bounded_output)
+         k_tokens = token_count / 1000
+ 
+         if add_on_nonzero_exit:
+@@ -1073,13 +1077,13 @@ class Commands:
+             add = self.io.confirm_ask(f"Add {k_tokens:.1f}k tokens of command output to the chat?")
+ 
+         if add:
+-            num_lines = len(combined_output.strip().splitlines())
++            num_lines = len(bounded_output.strip().splitlines())
+             line_plural = "line" if num_lines == 1 else "lines"
+             self.io.tool_output(f"Added {num_lines} {line_plural} of output to the chat.")
+ 
+             msg = prompts.run_output.format(
+                 command=args,
+-                output=combined_output,
++                output=bounded_output,
+             )
+ 
+             self.coder.cur_messages += [
+diff --git a/aider/utils.py b/aider/utils.py
+index f8d843e..926723e 100644
+--- a/aider/utils.py
++++ b/aider/utils.py
+@@ -346,3 +346,34 @@ def printable_shell_command(cmd_list):
+         str: Shell-escaped command string.
+     """
+     return oslex.join(cmd_list)
++
++
++MAX_SHELL_OUTPUT_CHARS = 20_000
++
++
++def truncate_shell_output(output, max_chars=MAX_SHELL_OUTPUT_CHARS):
++    """Bound shell output to at most max_chars using head+tail truncation."""
++    if not output:
++        return "" if output is None else output
++    if max_chars <= 0:
++        return ""
++    if len(output) <= max_chars:
++        return output
++
++    omitted = len(output) - max_chars
++    marker = f"\n... [{omitted} chars truncated] ...\n"
++    if len(marker) >= max_chars:
++        return output[-max_chars:]
++
++    available = max_chars - len(marker)
++    omitted = len(output) - available
++    marker = f"\n... [{omitted} chars truncated] ...\n"
++    if len(marker) >= max_chars:
++        return output[-max_chars:]
++
++    available = max_chars - len(marker)
++    head_chars = available // 4
++    tail_chars = available - head_chars
++    head = output[:head_chars] if head_chars else ""
++    tail = output[-tail_chars:] if tail_chars else ""
++    return f"{head}{marker}{tail}"
