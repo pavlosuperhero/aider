@@ -756,6 +756,7 @@ def test_local_caller_stays_out_of_oracle_query(project, model, monkeypatch, ena
     for phrase in ("Check how the caller", "custom hint"):
         assert (phrase in message) == (expected == phrase)
     assert coder.get_oracle_message("unrelated task") == "fix greet\nOracle reference"
+    assert retrieve.call_args.args[0] == "unrelated task"
     assert coder.get_inchat_relative_files() == ["greeting.py"]
     retrieve.return_value = None
     assert coder.get_oracle_message("fix greet") is None

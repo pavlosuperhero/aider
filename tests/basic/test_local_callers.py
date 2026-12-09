@@ -29,6 +29,11 @@ def test_scoped_import_and_budget(tmp_path):
     assert related_callers(tmp_path, "fix parse", ["api.py"], candidates) == (
         "consumer.py:1\nfrom api import parse as p\nvalue = p(1) + 1"
     )
+    # Unrelated or non-overlapping prompt words must NOT attach arbitrary callers.
+    assert not related_callers(tmp_path, "fix parser", ["api.py"], candidates)
+    (tmp_path / "api.py").write_text(
+        "def parse(value): return value\ndef parser(value): return value\n"
+    )
     assert not related_callers(tmp_path, "fix parser", ["api.py"], candidates)
 
 
@@ -735,3 +740,830 @@ def test_composite_merges_duplicate_matches_and_supports_legacy_and_empty_adapte
     assert "stale index" in propagated.ambiguity
     assert propagated.excerpts[-1].incomplete is True
     assert "stale index" in propagated.excerpts[-1].ambiguity
+
+
+def test_c_cpp_header_prototypes_rejected_while_c_and_inline_hpp_calls_preserved(tmp_path):
+    from aider.local_callers import TreeSitterCallerFinder
+
+    (tmp_path / "yajl_parser.c").write_text(
+        "long long yajl_parse_integer(const unsigned char *number, unsigned int length) {\n"
+        "    return (long long)length;\n"
+        "}\n"
+        "YAJL_API int yajl_parse(yajl_handle hand, const unsigned char *jsonText, size_t len) {\n"
+        "    return 0;\n"
+        "}\n"
+        "int redisReaderGetReply(redisReader *r, void **reply) {\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "yajl_parse.h").write_text(
+        "extern long long yajl_parse_integer(\n"
+        "    const unsigned char *number,\n"
+        "    unsigned int length);\n"
+        "extern long long\n"
+        "yajl_parse_integer(const unsigned char *number, unsigned int length);\n"
+        "YAJL_API int yajl_parse(yajl_handle hand, const unsigned char *jsonText, size_t len);\n"
+        "int redisReaderGetReply(redisReader *r, void **reply);\n"
+        "typedef int (*parse_cb)(int x);\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.c").write_text(
+        '#include "yajl_parse.h"\n'
+        "long long run_parse(const unsigned char *buf, unsigned int n) {\n"
+        "    long long val = yajl_parse_integer(buf, n);\n"
+        "    return val;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "inline_wrap.hpp").write_text(
+        "extern long long yajl_parse_integer(const unsigned char *number, unsigned int length);\n"
+        "struct Helper {\n"
+        "    int redisReaderGetReply(redisReader *r, void **reply);\n"
+        "    inline long long wrap(const unsigned char *s, unsigned int n) {\n"
+        "        return yajl_parse_integer(s, n);\n"
+        "    }\n"
+        "};\n"
+        "inline long long one_liner(const unsigned char *s, unsigned int n) "
+        "{ return yajl_parse_integer(s, n); }\n",
+        encoding="utf-8",
+    )
+
+    # Header-only candidates must NOT match C/C++ prototypes as callers.
+    header_only = discover_related_callers(
+        tmp_path,
+        "fix yajl_parse_integer yajl_parse redisReaderGetReply",
+        ["yajl_parser.c"],
+        ["yajl_parse.h"],
+    )
+    assert header_only.status == "NO_EVIDENCE"
+    assert header_only.excerpts == ()
+
+    # Real calls in .c and inline .hpp function bodies ARE preserved (and header skipped).
+    real_calls = discover_related_callers(
+        tmp_path,
+        "fix yajl_parse_integer",
+        ["yajl_parser.c"],
+        ["yajl_parse.h", "consumer.c", "inline_wrap.hpp"],
+    )
+    assert [e.path for e in real_calls.excerpts] == ["consumer.c", "inline_wrap.hpp"]
+    assert real_calls.evidence[0].line == 3
+    assert "yajl_parse_integer(buf, n)" in real_calls.excerpts[0].code
+    assert real_calls.evidence[1].line == 5
+    assert "return yajl_parse_integer(s, n);" in real_calls.excerpts[1].code
+
+    # Direct regex fallback check: prototypes rejected, inline & .c calls matched.
+    call_names = {
+        "yajl_parse_integer": "yajl_parse_integer",
+        "yajl_parse": "yajl_parse",
+        "redisReaderGetReply": "redisReaderGetReply",
+    }
+    header_src = (tmp_path / "yajl_parse.h").read_text(encoding="utf-8")
+    assert TreeSitterCallerFinder._find_regex_call_lines(header_src, call_names, {}) == []
+
+    hpp_src = (tmp_path / "inline_wrap.hpp").read_text(encoding="utf-8")
+    hpp_regex_hits = TreeSitterCallerFinder._find_regex_call_lines(hpp_src, call_names, {})
+    assert hpp_regex_hits == [(4, "yajl_parse_integer"), (7, "yajl_parse_integer")]
+
+    c_src = (tmp_path / "consumer.c").read_text(encoding="utf-8")
+    c_regex_hits = TreeSitterCallerFinder._find_regex_call_lines(c_src, call_names, {})
+    assert c_regex_hits == [(2, "yajl_parse_integer")]
+
+
+def test_large_file_skip_marks_report_incomplete_even_with_test_fallback(tmp_path):
+    (tmp_path / "api.py").write_text(
+        "def normalize_code(raw):\n    return raw.strip().upper()\n",
+        encoding="utf-8",
+    )
+    padding = "\n".join(f"# padding line {i:04d} " + ("x" * 60) for i in range(2200))
+    (tmp_path / "consumer.py").write_text(
+        "from api import normalize_code\n"
+        f"{padding}\n"
+        "def route_code(raw):\n"
+        "    code = normalize_code(raw)\n"
+        "    return 'fallback-queue' if code == 'MISSING_CODE' else f'queue:{code}'\n",
+        encoding="utf-8",
+    )
+    assert (tmp_path / "consumer.py").stat().st_size > 131072
+    (tmp_path / "test_smoke.py").write_text(
+        "from api import normalize_code\nassert normalize_code(' ab-1 ') == 'AB-1'\n",
+        encoding="utf-8",
+    )
+
+    # Production consumer.py skipped for size, falls back to test_smoke.py -> MUST be INCOMPLETE.
+    report = CallerEvidenceReport()
+    result = discover_related_callers(
+        tmp_path,
+        "update normalize_code",
+        ["api.py"],
+        ["consumer.py", "test_smoke.py"],
+        report=report,
+    )
+    assert result.status == "INCOMPLETE"
+    assert report.skipped_large == 1
+    assert result.scope.skipped_large == 1
+    assert result.scope.pool == "tests"
+    assert [e.path for e in result.excerpts] == ["test_smoke.py"]
+    assert result.excerpts[0].incomplete is True
+    assert any("128 KiB" in note for note in result.truncation)
+    desc = report.describe()
+    assert "INCOMPLETE" in desc
+    assert "COMPLETE_WITHIN_SCOPE" not in desc
+    assert "skipped_large=1" in desc
+
+    # Only oversized candidate with no matching fallback -> still INCOMPLETE (not NO_EVIDENCE).
+    only_large_report = CallerEvidenceReport()
+    only_large = discover_related_callers(
+        tmp_path,
+        "update normalize_code",
+        ["api.py"],
+        ["consumer.py"],
+        report=only_large_report,
+    )
+    assert only_large.status == "INCOMPLETE"
+    assert only_large.excerpts == ()
+    assert only_large_report.skipped_large == 1
+    assert any("128 KiB" in note for note in only_large.truncation)
+
+    # Non-Python oversized candidate alongside a valid caller -> also INCOMPLETE.
+    (tmp_path / "api.mjs").write_text("export function splitName(s) { return s.split(' '); }\n")
+    (tmp_path / "oversized.mjs").write_text(
+        "import { splitName } from './api.mjs';\nsplitName('a b');\n//" + ("x" * 140000)
+    )
+    (tmp_path / "valid.mjs").write_text(
+        "import { splitName } from './api.mjs';\nconst out = splitName('a b');\n"
+    )
+    js_res = discover_related_callers(
+        tmp_path,
+        "fix splitName",
+        ["api.mjs"],
+        ["oversized.mjs", "valid.mjs"],
+    )
+    assert js_res.status == "INCOMPLETE"
+    assert js_res.scope.skipped_large == 1
+    assert [e.path for e in js_res.excerpts] == ["valid.mjs"]
+    assert js_res.excerpts[0].incomplete is True
+
+
+def test_builtin_c_cpp_non_header_skips_unbacked_declarations_while_headers_keep_them(tmp_path):
+    from aider.local_callers import TreeSitterCallerFinder
+
+    finder = TreeSitterCallerFinder()
+    c_src = (
+        "extern int parse_value(int input);\n"
+        "int helper(int x);\n"
+        "int *ptr_func(int x) { return 0; }\n"
+        "int real_func(int x) {\n"
+        "    extern int block_extern(int y);\n"
+        "    return block_extern(x);\n"
+        "}\n"
+    )
+    cpp_src = (
+        "extern int parse_value(int input);\n"
+        "int helper(int x);\n"
+        "class Engine {\n"
+        "public:\n"
+        "    int unbacked_method(int x);\n"
+        "    int inline_method(int x) {\n"
+        "        extern int block_extern(int y);\n"
+        "        return block_extern(x);\n"
+        "    }\n"
+        "};\n"
+        "int *ptr_func(int x) { return nullptr; }\n"
+        "int Engine::out_of_line(int x) { return x; }\n"
+    )
+    h_src = (
+        "extern int parse_value(int input);\n"
+        "int helper(int x);\n"
+    )
+    hpp_src = (
+        "extern int parse_value(int input);\n"
+        "class Engine {\n"
+        "public:\n"
+        "    int decl_method(int x);\n"
+        "    int inline_method(int x) {\n"
+        "        extern int block_extern(int y);\n"
+        "        return block_extern(x);\n"
+        "    }\n"
+        "};\n"
+    )
+
+    c_defs = finder._extract_definitions("mod.c", c_src)
+    assert "ptr_func" in c_defs
+    assert "real_func" in c_defs
+    assert "parse_value" not in c_defs
+    assert "helper" not in c_defs
+    assert "block_extern" not in c_defs
+
+    cpp_defs = finder._extract_definitions("mod.cpp", cpp_src)
+    assert {"inline_method", "ptr_func", "out_of_line"}.issubset(cpp_defs)
+    assert "parse_value" not in cpp_defs
+    assert "helper" not in cpp_defs
+    assert "unbacked_method" not in cpp_defs
+    assert "block_extern" not in cpp_defs
+
+    h_defs = finder._extract_definitions("api.h", h_src)
+    assert {"parse_value", "helper"}.issubset(h_defs)
+
+    hpp_defs = finder._extract_definitions("api.hpp", hpp_src)
+    assert {"parse_value", "decl_method", "inline_method"}.issubset(hpp_defs)
+    assert "block_extern" not in hpp_defs
+
+    # End-to-end: editable .c with only unbacked extern declaration does NOT produce false matches.
+    (tmp_path / "mod.c").write_text("extern int parse_value(int input);\n", encoding="utf-8")
+    (tmp_path / "consumer.c").write_text(
+        "int run(int x) { return parse_value(x); }\n", encoding="utf-8"
+    )
+    res = discover_related_callers(tmp_path, "fix parse_value", ["mod.c"], ["consumer.c"])
+    assert res.status == "NO_EVIDENCE"
+    assert res.definitions == ()
+    assert res.excerpts == ()
+
+
+def test_oversized_editable_file_marks_builtin_result_incomplete(tmp_path):
+    padding = "\n".join(f"# pad {i:04d} " + ("x" * 64) for i in range(2200))
+    (tmp_path / "big_api.py").write_text(
+        f"{padding}\ndef normalize_code(raw):\n    return raw.strip()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.py").write_text(
+        "from big_api import normalize_code\nval = normalize_code('a')\n",
+        encoding="utf-8",
+    )
+    py_report = CallerEvidenceReport()
+    py_res = discover_related_callers(
+        tmp_path,
+        "fix normalize_code",
+        ["big_api.py"],
+        ["consumer.py"],
+        report=py_report,
+    )
+    assert py_res.status == "INCOMPLETE"
+    assert py_res.excerpts == ()
+    assert py_report.skipped_large == 1
+    assert py_res.scope.skipped_large == 1
+    assert any("128 KiB" in note for note in py_res.truncation)
+
+    cpp_padding = "\n".join(f"// pad {i:04d} " + ("y" * 64) for i in range(2200))
+    (tmp_path / "big_api.cpp").write_text(
+        f"{cpp_padding}\nint parse_value(int x) {{ return x + 1; }}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.cpp").write_text(
+        "int handle(int v) { return parse_value(v); }\n",
+        encoding="utf-8",
+    )
+    cpp_report = CallerEvidenceReport()
+    cpp_res = discover_related_callers(
+        tmp_path,
+        "fix parse_value",
+        ["big_api.cpp"],
+        ["consumer.cpp"],
+        report=cpp_report,
+    )
+    assert cpp_res.status == "INCOMPLETE"
+    assert cpp_res.excerpts == ()
+    assert cpp_report.skipped_large == 1
+    assert cpp_res.scope.skipped_large == 1
+    assert any("128 KiB" in note for note in cpp_res.truncation)
+
+
+@pytest.mark.parametrize(
+    "ambiguity_note",
+    [
+        "ambiguous symbol binding",
+        "duplicate symbol definition",
+        "ambiguous method receiver",
+        "stale index",
+    ],
+)
+def test_builtin_zero_excerpts_with_ambiguity_is_incomplete(ambiguity_note):
+    report = CallerEvidenceReport()
+    report.record_ambiguity(ambiguity_note)
+
+    res = report.to_result(())
+    assert res.status == "INCOMPLETE"
+    assert res.excerpts == ()
+    assert ambiguity_note in res.ambiguity
+    assert ambiguity_note in res.limitations
+
+    clean = CallerEvidenceReport().to_result(())
+    assert clean.status == "NO_EVIDENCE"
+
+
+def test_public_shared_exports_and_backward_compatible_aliases():
+    import aider.local_callers as lc
+
+    assert lc.CONTROL_KEYWORDS is lc._CONTROL_KEYWORDS
+    assert lc.C_CPP_HEADER_SUFFIXES is lc._C_CPP_HEADER_SUFFIXES
+    assert lc.DEF_REGEXES is lc._DEF_REGEXES
+    assert lc.LARGE_FILE_LIMITATION is lc._LARGE_FILE_LIMITATION
+    assert lc.WORD_RE is lc._WORD_RE
+    assert (
+        lc.has_function_definition_declarator_ancestor
+        is lc._has_function_definition_declarator_ancestor
+    )
+    assert lc.is_c_cpp_header is lc._is_c_cpp_header
+    assert lc.is_test_path is lc._is_test_path
+    assert lc.resolve_lang is lc._resolve_lang
+    assert callable(lc.select_target_definitions)
+
+
+def test_select_target_definitions_tiers_stopwords_and_bounds():
+    from aider.local_callers import select_target_definitions
+
+    # Tier 1: exact symbol match takes strict precedence over sub-token or fallback matches.
+    exact_syms, tier = select_target_definitions(
+        ["parse", "parse_integer", "helper"], {"fix", "parse", "integer"}
+    )
+    assert exact_syms == {"parse"}
+    assert tier == "exact"
+
+    # Tier 2: camelCase + snake_case sub-token overlap ignores generic stopwords and ranks deterministically.
+    sub_syms, tier = select_target_definitions(
+        ["yajl_parse_integer", "yajl_parse", "getValue", "handleError"],
+        {"Fix", "integer", "parsing", "for", "non", "digit", "input"},
+    )
+    assert sub_syms == {"yajl_parse_integer"}
+    assert tier == "subtoken"
+
+    camel_syms, tier = select_target_definitions(
+        ["redisReaderGetReply", "readLine", "processBulkItem"],
+        {"Fix", "reader", "reply", "handling"},
+    )
+    assert camel_syms == {"redisReaderGetReply"}
+    assert tier == "subtoken"
+
+    # Precision gate: zero exact and zero sub-token overlap returns (set(), "none")
+    # instead of grabbing arbitrary functions as noise.
+    assert select_target_definitions(
+        ["_internal", "test_alpha", "zeta", "alpha", "beta", "gamma"],
+        {"unrelated", "task"},
+        max_fallback=2,
+    ) == (set(), "none")
+    assert select_target_definitions(
+        ["_priv_b", "_priv_a", "test_priv"],
+        {"Handle", "CRLF", "recovery"},
+        max_fallback=1,
+    ) == (set(), "none")
+
+    # Empty definitions or empty task words return no targets.
+    assert select_target_definitions([], {"fix", "parse"}) == (set(), "none")
+    assert select_target_definitions(["parse"], set()) == (set(), "none")
+
+
+def test_phase2a1_precision_gate_unrelated_prompts_and_cpp_macros(tmp_path):
+    # 1. Unrelated task attaches ZERO callers (no arbitrary fallback noise).
+    (tmp_path / "service.py").write_text(
+        "def render_invoice(total):\n    return str(total)\n\n"
+        "def compute_tax(amount):\n    return amount * 0.2\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "caller.py").write_text(
+        "from service import render_invoice, compute_tax\n"
+        "x = render_invoice(compute_tax(100))\n",
+        encoding="utf-8",
+    )
+    unrelated = discover_related_callers(
+        tmp_path, "unrelated task", ["service.py"], ["caller.py"]
+    )
+    assert unrelated.status == "NO_EVIDENCE"
+    assert unrelated.excerpts == ()
+    assert unrelated.definitions == ()
+
+    # 2. Vague task with domain sub-token context finds only the matching target's caller.
+    vague_match = discover_related_callers(
+        tmp_path, "fix tax calculation rounding", ["service.py"], ["caller.py"]
+    )
+    assert vague_match.definitions == (("service.py", "compute_tax"),)
+    assert [e.path for e in vague_match.excerpts] == ["caller.py"]
+
+    # 3. C++ ALL_CAPS macros (e.g. FMT_ENABLE_IF) are filtered out and never produce macro noise.
+    (tmp_path / "printf.hpp").write_text(
+        "#define FMT_ENABLE_IF(...) enable_if_t<(__VA_ARGS__), int> = 0\n"
+        "template <typename T, FMT_ENABLE_IF(sizeof(T) > 0)>\n"
+        "int format_unsigned_sign(T v) { return (int)v; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "chrono.hpp").write_text(
+        "template <typename T, FMT_ENABLE_IF(sizeof(T) > 1)>\n"
+        "int chrono_helper(T v) { return (int)v; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.cpp").write_text(
+        '#include "printf.hpp"\n'
+        "int run(unsigned x) { return format_unsigned_sign(x); }\n",
+        encoding="utf-8",
+    )
+    cpp_res = discover_related_callers(
+        tmp_path,
+        "fix unsigned sign enable formatting",
+        ["printf.hpp"],
+        ["chrono.hpp", "consumer.cpp"],
+    )
+    assert all(sym != "FMT_ENABLE_IF" for _, sym in cpp_res.definitions)
+    assert ("printf.hpp", "format_unsigned_sign") in cpp_res.definitions
+    assert [e.path for e in cpp_res.excerpts] == ["consumer.cpp"]
+
+
+def test_same_file_callers_across_python_c_cpp_js_ts_rust_with_precision_guards(tmp_path):
+    # 1. Python: sibling & top-level same-file callers discovered; self-recursion excluded;
+    # cross-file production caller ranked ahead of same-file caller.
+    (tmp_path / "py_self_only.py").write_text(
+        "def factorial(n):\n"
+        "    if n <= 1:\n"
+        "        return 1\n"
+        "    return n * factorial(n - 1)\n",
+        encoding="utf-8",
+    )
+    self_only_py = discover_related_callers(
+        tmp_path, "fix factorial", ["py_self_only.py"], ["py_self_only.py"]
+    )
+    assert self_only_py.status == "NO_EVIDENCE"
+    assert self_only_py.excerpts == ()
+
+    (tmp_path / "api.py").write_text(
+        "def parse(value):\n"
+        "    if isinstance(value, list):\n"
+        "        return [parse(v) for v in value]\n"
+        "    return int(value)\n\n"
+        "def outer(raw):\n"
+        "    return parse(raw) + 10\n",
+        encoding="utf-8",
+    )
+    same_py = discover_related_callers(tmp_path, "fix parse", ["api.py"], [])
+    assert same_py.status == "COMPLETE_WITHIN_SCOPE"
+    assert [e.path for e in same_py.excerpts] == ["api.py"]
+    assert same_py.evidence[0].line == 7
+    assert "return parse(raw) + 10" in same_py.excerpts[0].code
+    assert "additional calls in file omitted" not in same_py.truncation
+
+    (tmp_path / "z_consumer.py").write_text(
+        "from api import parse\nval = parse('5')\n",
+        encoding="utf-8",
+    )
+    ranked_py = discover_related_callers(
+        tmp_path, "fix parse", ["api.py"], ["api.py", "z_consumer.py"]
+    )
+    assert [e.path for e in ranked_py.excerpts] == ["z_consumer.py", "api.py"]
+
+    # 2. C: exact yajl_parser.c scenario — prototype, definition, and self-recursion excluded,
+    # while sibling caller yajl_do_parse IS discovered.
+    (tmp_path / "yajl_parser.c").write_text(
+        "long long yajl_parse_integer(const unsigned char *number, unsigned int length);\n"
+        "\n"
+        "long long yajl_parse_integer(const unsigned char *number, unsigned int length) {\n"
+        "    if (length == 0) return yajl_parse_integer(number, 1);\n"
+        "    return (long long)length;\n"
+        "}\n"
+        "\n"
+        "int yajl_do_parse(const unsigned char *buf, unsigned int len) {\n"
+        "    long long i = yajl_parse_integer(buf, len);\n"
+        "    if ((i == LLONG_MIN || i == LLONG_MAX) && errno == ERANGE) {\n"
+        "        return 1;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    c_res = discover_related_callers(
+        tmp_path, "fix yajl_parse_integer", ["yajl_parser.c"], ["yajl_parser.c"]
+    )
+    assert c_res.status == "COMPLETE_WITHIN_SCOPE"
+    assert [e.path for e in c_res.excerpts] == ["yajl_parser.c"]
+    assert c_res.evidence[0].line == 9
+    assert "yajl_parse_integer(buf, len)" in c_res.excerpts[0].code
+    assert "LLONG_MIN" in c_res.excerpts[0].code
+
+    # 3. C++ same-file caller (prototype & self-recursion excluded).
+    (tmp_path / "calc.cpp").write_text(
+        "int compute_sum(int n);\n"
+        "int compute_sum(int n) {\n"
+        "    if (n <= 0) return 0;\n"
+        "    return n + compute_sum(n - 1);\n"
+        "}\n"
+        "int run_total(int k) {\n"
+        "    return compute_sum(k) * 2;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cpp_res = discover_related_callers(
+        tmp_path, "fix compute_sum", ["calc.cpp"], ["calc.cpp"]
+    )
+    assert cpp_res.status == "COMPLETE_WITHIN_SCOPE"
+    assert [e.path for e in cpp_res.excerpts] == ["calc.cpp"]
+    assert cpp_res.evidence[0].line == 7
+    assert "compute_sum(k) * 2" in cpp_res.excerpts[0].code
+
+    # 4. JS/TS same-file caller without false ambiguous symbol binding.
+    (tmp_path / "parser.ts").write_text(
+        "export function parsePrice(raw: string): number {\n"
+        "  if (raw.startsWith(' ')) return parsePrice(raw.trim());\n"
+        "  return Number(raw);\n"
+        "}\n"
+        "export function total(raw: string): number {\n"
+        "  return parsePrice(raw) * 100;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    ts_res = discover_related_callers(
+        tmp_path, "fix parsePrice", ["parser.ts"], ["parser.ts"]
+    )
+    assert ts_res.status == "COMPLETE_WITHIN_SCOPE"
+    assert [e.path for e in ts_res.excerpts] == ["parser.ts"]
+    assert ts_res.evidence[0].line == 6
+    assert "parsePrice(raw) * 100" in ts_res.excerpts[0].code
+    assert "ambiguous symbol binding" not in ts_res.ambiguity
+
+    # 5. Rust same-file caller (definition & self-recursion excluded).
+    (tmp_path / "parse.rs").write_text(
+        "pub fn parse_num(s: &str) -> i64 {\n"
+        "    if s.starts_with(' ') { return parse_num(s.trim()); }\n"
+        "    0\n"
+        "}\n"
+        "pub fn run(s: &str) -> i64 {\n"
+        "    parse_num(s) + 1\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rs_res = discover_related_callers(tmp_path, "fix parse_num", ["parse.rs"], ["parse.rs"])
+    assert rs_res.status == "COMPLETE_WITHIN_SCOPE"
+    assert [e.path for e in rs_res.excerpts] == ["parse.rs"]
+    assert rs_res.evidence[0].line == 6
+    assert "parse_num(s) + 1" in rs_res.excerpts[0].code
+
+
+def test_vague_prompt_seeding_finds_callers_and_extern_only_c_stays_empty(tmp_path):
+    # Sub-token match: "Fix integer parsing for non-digit input" seeds yajl_parse_integer.
+    (tmp_path / "yajl_parser.c").write_text(
+        "long long yajl_parse_integer(const unsigned char *number, unsigned int length) {\n"
+        "    return (long long)length;\n"
+        "}\n"
+        "int yajl_do_parse(const unsigned char *buf, unsigned int len) {\n"
+        "    long long i = yajl_parse_integer(buf, len);\n"
+        "    return (int)i;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    sub_res = discover_related_callers(
+        tmp_path,
+        "Fix integer parsing for non-digit input",
+        ["yajl_parser.c"],
+        ["yajl_parser.c"],
+    )
+    assert ("yajl_parser.c", "yajl_parse_integer") in sub_res.definitions
+    assert [e.path for e in sub_res.excerpts] == ["yajl_parser.c"]
+    assert sub_res.evidence[0].symbol == "yajl_parse_integer"
+
+    # Precision gate: zero sub-token overlap must NOT seed arbitrary functions, while
+    # meaningful sub-token overlap ("frame") still seeds decode_frame cleanly.
+    (tmp_path / "protocol.py").write_text(
+        "def _private_helper(buf):\n"
+        "    return buf\n\n"
+        "def decode_frame(buf):\n"
+        "    return _private_helper(buf)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "client.py").write_text(
+        "from protocol import decode_frame\n"
+        "def read_next(buf):\n"
+        "    return decode_frame(buf)\n",
+        encoding="utf-8",
+    )
+    unrelated_res = discover_related_callers(
+        tmp_path,
+        "Handle CRLF recovery in parser",
+        ["protocol.py"],
+        ["client.py"],
+    )
+    assert unrelated_res.status == "NO_EVIDENCE"
+    assert unrelated_res.definitions == ()
+    assert unrelated_res.excerpts == ()
+
+    subtoken_py_res = discover_related_callers(
+        tmp_path,
+        "Handle frame CRLF recovery",
+        ["protocol.py"],
+        ["client.py"],
+    )
+    assert subtoken_py_res.definitions == (("protocol.py", "decode_frame"),)
+    assert [e.path for e in subtoken_py_res.excerpts] == ["client.py"]
+    assert subtoken_py_res.evidence[0].symbol == "decode_frame"
+
+    # Negative guard: extern-only .c file still yields definitions == () and NO_EVIDENCE.
+    (tmp_path / "extern_only.c").write_text(
+        "extern int parse_value(int input);\n", encoding="utf-8"
+    )
+    (tmp_path / "use_extern.c").write_text(
+        "int run(int x) { return parse_value(x); }\n", encoding="utf-8"
+    )
+    ext_res = discover_related_callers(
+        tmp_path,
+        "Fix value parsing",
+        ["extern_only.c"],
+        ["use_extern.c"],
+    )
+    assert ext_res.status == "NO_EVIDENCE"
+    assert ext_res.definitions == ()
+    assert ext_res.excerpts == ()
+
+
+def test_bash_shebang_resolution_definitions_and_command_callers(tmp_path):
+    from aider.local_callers import TreeSitterCallerFinder, resolve_lang
+
+    assert resolve_lang("script.sh") == "bash"
+    assert resolve_lang("script.bash") == "bash"
+    assert resolve_lang("suite.bats") == "bash"
+    assert resolve_lang("libexec/rbenv-init", "#!/usr/bin/env bash\necho hi\n") == "bash"
+    assert resolve_lang("libexec/rbenv-sh", "#!/bin/sh\necho hi\n") == "bash"
+    assert resolve_lang("README", "Plain text file\n") is None
+
+    libexec = tmp_path / "libexec"
+    libexec.mkdir()
+    (libexec / "rbenv-version-file-read").write_text(
+        "#!/usr/bin/env bash\n"
+        "set -e\n"
+        "read_version_file() {\n"
+        "  local file=\"$1\"\n"
+        "  cat \"$file\"\n"
+        "}\n"
+        "function trim_version {\n"
+        "  echo \"$1\"\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (libexec / "rbenv-init").write_text(
+        "#!/usr/bin/env bash\n"
+        "# read_version_file should not match comments\n"
+        "read_version_file=1\n"
+        'echo "read_version_file"\n'
+        "ver=$(read_version_file .ruby-version)\n"
+        "trim_version \"$ver\"\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "helper.sh").write_text(
+        "#!/bin/sh\n"
+        "if read_version_file .ruby-version; then\n"
+        "  echo ok\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "noise.sh").write_text(
+        "#!/bin/sh\n"
+        "# read_version_file in comment\n"
+        "read_version_file=assigned\n"
+        "echo 'read_version_file'\n"
+        'echo "read_version_file"\n',
+        encoding="utf-8",
+    )
+
+    res = discover_related_callers(
+        tmp_path,
+        "fix read_version_file",
+        ["libexec/rbenv-version-file-read"],
+        ["libexec/rbenv-init", "helper.sh", "noise.sh"],
+    )
+    assert res.status == "COMPLETE_WITHIN_SCOPE"
+    assert ("libexec/rbenv-version-file-read", "read_version_file") in res.definitions
+    assert [e.path for e in res.excerpts] == ["helper.sh", "libexec/rbenv-init"]
+    assert res.evidence[0].line == 2
+    assert res.evidence[1].line == 5
+    assert "ver=$(read_version_file .ruby-version)" in res.excerpts[1].code
+
+    # Direct regex fallback also ignores comments, assignments, definitions, and quoted literals.
+    noise_src = (tmp_path / "noise.sh").read_text(encoding="utf-8")
+    init_src = (libexec / "rbenv-init").read_text(encoding="utf-8")
+    def_src = (libexec / "rbenv-version-file-read").read_text(encoding="utf-8")
+    call_names = {"read_version_file": "read_version_file", "trim_version": "trim_version"}
+    assert TreeSitterCallerFinder._find_bash_regex_call_lines(noise_src, call_names) == []
+    assert TreeSitterCallerFinder._find_bash_regex_call_lines(def_src, call_names) == []
+    assert TreeSitterCallerFinder._find_bash_regex_call_lines(init_src, call_names) == [
+        (4, "read_version_file"),
+        (5, "trim_version"),
+    ]
+
+
+def test_rust_homonymous_trait_method_marks_ambiguous_receiver_incomplete(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "display.rs").write_text(
+        "use std::fmt::{Display, Formatter, Result};\n"
+        "pub struct Version(pub String);\n"
+        "impl Display for Version {\n"
+        "    fn fmt(&self, f: &mut Formatter<'_>) -> Result {\n"
+        "        write!(f, \"{}\", self.0)\n"
+        "    }\n"
+        "}\n"
+        "impl From<&str> for Version {\n"
+        "    fn from(s: &str) -> Self {\n"
+        "        Version(s.to_string())\n"
+        "    }\n"
+        "}\n"
+        "pub fn parse_version(s: &str) -> Version {\n"
+        "    Version(s.to_string())\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "error.rs").write_text(
+        "use std::fmt::{Debug, Display, Formatter, Result};\n"
+        "pub struct Error(pub String);\n"
+        "impl Debug for Error {\n"
+        "    fn fmt(&self, f: &mut Formatter<'_>) -> Result {\n"
+        "        Display::fmt(self, f)\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (src / "consumer.rs").write_text(
+        "pub fn build(s: &str) -> Version {\n"
+        "    Version::from(s)\n"
+        "}\n"
+        "pub fn load(s: &str) -> Version {\n"
+        "    parse_version(s)\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    # Homonymous trait call Display::fmt(self, f) inside impl Debug for Error -> INCOMPLETE.
+    fmt_res = discover_related_callers(
+        tmp_path,
+        "fix fmt formatting",
+        ["src/display.rs"],
+        ["src/error.rs"],
+    )
+    assert fmt_res.status == "INCOMPLETE"
+    assert [e.path for e in fmt_res.excerpts] == ["src/error.rs"]
+    assert "ambiguous trait method receiver" in fmt_res.ambiguity
+    assert "ambiguous trait method receiver" in fmt_res.evidence[0].ambiguity
+    assert fmt_res.excerpts[0].incomplete is True
+
+    # Provably matching target type Version::from(s) -> COMPLETE_WITHIN_SCOPE.
+    from_res = discover_related_callers(
+        tmp_path,
+        "fix from conversion",
+        ["src/display.rs"],
+        ["src/consumer.rs"],
+    )
+    assert from_res.status == "COMPLETE_WITHIN_SCOPE"
+    assert "ambiguous trait method receiver" not in from_res.ambiguity
+
+    # Non-homonymous function parse_version(s) -> COMPLETE_WITHIN_SCOPE.
+    fn_res = discover_related_callers(
+        tmp_path,
+        "fix parse_version",
+        ["src/display.rs"],
+        ["src/consumer.rs"],
+    )
+    assert fn_res.status == "COMPLETE_WITHIN_SCOPE"
+    assert "ambiguous trait method receiver" not in fn_res.ambiguity
+
+
+def test_coder_find_local_callers_searches_editable_files_for_same_file_callers(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+    import git
+
+    from aider.coders import Coder
+    from aider.io import InputOutput
+    from aider.models import Model
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("webbrowser.open", Mock())
+    repo = git.Repo.init(tmp_path)
+    with repo.config_writer() as config:
+        config.set_value("user", "name", "Test")
+        config.set_value("user", "email", "test@example.invalid")
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "yajl_parser.c").write_text(
+        "long long yajl_parse_integer(const unsigned char *number, unsigned int length) {\n"
+        "    return (long long)length;\n"
+        "}\n"
+        "int yajl_do_parse(const unsigned char *buf, unsigned int len) {\n"
+        "    long long i = yajl_parse_integer(buf, len);\n"
+        "    return (int)i;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    repo.index.add(["src/yajl_parser.c"])
+    repo.index.commit("initial")
+
+    coder = Coder.create(
+        main_model=Model("gpt-3.5-turbo"),
+        edit_format="diff",
+        fnames=["src/yajl_parser.c"],
+        io=InputOutput(yes=True, pretty=False, fancy_input=False),
+        auto_lint=False,
+        stream=False,
+        map_tokens=0,
+        detect_urls=False,
+        local_callers=True,
+    )
+    excerpts, description, _, _ = coder._find_local_callers(
+        "Fix integer parsing for non-digit input"
+    )
+    assert [e.path for e in excerpts] == ["src/yajl_parser.c"]
+    assert excerpts[0].symbol == "yajl_parse_integer"
+    assert excerpts[0].line == 5
+    assert "yajl_parser.c:yajl_parse_integer" in description

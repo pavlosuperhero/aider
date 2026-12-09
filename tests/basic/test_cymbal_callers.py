@@ -13,6 +13,7 @@ from aider.cymbal_callers import (
     BACKEND_BUILTIN,
     BACKEND_CYMBAL,
     PINNED_CYMBAL_VERSION,
+    BoundedWindow,
     CallerEvidenceItem,
     CallerLookupResult,
     CommandResult,
@@ -440,13 +441,21 @@ def test_robust_path_normalization_and_large_file_bounded_window(tmp_path):
     assert big_file.stat().st_size > 131_072
 
     win = read_bounded_window(project, "big.py", 2500, context_lines=1, max_chars=700)
-    assert win is not None
-    start_line, snippet, center_text, exists, truncated = win
-    assert exists is True
-    assert truncated is False
-    assert start_line == 2499
-    assert center_text == "result = parse(payload)"
-    assert "result = parse(payload)" in snippet
+    assert isinstance(win, BoundedWindow)
+    assert win.line_exists is True
+    assert win.truncated is False
+    assert win.hit_scan_cap is False
+    assert win.start_line == 2499
+    assert win.call_line_text == "result = parse(payload)"
+    assert "result = parse(payload)" in win.text
+
+    # Reading past max_scan_bytes preserves hit_scan_cap=True instead of looking like EOF.
+    capped = read_bounded_window(
+        project, "big.py", 2500, context_lines=1, max_chars=700, max_scan_bytes=1024
+    )
+    assert isinstance(capped, BoundedWindow)
+    assert capped.line_exists is False
+    assert capped.hit_scan_cap is True
 
 
 def test_conservative_stale_alias_and_duplicate_ambiguity(tmp_path):
@@ -502,7 +511,8 @@ def test_conservative_stale_alias_and_duplicate_ambiguity(tmp_path):
     # Uses fresh disk text rather than stale Cymbal snippet.
     assert "return p(v)" in result.excerpts[0].code
 
-    # 2. Out-of-range line past EOF on disk records stale index and does not fabricate code.
+    # 2. Out-of-range line past EOF on disk records stale index, does not fabricate code,
+    # and reports INCOMPLETE (not NO_EVIDENCE) because a reported caller could not be inspected.
     runner_eof = FakeCymbalRunner(
         refs={
             "parse": {
@@ -521,7 +531,7 @@ def test_conservative_stale_alias_and_duplicate_ambiguity(tmp_path):
         backend=BACKEND_CYMBAL,
         runner=runner_eof,
     )
-    assert eof_result.status == "NO_EVIDENCE"
+    assert eof_result.status == "INCOMPLETE"
     assert eof_result.excerpts == ()
     assert "stale index" in eof_result.ambiguity
     assert any("out-of-range" in d for d in eof_result.diagnostics)
@@ -1151,3 +1161,1218 @@ def test_pinned_v0_18_0_cymbal_smoke(tmp_path):
     assert isinstance(changed_dirty.entries, tuple)
     assert "api.py" in changed_dirty.changed_files
     assert any(e.path == "api.py" and e.symbol == "parse" for e in changed_dirty.entries)
+
+
+def test_c_cpp_editable_target_extraction_and_regex_fallback(tmp_path, monkeypatch):
+    import aider.cymbal_callers as cc
+
+    (tmp_path / "parser.c").write_text(
+        "static int ini_parse_stream(ini_reader reader, void *user);\n"
+        "long long yajl_parse_integer(const unsigned char *number, unsigned int length) {\n"
+        "    return (long long)length;\n"
+        "}\n"
+        "int redisReaderGetReply(redisReader *r, void **reply) {\n"
+        "    return 0;\n"
+        "}\n"
+        "static int ini_parse_stream(ini_reader reader, void *user) {\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.c").write_text(
+        "long long handle(const unsigned char *buf, unsigned int n) {\n"
+        "    return yajl_parse_integer(buf, n);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "service.cpp").write_text(
+        "class Engine {\n"
+        "public:\n"
+        "    int decode(const char *s) { return 1; }\n"
+        "};\n"
+        "int Engine::finish(int code) {\n"
+        "    return code;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "main.cpp").write_text(
+        "int run(Engine &e) {\n"
+        "    return e.finish(e.decode(\"ok\"));\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    # 1. Tree-sitter + Cymbal lookup discovers C targets without false duplicate from prototype.
+    runner = FakeCymbalRunner(
+        refs={
+            "yajl_parse_integer": {
+                "definitions": [{"file": "parser.c", "line": 2, "name": "yajl_parse_integer"}],
+                "references": [
+                    {
+                        "file": "consumer.c",
+                        "line": 2,
+                        "kind": "call",
+                        "snippet": "    return yajl_parse_integer(buf, n);",
+                    }
+                ],
+            },
+            "redisReaderGetReply": {"references": []},
+            "ini_parse_stream": {"references": []},
+        },
+        impact={
+            "yajl_parse_integer": {"direct_callers": []},
+            "redisReaderGetReply": {"direct_callers": []},
+            "ini_parse_stream": {"direct_callers": []},
+        },
+    )
+    c_res = find_callers_with_backend(
+        tmp_path,
+        "fix yajl_parse_integer redisReaderGetReply ini_parse_stream",
+        ["parser.c"],
+        ["consumer.c"],
+        backend=BACKEND_CYMBAL,
+        runner=runner,
+    )
+    assert ("parser.c", "yajl_parse_integer") in c_res.definitions
+    assert ("parser.c", "redisReaderGetReply") in c_res.definitions
+    assert ("parser.c", "ini_parse_stream") in c_res.definitions
+    assert "duplicate symbol definition" not in c_res.ambiguity
+    assert [e.path for e in c_res.excerpts] == ["consumer.c"]
+    assert "yajl_parse_integer(buf, n)" in c_res.excerpts[0].code
+
+    # 2. C++ inline and out-of-line methods are extracted as targets.
+    cpp_runner = FakeCymbalRunner(
+        refs={
+            "decode": {"references": []},
+            "finish": {
+                "definitions": [{"file": "service.cpp", "line": 5, "name": "finish"}],
+                "references": [
+                    {
+                        "file": "main.cpp",
+                        "line": 2,
+                        "kind": "call",
+                        "snippet": '    return e.finish(e.decode("ok"));',
+                    }
+                ],
+            },
+        },
+        impact={"decode": {"direct_callers": []}, "finish": {"direct_callers": []}},
+    )
+    cpp_res = find_callers_with_backend(
+        tmp_path,
+        "fix decode and finish",
+        ["service.cpp"],
+        ["main.cpp"],
+        backend=BACKEND_CYMBAL,
+        runner=cpp_runner,
+    )
+    assert ("service.cpp", "decode") in cpp_res.definitions
+    assert ("service.cpp", "finish") in cpp_res.definitions
+    assert [e.path for e in cpp_res.excerpts] == ["main.cpp"]
+
+    # 3. Regex fallback works when tree-sitter extraction is unavailable.
+    monkeypatch.setattr(cc, "_extract_c_cpp_ts_targets", lambda path, source, words: [])
+    c_src = (tmp_path / "parser.c").read_text(encoding="utf-8")
+    fallback_defs = cc._extract_generic_targets(
+        "parser.c",
+        c_src,
+        {"yajl_parse_integer", "redisReaderGetReply", "ini_parse_stream"},
+    )
+    assert {d.symbol for d in fallback_defs} == {
+        "yajl_parse_integer",
+        "redisReaderGetReply",
+        "ini_parse_stream",
+    }
+
+
+def test_per_symbol_not_found_isolated_while_other_errors_propagate(tmp_path):
+    (tmp_path / "api.py").write_text(
+        "def missing_helper(x):\n    return x\n\ndef parse_value(x):\n    return int(x)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.py").write_text(
+        "from api import parse_value\n\ndef run(raw):\n    return parse_value(raw) + 1\n",
+        encoding="utf-8",
+    )
+
+    # 1. Non-zero exit with "Symbol not found" for one symbol continues querying the second.
+    runner_isolated = FakeCymbalRunner(
+        refs={
+            "missing_helper": CommandResult(
+                argv=("cymbal", "refs", "--json", "--no-federate", "missing_helper"),
+                returncode=1,
+                stdout=b"",
+                stderr=b"error: Symbol Not Found: missing_helper\n",
+            ),
+            "parse_value": {
+                "definitions": [{"file": "api.py", "line": 4, "name": "parse_value"}],
+                "references": [
+                    {
+                        "file": "consumer.py",
+                        "line": 4,
+                        "kind": "call",
+                        "snippet": "    return parse_value(raw) + 1",
+                    }
+                ],
+            },
+        },
+        impact={
+            "missing_helper": {"error": "symbol not found in index"},
+            "parse_value": {"direct_callers": []},
+        },
+    )
+    res = find_callers_with_backend(
+        tmp_path,
+        "fix missing_helper and parse_value",
+        ["api.py"],
+        ["consumer.py"],
+        backend=BACKEND_CYMBAL,
+        runner=runner_isolated,
+    )
+    assert [e.path for e in res.excerpts] == ["consumer.py"]
+    assert res.excerpts[0].symbol == "parse_value"
+    assert any("symbol not found (missing_helper)" in d for d in res.diagnostics)
+
+    # 2. Other CymbalExecutionError (not symbol-not-found) MUST still propagate loudly.
+    runner_exec_err = FakeCymbalRunner(
+        refs={
+            "missing_helper": CommandResult(
+                argv=("cymbal", "refs", "--json", "--no-federate", "missing_helper"),
+                returncode=2,
+                stdout=b"",
+                stderr=b"fatal: index database corrupted\n",
+            ),
+            "parse_value": {"references": []},
+        },
+        impact={"missing_helper": {"direct_callers": []}, "parse_value": {"direct_callers": []}},
+    )
+    with pytest.raises(CymbalExecutionError, match="corrupted"):
+        find_callers_with_backend(
+            tmp_path,
+            "fix missing_helper and parse_value",
+            ["api.py"],
+            ["consumer.py"],
+            backend=BACKEND_CYMBAL,
+            runner=runner_exec_err,
+        )
+
+    # 3. Protocol/timeout/version errors continue propagating loudly.
+    runner_proto = FakeCymbalRunner(refs={"missing_helper": b"{bad json"})
+    with pytest.raises(CymbalProtocolError):
+        find_callers_with_backend(
+            tmp_path,
+            "fix missing_helper and parse_value",
+            ["api.py"],
+            ["consumer.py"],
+            backend=BACKEND_CYMBAL,
+            runner=runner_proto,
+        )
+
+
+def test_builtin_backend_large_file_skip_marks_lookup_result_incomplete(tmp_path):
+    (tmp_path / "api.py").write_text(
+        "def normalize_code(raw):\n    return raw.strip().upper()\n",
+        encoding="utf-8",
+    )
+    padding = "\n".join(f"# pad {i:04d} " + ("x" * 64) for i in range(2200))
+    (tmp_path / "consumer.py").write_text(
+        f"from api import normalize_code\n{padding}\nval = normalize_code('a')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_smoke.py").write_text(
+        "from api import normalize_code\nassert normalize_code(' a ') == 'A'\n",
+        encoding="utf-8",
+    )
+
+    res = find_callers_with_backend(
+        tmp_path,
+        "fix normalize_code",
+        ["api.py"],
+        ["consumer.py", "test_smoke.py"],
+        backend=BACKEND_BUILTIN,
+    )
+    assert res.status == "INCOMPLETE"
+    assert [e.path for e in res.excerpts] == ["test_smoke.py"]
+    assert res.excerpts[0].incomplete is True
+    assert any("128 KiB" in note for note in res.truncation)
+
+
+def test_cymbal_scan_cap_candidate_is_incomplete_not_stale_or_128kib(tmp_path):
+    (tmp_path / "parser.cpp").write_text(
+        "int parse_value(int input) {\n    return input + 1;\n}\n",
+        encoding="utf-8",
+    )
+    padding_lines = [f"// padding {i:04d} " + ("x" * 64) for i in range(60)]
+    call_line = len(padding_lines) + 2
+    (tmp_path / "consumer.cpp").write_text(
+        "\n".join(padding_lines)
+        + "\nint handle(int v) {\n    return parse_value(v);\n}\n",
+        encoding="utf-8",
+    )
+
+    runner = FakeCymbalRunner(
+        refs={
+            "parse_value": {
+                "definitions": [{"file": "parser.cpp", "line": 1, "name": "parse_value"}],
+                "references": [
+                    {
+                        "file": "consumer.cpp",
+                        "line": call_line,
+                        "kind": "call",
+                        "snippet": "    return parse_value(v);",
+                    }
+                ],
+            }
+        },
+        impact={"parse_value": {"direct_callers": []}},
+        changed={"changed": [], "stale": False},
+        show={
+            f"consumer.cpp:{call_line}": {
+                "file": "consumer.cpp",
+                "start_line": call_line,
+                "end_line": call_line,
+                "lines": [{"line": call_line, "content": "    return parse_value(v);"}],
+            }
+        },
+    )
+    cfg = CymbalConfig(enforce_pinned_version=False, max_scan_bytes=2048)
+    report = CymbalEvidenceReport()
+    res = find_callers_with_backend(
+        tmp_path,
+        "fix parse_value",
+        ["parser.cpp"],
+        ["consumer.cpp"],
+        backend=BACKEND_CYMBAL,
+        cymbal_config=cfg,
+        runner=runner,
+        report=report,
+    )
+    assert res.status == "INCOMPLETE"
+    assert res.status != "NO_EVIDENCE"
+    assert res.excerpts == ()
+    assert report.skipped_large == 1
+    assert "stale index" not in res.ambiguity
+    assert any("scan limit (>2 KiB)" in note for note in res.truncation)
+    assert not any("128 KiB" in note for note in res.truncation)
+
+    # CymbalClient.show hitting max_scan_bytes marks truncated, NOT stale index.
+    client = CymbalClient(cfg, runner=runner)
+    show_res = client.show(tmp_path, f"consumer.cpp:{call_line}", verify_disk=True)
+    assert show_res.truncated is True
+    assert show_res.stale is False
+    assert len(show_res.slices) == 1
+    assert show_res.slices[0].truncated is True
+    assert show_res.slices[0].stale is False
+    assert "stale index" not in show_res.slices[0].ambiguity
+    assert any("scan limit (>2 KiB)" in d for d in show_res.diagnostics)
+
+
+def test_cymbal_binary_unreadable_candidate_and_oversized_editable_are_incomplete(tmp_path):
+    (tmp_path / "api.py").write_text("def parse_value(x):\n    return x\n", encoding="utf-8")
+    (tmp_path / "binary_caller.py").write_bytes(b"from api import parse_value\n\x00parse_value(1)\n")
+
+    runner = FakeCymbalRunner(
+        refs={
+            "parse_value": {
+                "definitions": [{"file": "api.py", "line": 1, "name": "parse_value"}],
+                "references": [{"file": "binary_caller.py", "line": 2, "kind": "call"}],
+            }
+        },
+        impact={"parse_value": {"direct_callers": []}},
+        changed={"changed": [], "stale": False},
+    )
+    res_bin = find_callers_with_backend(
+        tmp_path,
+        "fix parse_value",
+        ["api.py"],
+        ["binary_caller.py"],
+        backend=BACKEND_CYMBAL,
+        runner=runner,
+    )
+    assert res_bin.status == "INCOMPLETE"
+    assert res_bin.excerpts == ()
+    assert "unreadable or binary candidate file omitted" in res_bin.truncation
+    assert any("unreadable or binary caller" in d for d in res_bin.diagnostics)
+
+    # Oversized editable source file (> max_scan_bytes) yields INCOMPLETE, not NO_EVIDENCE.
+    big_editable = tmp_path / "big_api.cpp"
+    big_editable.write_text(
+        ("// pad " + ("a" * 80) + "\n") * 50 + "int parse_value(int x) { return x; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.cpp").write_text("int run() { return parse_value(1); }\n", encoding="utf-8")
+    cfg = CymbalConfig(enforce_pinned_version=False, max_scan_bytes=1024)
+    ed_report = CymbalEvidenceReport()
+    res_big_ed = find_callers_with_backend(
+        tmp_path,
+        "fix parse_value",
+        ["big_api.cpp"],
+        ["consumer.cpp"],
+        backend=BACKEND_CYMBAL,
+        cymbal_config=cfg,
+        runner=FakeCymbalRunner(),
+        report=ed_report,
+    )
+    assert res_big_ed.status == "INCOMPLETE"
+    assert res_big_ed.excerpts == ()
+    assert ed_report.skipped_large == 1
+    assert any("editable file exceeded scan limit (>1 KiB)" in note for note in res_big_ed.truncation)
+    assert not any("128 KiB" in note for note in res_big_ed.truncation)
+
+    # Binary editable code file yields INCOMPLETE, whereas binary non-code asset does not.
+    (tmp_path / "broken_api.py").write_bytes(b"def parse_value(x):\n\x00return x\n")
+    res_bin_ed = find_callers_with_backend(
+        tmp_path,
+        "fix parse_value",
+        ["broken_api.py"],
+        ["consumer.cpp"],
+        backend=BACKEND_CYMBAL,
+        runner=FakeCymbalRunner(),
+    )
+    assert res_bin_ed.status == "INCOMPLETE"
+    assert "unreadable or binary editable file omitted" in res_bin_ed.truncation
+
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00" + (b"x" * 2048))
+    empty_runner = FakeCymbalRunner(
+        refs={"parse_value": {"references": []}},
+        impact={"parse_value": {"direct_callers": []}},
+        changed={"changed": [], "stale": False},
+    )
+    res_asset = find_callers_with_backend(
+        tmp_path,
+        "fix parse_value",
+        ["api.py", "logo.png"],
+        ["consumer.cpp"],
+        backend=BACKEND_CYMBAL,
+        cymbal_config=cfg,
+        runner=empty_runner,
+    )
+    assert res_asset.status == "NO_EVIDENCE"
+
+
+def test_auto_mode_propagates_cymbal_skipped_large_and_truncation(tmp_path):
+    (tmp_path / "parser.cpp").write_text(
+        "int parse_value(int input) {\n    return input + 1;\n}\n",
+        encoding="utf-8",
+    )
+    padding_lines = [f"// pad {i:04d} " + ("z" * 64) for i in range(60)]
+    call_line = len(padding_lines) + 2
+    (tmp_path / "consumer.cpp").write_text(
+        "\n".join(padding_lines)
+        + "\nint handle(int v) {\n    return parse_value(v);\n}\n",
+        encoding="utf-8",
+    )
+
+    runner = FakeCymbalRunner(
+        refs={
+            "parse_value": {
+                "definitions": [{"file": "parser.cpp", "line": 1, "name": "parse_value"}],
+                "references": [{"file": "consumer.cpp", "line": call_line, "kind": "call"}],
+            }
+        },
+        impact={"parse_value": {"direct_callers": []}},
+        changed={"changed": [], "stale": False},
+    )
+    cfg = CymbalConfig(enforce_pinned_version=False, max_scan_bytes=2048)
+    report = CymbalEvidenceReport()
+    res = find_callers_with_backend(
+        tmp_path,
+        "fix parse_value",
+        ["parser.cpp"],
+        ["consumer.cpp"],
+        backend=BACKEND_AUTO,
+        cymbal_config=cfg,
+        runner=runner,
+        report=report,
+    )
+    assert res.source == BACKEND_CYMBAL
+    assert res.fallback_used is False
+    assert res.status == "INCOMPLETE"
+    assert report.skipped_large == 1
+    assert "consumer.cpp" in report._skipped_large_paths
+    assert any("scan limit (>2 KiB)" in note for note in res.truncation)
+    assert not any("128 KiB" in note for note in res.truncation)
+
+
+def test_c_cpp_target_extraction_declaration_rules_ts_and_regex(monkeypatch):
+    import aider.cymbal_callers as cc
+
+    c_decls_only = (
+        "extern int parse_value(int input);\n"
+        "int helper(int x);\n"
+    )
+    cpp_decls_only = (
+        "extern int parse_value(int input);\n"
+        "int helper(int x);\n"
+        "class Engine {\n"
+        "public:\n"
+        "    int unbacked_method(int x);\n"
+        "};\n"
+    )
+    cpp_with_defs = (
+        "extern int parse_value(int input);\n"
+        "int helper(int x);\n"
+        "int *ptr_func(int x) { return nullptr; }\n"
+        "class Engine {\n"
+        "public:\n"
+        "    int unbacked_method(int x);\n"
+        "    int inline_method(int x) {\n"
+        "        extern int block_extern(int y);\n"
+        "        return block_extern(x);\n"
+        "    }\n"
+        "};\n"
+        "int Engine::out_of_line(int x) { return x; }\n"
+    )
+    header_h = (
+        "extern int parse_value(int input);\n"
+        "int helper(int x);\n"
+        "static inline int helper(int x) { return x + 1; }\n"
+        "class Widget {\n"
+        "public:\n"
+        "    int render(int w);\n"
+        "};\n"
+    )
+    header_hpp = (
+        "extern int parse_value(int input);\n"
+        "int helper(int x);\n"
+        "inline int helper(int x) {\n"
+        "    extern int block_extern(int y);\n"
+        "    return block_extern(x);\n"
+        "}\n"
+        "class Widget {\n"
+        "public:\n"
+        "    int render(int w);\n"
+        "    int draw(int w) {\n"
+        "        extern int nested_extern(int z);\n"
+        "        return nested_extern(w);\n"
+        "    }\n"
+        "};\n"
+    )
+
+    words_decl = {"parse_value", "helper", "unbacked_method"}
+    words_all = {
+        "parse_value",
+        "helper",
+        "ptr_func",
+        "unbacked_method",
+        "inline_method",
+        "block_extern",
+        "out_of_line",
+        "render",
+        "draw",
+        "nested_extern",
+    }
+
+    for mode in ("tree_sitter", "regex_fallback"):
+        if mode == "regex_fallback":
+            monkeypatch.setattr(cc, "_extract_c_cpp_ts_targets", lambda path, source, words: [])
+
+        # Non-header .c and .cpp MUST NOT extract unbacked extern / forward / method declarations.
+        assert cc._extract_c_cpp_targets("mod.c", c_decls_only, words_decl) == []
+        assert cc._extract_c_cpp_targets("mod.cpp", cpp_decls_only, words_decl) == []
+
+        cpp_targets = cc._extract_c_cpp_targets("mod.cpp", cpp_with_defs, words_all)
+        assert {t.symbol for t in cpp_targets} == {"ptr_func", "inline_method", "out_of_line"}
+
+        # Headers .h and .hpp keep prototypes, externs, inline defs, and class method declarations,
+        # preferring definitions over prototypes and excluding block-scoped externs in .hpp bodies.
+        h_targets = cc._extract_c_cpp_targets("api.h", header_h, words_all)
+        h_by_sym = {t.symbol: t for t in h_targets}
+        assert set(h_by_sym) == {"parse_value", "helper", "render"}
+        assert h_by_sym["helper"].line == 3  # definition preferred over line-2 prototype
+
+        hpp_targets = cc._extract_c_cpp_targets("api.hpp", header_hpp, words_all)
+        hpp_by_sym = {t.symbol: t for t in hpp_targets}
+        assert set(hpp_by_sym) == {"parse_value", "helper", "render", "draw"}
+        assert hpp_by_sym["helper"].line == 3  # definition preferred over line-2 prototype
+        assert "block_extern" not in hpp_by_sym
+        assert "nested_extern" not in hpp_by_sym
+
+
+@pytest.mark.parametrize(
+    "ambiguity_note",
+    [
+        "ambiguous symbol binding",
+        "duplicate symbol definition",
+        "ambiguous method receiver",
+        "stale index",
+    ],
+)
+def test_cymbal_zero_excerpts_with_ambiguity_is_incomplete(ambiguity_note):
+    report = CymbalEvidenceReport(backend_requested=BACKEND_CYMBAL, backend_used=BACKEND_CYMBAL)
+    report.ambiguity.append(ambiguity_note)
+
+    res = report.to_result(())
+    assert res.status == "INCOMPLETE"
+    assert res.excerpts == ()
+    assert ambiguity_note in res.ambiguity
+
+    clean = CymbalEvidenceReport(
+        backend_requested=BACKEND_CYMBAL, backend_used=BACKEND_CYMBAL
+    ).to_result(())
+    assert clean.status == "NO_EVIDENCE"
+
+
+def test_cymbal_callers_imports_only_public_local_callers_contract():
+    import ast
+
+    cymbal_path = Path(__file__).resolve().parents[2] / "aider" / "cymbal_callers.py"
+    tree = ast.parse(cymbal_path.read_text(encoding="utf-8"))
+
+    imported_from_local_callers: list[str] = []
+    private_imports: list[str] = []
+    local_callers_aliases: set[str] = set()
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "aider.local_callers":
+            for alias in node.names:
+                imported_from_local_callers.append(alias.name)
+                if alias.name.startswith("_"):
+                    private_imports.append(alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "aider.local_callers":
+                    local_callers_aliases.add(alias.asname or "aider")
+
+    assert imported_from_local_callers, "expected public imports from aider.local_callers"
+    assert private_imports == [], (
+        "aider/cymbal_callers.py must not import private local_callers internals: "
+        f"{private_imports}"
+    )
+
+    if local_callers_aliases:
+        private_attrs = [
+            node.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in local_callers_aliases
+            and node.attr.startswith("_")
+        ]
+        assert private_attrs == []
+
+
+def test_cymbal_same_file_callers_parity_and_cross_file_ranking(tmp_path):
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    yajl_lines = [
+        "static long long yajl_parse_integer(const unsigned char *number, unsigned int length);",
+        "",
+        "/* parser helper */",
+        "long long yajl_parse_integer(const unsigned char *number, unsigned int length) {",
+        "    return (long long)length;",
+        "}",
+        *[f"/* padding {i} */" for i in range(7, 18)],
+        "long long yajl_do_parse(const unsigned char *buf, unsigned int len) {",
+        "    long long v = 0;",
+        "    v = yajl_parse_integer(buf, len);",
+        "    return v;",
+        "}",
+    ]
+    (src_dir / "yajl_parser.c").write_text("\n".join(yajl_lines) + "\n", encoding="utf-8")
+    (src_dir / "zzz_external.c").write_text(
+        "long long parse_ext(const unsigned char *b, unsigned int n) {\n"
+        "    return yajl_parse_integer(b, n);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    # 1. Same-file caller returned while prototype (line 1) and definition (line 4) are skipped.
+    same_file_runner = FakeCymbalRunner(
+        refs={
+            "yajl_parse_integer": {
+                "definitions": [
+                    {"file": "src/yajl_parser.c", "line": 4, "name": "yajl_parse_integer"}
+                ],
+                "references": [
+                    {
+                        "file": "src/yajl_parser.c",
+                        "line": 1,
+                        "kind": "reference",
+                        "snippet": yajl_lines[0],
+                    },
+                    {
+                        "file": "src/yajl_parser.c",
+                        "line": 4,
+                        "kind": "reference",
+                        "snippet": yajl_lines[3],
+                    },
+                    {
+                        "file": "src/yajl_parser.c",
+                        "line": 20,
+                        "kind": "call",
+                        "snippet": "    v = yajl_parse_integer(buf, len);",
+                    },
+                ],
+            }
+        },
+        impact={"yajl_parse_integer": {"direct_callers": []}},
+    )
+    same_only = find_callers_with_backend(
+        tmp_path,
+        "fix yajl_parse_integer",
+        ["src/yajl_parser.c"],
+        [],
+        backend=BACKEND_CYMBAL,
+        runner=same_file_runner,
+    )
+    assert same_only.status == "COMPLETE_WITHIN_SCOPE"
+    assert len(same_only.excerpts) == 1
+    assert same_only.excerpts[0].path == "src/yajl_parser.c"
+    assert same_only.excerpts[0].line == 20
+    assert "v = yajl_parse_integer(buf, len);" in same_only.excerpts[0].code
+
+    # 2. Cross-file caller ranks strictly ahead of same-file caller (even when lexically later).
+    both_runner = FakeCymbalRunner(
+        refs={
+            "yajl_parse_integer": {
+                "definitions": [
+                    {"file": "src/yajl_parser.c", "line": 4, "name": "yajl_parse_integer"}
+                ],
+                "references": [
+                    {
+                        "file": "src/yajl_parser.c",
+                        "line": 4,
+                        "kind": "reference",
+                        "snippet": yajl_lines[3],
+                    },
+                    {
+                        "file": "src/yajl_parser.c",
+                        "line": 20,
+                        "kind": "call",
+                        "snippet": "    v = yajl_parse_integer(buf, len);",
+                    },
+                    {
+                        "file": "src/zzz_external.c",
+                        "line": 2,
+                        "kind": "call",
+                        "snippet": "    return yajl_parse_integer(b, n);",
+                    },
+                ],
+            }
+        },
+        impact={"yajl_parse_integer": {"direct_callers": []}},
+    )
+    ranked = find_callers_with_backend(
+        tmp_path,
+        "fix yajl_parse_integer",
+        ["src/yajl_parser.c"],
+        ["src/zzz_external.c"],
+        backend=BACKEND_CYMBAL,
+        max_files=2,
+        runner=both_runner,
+    )
+    assert [e.path for e in ranked.excerpts] == ["src/zzz_external.c", "src/yajl_parser.c"]
+
+    capped = find_callers_with_backend(
+        tmp_path,
+        "fix yajl_parse_integer",
+        ["src/yajl_parser.c"],
+        ["src/zzz_external.c"],
+        backend=BACKEND_CYMBAL,
+        max_files=1,
+        runner=both_runner,
+    )
+    assert [e.path for e in capped.excerpts] == ["src/zzz_external.c"]
+
+    # 3. Recursive self-call inside target's own body is skipped; sibling caller is returned.
+    (tmp_path / "algo.py").write_text(
+        "def compute(n):\n"
+        "    if n <= 1:\n"
+        "        return 1\n"
+        "    return n * compute(n - 1)\n"
+        "\n"
+        "def run(x):\n"
+        "    return compute(x) + 1\n",
+        encoding="utf-8",
+    )
+    py_runner = FakeCymbalRunner(
+        refs={
+            "compute": {
+                "definitions": [{"file": "algo.py", "line": 1, "name": "compute"}],
+                "references": [
+                    {"file": "algo.py", "line": 1, "kind": "reference"},
+                    {"file": "algo.py", "line": 4, "kind": "call"},
+                    {
+                        "file": "algo.py",
+                        "line": 7,
+                        "kind": "call",
+                        "snippet": "    return compute(x) + 1",
+                    },
+                ],
+            }
+        },
+        impact={"compute": {"direct_callers": []}},
+    )
+    py_res = find_callers_with_backend(
+        tmp_path,
+        "fix compute",
+        ["algo.py"],
+        ["algo.py"],
+        backend=BACKEND_CYMBAL,
+        runner=py_runner,
+    )
+    assert len(py_res.excerpts) == 1
+    assert py_res.excerpts[0].path == "algo.py"
+    assert py_res.excerpts[0].line == 7
+    assert "return compute(x) + 1" in py_res.excerpts[0].code
+
+
+def test_cymbal_vague_prompt_target_seeding_parity_and_c_decl_safety(tmp_path):
+    import aider.cymbal_callers as cc
+
+    # 1. Python vague prompt omitting exact function name seeds target via tiered selection.
+    (tmp_path / "api.py").write_text(
+        "def parse_payload(raw):\n    return int(raw)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.py").write_text(
+        "from api import parse_payload\n\ndef handle(x):\n    return parse_payload(x)\n",
+        encoding="utf-8",
+    )
+    py_runner = FakeCymbalRunner(
+        refs={
+            "parse_payload": {
+                "definitions": [{"file": "api.py", "line": 1, "name": "parse_payload"}],
+                "references": [
+                    {
+                        "file": "consumer.py",
+                        "line": 4,
+                        "kind": "call",
+                        "snippet": "    return parse_payload(x)",
+                    }
+                ],
+            }
+        },
+        impact={"parse_payload": {"direct_callers": []}},
+    )
+    # 1a. Generic/unrelated prompt with zero lexical or sub-token overlap attaches NO callers.
+    py_unrelated = find_callers_with_backend(
+        tmp_path,
+        "fix the bug",
+        ["api.py"],
+        ["consumer.py"],
+        backend=BACKEND_CYMBAL,
+        runner=py_runner,
+    )
+    assert py_unrelated.definitions == ()
+    assert py_unrelated.excerpts == ()
+    assert py_unrelated.status == "NO_EVIDENCE"
+
+    # 1b. Python vague prompt with domain sub-token overlap seeds target via Tier 2.
+    py_vague = find_callers_with_backend(
+        tmp_path,
+        "fix payload validation",
+        ["api.py"],
+        ["consumer.py"],
+        backend=BACKEND_CYMBAL,
+        runner=py_runner,
+    )
+    assert ("api.py", "parse_payload") in py_vague.definitions
+    assert [e.path for e in py_vague.excerpts] == ["consumer.py"]
+
+    # 2. C subtoken prompt omitting exact function name selects matching C definition only.
+    (tmp_path / "parser.c").write_text(
+        "void yajl_free_state(void *p) {\n"
+        "    (void)p;\n"
+        "}\n"
+        "long long yajl_parse_integer(const unsigned char *num, unsigned int len) {\n"
+        "    return (long long)len;\n"
+        "}\n"
+        "long long yajl_do_parse(const unsigned char *buf, unsigned int n) {\n"
+        "    return yajl_parse_integer(buf, n);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    c_runner = FakeCymbalRunner(
+        refs={
+            "yajl_parse_integer": {
+                "definitions": [{"file": "parser.c", "line": 4, "name": "yajl_parse_integer"}],
+                "references": [
+                    {
+                        "file": "parser.c",
+                        "line": 8,
+                        "kind": "call",
+                        "snippet": "    return yajl_parse_integer(buf, n);",
+                    }
+                ],
+            }
+        },
+        impact={"yajl_parse_integer": {"direct_callers": []}},
+    )
+    c_vague = find_callers_with_backend(
+        tmp_path,
+        "fix negative integer overflow",
+        ["parser.c"],
+        [],
+        backend=BACKEND_CYMBAL,
+        runner=c_runner,
+    )
+    assert c_vague.definitions == (("parser.c", "yajl_parse_integer"),)
+    assert len(c_vague.excerpts) == 1
+    assert c_vague.excerpts[0].path == "parser.c"
+    assert c_vague.excerpts[0].line == 8
+
+    # 3. Non-header .c file with ONLY unbacked extern/forward declarations still yields [].
+    (tmp_path / "decls_only.c").write_text(
+        "extern int parse_value(int input);\nint helper(int x);\n",
+        encoding="utf-8",
+    )
+    extracted, _ = cc._extract_editable_targets(
+        tmp_path,
+        ["decls_only.c"],
+        {"fix", "the", "bug"},
+        max_scan_bytes=65536,
+    )
+    assert extracted == {}
+    decls_res = find_callers_with_backend(
+        tmp_path,
+        "fix the bug",
+        ["decls_only.c"],
+        ["consumer.py"],
+        backend=BACKEND_CYMBAL,
+        runner=FakeCymbalRunner(),
+    )
+    assert decls_res.definitions == ()
+    assert decls_res.excerpts == ()
+    assert decls_res.status == "NO_EVIDENCE"
+
+
+def test_fallback_caller_finder_auto_mode_authoritative_cymbal_vs_error_fallback(tmp_path):
+    from aider.cymbal_callers import FallbackCallerFinder
+
+    _write_basic_repo(tmp_path)
+
+    # Explicit docstring contract for `auto` mode.
+    doc = (FallbackCallerFinder.__doc__ or "").lower()
+    assert "auto" in doc
+    assert "authoritative" in doc
+
+    class SpyBuiltinFinder:
+        def __init__(self):
+            self.calls = 0
+            self._inner = ReportingCompositeCallerFinder()
+
+        def supports(self, path: str) -> bool:
+            return self._inner.supports(path)
+
+        def find_callers(self, *args, **kwargs):
+            self.calls += 1
+            return self._inner.find_callers(*args, **kwargs)
+
+    # 1. Successful empty Cymbal result (NO_EVIDENCE) is authoritative; no silent builtin union.
+    empty_runner = FakeCymbalRunner(
+        refs={"parse": {"definitions": [{"file": "api.py", "line": 1}], "references": []}},
+        impact={"parse": {"direct_callers": []}},
+    )
+    spy_empty = SpyBuiltinFinder()
+    finder_empty = FallbackCallerFinder(
+        backend=BACKEND_AUTO,
+        cymbal_finder=CymbalCallerFinder(runner=empty_runner),
+        builtin_finder=spy_empty,
+    )
+    res_empty = finder_empty.lookup(tmp_path, "fix parse", ["api.py"], ["consumer.py"])
+    assert res_empty.source == BACKEND_CYMBAL
+    assert res_empty.fallback_used is False
+    assert res_empty.status == "NO_EVIDENCE"
+    assert res_empty.excerpts == ()
+    assert spy_empty.calls == 0
+
+    # 2. Successful impaired Cymbal result (INCOMPLETE) is authoritative; no silent builtin union.
+    stale_runner = FakeCymbalRunner(
+        refs={
+            "parse": {
+                "definitions": [{"file": "api.py", "line": 1}],
+                "references": [],
+                "stale": True,
+            }
+        },
+        impact={"parse": {"direct_callers": []}},
+    )
+    spy_incomplete = SpyBuiltinFinder()
+    finder_incomplete = FallbackCallerFinder(
+        backend=BACKEND_AUTO,
+        cymbal_finder=CymbalCallerFinder(runner=stale_runner),
+        builtin_finder=spy_incomplete,
+    )
+    res_incomplete = finder_incomplete.lookup(tmp_path, "fix parse", ["api.py"], ["consumer.py"])
+    assert res_incomplete.source == BACKEND_CYMBAL
+    assert res_incomplete.fallback_used is False
+    assert res_incomplete.status == "INCOMPLETE"
+    assert res_incomplete.excerpts == ()
+    assert "stale index" in res_incomplete.ambiguity
+    assert spy_incomplete.calls == 0
+
+    # 3. CymbalError triggers fallback to builtin with diagnostics.
+    err_runner = FakeCymbalRunner(
+        handler=lambda *args: (_ for _ in ()).throw(CymbalTimeoutError("deadline exceeded"))
+    )
+    spy_fallback = SpyBuiltinFinder()
+    finder_fallback = FallbackCallerFinder(
+        backend=BACKEND_AUTO,
+        cymbal_finder=CymbalCallerFinder(runner=err_runner),
+        builtin_finder=spy_fallback,
+    )
+    res_fallback = finder_fallback.lookup(tmp_path, "fix parse", ["api.py"], ["consumer.py"])
+    assert res_fallback.source == BACKEND_BUILTIN
+    assert res_fallback.fallback_used is True
+    assert res_fallback.status == "COMPLETE_WITHIN_SCOPE"
+    assert [e.path for e in res_fallback.excerpts] == ["consumer.py"]
+    assert spy_fallback.calls == 1
+    assert any("cymbal fallback (timeout)" in d for d in res_fallback.diagnostics)
+
+
+def test_cymbal_extracts_bash_targets_and_extensionless_shebang_scripts(tmp_path):
+    from aider import cymbal_callers as cc
+
+    # 1. .bash file with POSIX, `function`, and hyphenated Bash definitions + sibling caller.
+    bash_dir = tmp_path / "lib" / "bats-core"
+    bash_dir.mkdir(parents=True)
+    (bash_dir / "semaphore.bash").write_text(
+        "bats_semaphore_setup() {\n"
+        "  # don't clobber caller traps\n"
+        "  export BATS_SEMAPHORE_DIR=/tmp/sem\n"
+        "}\n"
+        "\n"
+        "function bats_semaphore_release_wrapper {\n"
+        "  local status=$?\n"
+        "  return \"$status\"\n"
+        "}\n"
+        "\n"
+        "function bats-helper() {\n"
+        "  echo helper\n"
+        "}\n"
+        "\n"
+        "bats_semaphore_run() {\n"
+        "  bats_semaphore_release_wrapper \"$@\"\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    # 2. Extensionless Bash script identified via #!/usr/bin/env bash shebang.
+    libexec = tmp_path / "libexec"
+    libexec.mkdir()
+    (libexec / "rbenv-init").write_text(
+        "#!/usr/bin/env bash\n"
+        "set -e\n"
+        "\n"
+        "rbenv() {\n"
+        "  command rbenv \"$@\"\n"
+        "}\n"
+        "\n"
+        "function detect_shell() {\n"
+        "  echo bash\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    completions = tmp_path / "completions"
+    completions.mkdir()
+    (completions / "rbenv.bash").write_text(
+        "_rbenv() {\n"
+        "  rbenv commands\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    # 3. Non-code assets (binary image, markdown, extensionless plain text) must be ignored.
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00" + (b"x" * 1024))
+    (tmp_path / "README.md").write_text("# Docs\nrbenv() {\n  echo nope\n}\n", encoding="utf-8")
+    (tmp_path / "README").write_text("Plain readme without shebang\n", encoding="utf-8")
+
+    # Direct extraction covers all Bash definition forms including hyphenated names.
+    sem_src = (bash_dir / "semaphore.bash").read_text(encoding="utf-8")
+    bash_defs = cc._extract_generic_targets("lib/bats-core/semaphore.bash", sem_src, None)
+    by_name = {d.symbol: d for d in bash_defs}
+    assert set(by_name) == {
+        "bats_semaphore_setup",
+        "bats_semaphore_release_wrapper",
+        "bats-helper",
+        "bats_semaphore_run",
+    }
+    assert by_name["bats_semaphore_setup"].line == 1
+    assert by_name["bats_semaphore_setup"].end_line == 4
+    assert by_name["bats_semaphore_release_wrapper"].line == 6
+    assert by_name["bats_semaphore_release_wrapper"].end_line == 9
+
+    # Supported path check recognizes .bash and extensionless shebangs, rejects non-code assets.
+    assert cc._is_supported_editable_code_path("lib/bats-core/semaphore.bash", root=tmp_path)
+    assert cc._is_supported_editable_code_path("libexec/rbenv-init", root=tmp_path)
+    assert not cc._is_supported_editable_code_path("logo.png", root=tmp_path)
+    assert not cc._is_supported_editable_code_path("README.md", root=tmp_path)
+    assert not cc._is_supported_editable_code_path("README", root=tmp_path)
+
+    # End-to-end Cymbal lookup on .bash file under a vague prompt finds the sibling caller.
+    sem_runner = FakeCymbalRunner(
+        refs={
+            "bats_semaphore_release_wrapper": {
+                "definitions": [
+                    {
+                        "file": "lib/bats-core/semaphore.bash",
+                        "line": 6,
+                        "name": "bats_semaphore_release_wrapper",
+                    }
+                ],
+                "references": [
+                    {
+                        "file": "lib/bats-core/semaphore.bash",
+                        "line": 16,
+                        "kind": "call",
+                        "snippet": '  bats_semaphore_release_wrapper "$@"',
+                    }
+                ],
+            }
+        },
+        impact={"bats_semaphore_release_wrapper": {"direct_callers": []}},
+    )
+    # Zero-overlap prompt must not attach arbitrary callers (Precision Gate).
+    unrelated_sem = find_callers_with_backend(
+        tmp_path,
+        "unrelated task",
+        ["lib/bats-core/semaphore.bash"],
+        [],
+        backend=BACKEND_CYMBAL,
+        runner=sem_runner,
+    )
+    assert unrelated_sem.status == "NO_EVIDENCE"
+    assert unrelated_sem.definitions == ()
+    assert unrelated_sem.excerpts == ()
+
+    # End-to-end Cymbal lookup on .bash file under a vague domain prompt finds the sibling caller.
+    sem_res = find_callers_with_backend(
+        tmp_path,
+        "fix semaphore release trap exit status",
+        ["lib/bats-core/semaphore.bash"],
+        [],
+        backend=BACKEND_CYMBAL,
+        runner=sem_runner,
+    )
+    assert ("lib/bats-core/semaphore.bash", "bats_semaphore_release_wrapper") in sem_res.definitions
+    assert len(sem_res.excerpts) == 1
+    assert sem_res.excerpts[0].path == "lib/bats-core/semaphore.bash"
+    assert sem_res.excerpts[0].line == 16
+    assert sem_res.excerpts[0].symbol == "bats_semaphore_release_wrapper"
+
+    # End-to-end Cymbal lookup on extensionless shebang script + non-code assets stays clean.
+    rbenv_runner = FakeCymbalRunner(
+        refs={
+            "rbenv": {
+                "definitions": [{"file": "libexec/rbenv-init", "line": 4, "name": "rbenv"}],
+                "references": [
+                    {
+                        "file": "completions/rbenv.bash",
+                        "line": 2,
+                        "kind": "call",
+                        "snippet": "  rbenv commands",
+                    }
+                ],
+            },
+            "detect_shell": {
+                "definitions": [{"file": "libexec/rbenv-init", "line": 8, "name": "detect_shell"}],
+                "references": [],
+            },
+        },
+        impact={"rbenv": {"direct_callers": []}, "detect_shell": {"direct_callers": []}},
+    )
+    rbenv_res = find_callers_with_backend(
+        tmp_path,
+        "fix rbenv profile output",
+        ["libexec/rbenv-init", "logo.png", "README.md", "README"],
+        ["completions/rbenv.bash"],
+        backend=BACKEND_CYMBAL,
+        runner=rbenv_runner,
+    )
+    assert rbenv_res.status == "COMPLETE_WITHIN_SCOPE"
+    assert rbenv_res.definitions == (("libexec/rbenv-init", "rbenv"),)
+    assert [e.path for e in rbenv_res.excerpts] == ["completions/rbenv.bash"]
+    assert "unreadable or binary editable file omitted" not in rbenv_res.truncation
+
+    # Zero-overlap prompt on extensionless shebang script must NOT attach arbitrary callers.
+    rbenv_unrelated = find_callers_with_backend(
+        tmp_path,
+        "fix auto detection",
+        ["libexec/rbenv-init", "logo.png", "README.md", "README"],
+        ["completions/rbenv.bash"],
+        backend=BACKEND_CYMBAL,
+        runner=rbenv_runner,
+    )
+    assert rbenv_unrelated.status == "NO_EVIDENCE"
+    assert rbenv_unrelated.definitions == ()
+    assert rbenv_unrelated.excerpts == ()
+    assert "unreadable or binary editable file omitted" not in rbenv_unrelated.truncation
+
+    # Sub-token prompt on extensionless shebang script selects only the matching Bash definition.
+    rbenv_subtoken = find_callers_with_backend(
+        tmp_path,
+        "fix shell profile handling",
+        ["libexec/rbenv-init", "logo.png", "README.md", "README"],
+        ["completions/rbenv.bash"],
+        backend=BACKEND_CYMBAL,
+        runner=rbenv_runner,
+    )
+    assert rbenv_subtoken.definitions == (("libexec/rbenv-init", "detect_shell"),)
+    assert "unreadable or binary editable file omitted" not in rbenv_subtoken.truncation
+
+
+def test_cymbal_excludes_c_cpp_macro_names_ts_and_regex_and_lookup(tmp_path, monkeypatch):
+    import aider.cymbal_callers as cc
+
+    header_src = (
+        "#define FMT_ENABLE_IF(...) enable_if_t<(__VA_ARGS__), int> = 0\n"
+        "template <typename T, FMT_ENABLE_IF(sizeof(T) > 0)>\n"
+        "int format_unsigned_sign(T v) { return (int)v; }\n"
+    )
+    (tmp_path / "printf.hpp").write_text(header_src, encoding="utf-8")
+    (tmp_path / "chrono.hpp").write_text(
+        "template <typename T, FMT_ENABLE_IF(sizeof(T) > 1)>\n"
+        "int chrono_helper(T v) { return (int)v; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.cpp").write_text(
+        '#include "printf.hpp"\n'
+        "int run(unsigned x) { return format_unsigned_sign(x); }\n",
+        encoding="utf-8",
+    )
+
+    for mode in ("tree_sitter", "regex_fallback"):
+        with monkeypatch.context() as mp:
+            if mode == "regex_fallback":
+                mp.setattr(cc, "_extract_c_cpp_ts_targets", lambda path, source, words: [])
+            extracted = cc._extract_c_cpp_targets("printf.hpp", header_src, None)
+            symbols = {item.symbol for item in extracted}
+            assert "FMT_ENABLE_IF" not in symbols
+            assert "format_unsigned_sign" in symbols
+
+    runner = FakeCymbalRunner(
+        refs={
+            "format_unsigned_sign": {
+                "definitions": [
+                    {"file": "printf.hpp", "line": 3, "name": "format_unsigned_sign"}
+                ],
+                "references": [
+                    {
+                        "file": "consumer.cpp",
+                        "line": 2,
+                        "kind": "call",
+                        "snippet": "int run(unsigned x) { return format_unsigned_sign(x); }",
+                    }
+                ],
+            },
+            "FMT_ENABLE_IF": {
+                "definitions": [{"file": "printf.hpp", "line": 1, "name": "FMT_ENABLE_IF"}],
+                "references": [{"file": "chrono.hpp", "line": 1, "kind": "call"}],
+            },
+        },
+        impact={"format_unsigned_sign": {"direct_callers": []}},
+    )
+    res = find_callers_with_backend(
+        tmp_path,
+        "fix unsigned sign enable formatting",
+        ["printf.hpp"],
+        ["chrono.hpp", "consumer.cpp"],
+        backend=BACKEND_CYMBAL,
+        runner=runner,
+    )
+    assert all(sym != "FMT_ENABLE_IF" for _, sym in res.definitions)
+    assert ("printf.hpp", "format_unsigned_sign") in res.definitions
+    assert [e.path for e in res.excerpts] == ["consumer.cpp"]
+    assert not any("FMT_ENABLE_IF" in argv for argv, *_ in runner.calls)

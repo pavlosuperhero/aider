@@ -31,33 +31,103 @@ summary, the caller snippets, optional supplementary evidence, and the proposed 
 diff (with no prior conversation history).
 
 Evaluate strictly whether the proposed diff satisfies every caller's \
-contract. Do NOT assume any previous buggy behavior should be preserved; judge \
-only against the task and the callers. Supplementary evidence (such as project \
-facts or read-range excerpts) is auxiliary context only and NEVER substitutes \
-for missing or incomplete caller snippets.
+contract. Judge only against the task and the attached caller snippets; \
+supplementary evidence (such as project facts or read-range excerpts) is \
+auxiliary context only and never replaces missing or incomplete caller snippets.
+
+Evidence sufficiency rule (calibration):
+- Emit `VERDICT: PASS` ONLY when every requirement of the task is either \
+explicitly specified in the task or directly verified by attached caller \
+excerpts that show the relevant arguments and explicitly check, unpack, or \
+branch on the exact return value, sentinel, formatting rule, unit, side \
+effect, or error condition affected by the diff, and your trace verifies every \
+observed caller expectation.
+- `VERDICT: UNKNOWN: <reason>` is REQUIRED whenever ANY of the following holds:
+  (a) the task leaves a sentinel value, formatting rule, unit, specific error \
+code, out-parameter/output side effect, or repository convention unspecified \
+AND attached callers do not explicitly check, unpack, or branch on it (e.g., \
+interpolating the return value or a coarse status check like `rc != 0`, `< 0`, \
+or `errno == 0`—even on early return—without verifying the exact code, sentinel, \
+or out-parameter mutation);
+  (b) the only attached excerpts are minimal smoke tests or declarations that \
+do not exercise the changed edge case;
+  (c) the attached caller excerpts do not inspect the return value, error \
+condition, or relevant arguments of the changed symbol (for example, a bare \
+call with no arguments, a header declaration/prototype only, a call site \
+that omits how the changed behavior is consumed, or a call to an unrelated \
+homonymous method/symbol).
+- Abstain with `VERDICT: UNKNOWN: <reason>` instead of guessing that an \
+arbitrary default satisfies unshown callers to emit `PASS`.
 
 Complete these 4 steps in order:
 1. CALLER_EXPECTS: Quote each caller line and state the exact semantic role of \
 every variable assigned or unpacked from the call, plus how downstream lines use \
-it (element order, types, units, prefixes/formatting, and null/sentinel checks).
+it (element order, types, units, prefixes/formatting, and null/sentinel/error \
+checks). Explicitly note whether the task specifies the exact convention or \
+whether the snippet actually observes, asserts, or branches on the changed \
+edge case, return value, error condition, or relevant arguments.
 2. TRACE_REALISTIC: Pick 1 realistic, standard-format, asymmetric input matching \
-the task and parameter names (never use symmetric placeholders like 'A B' or \
+the task and parameter names (avoid symmetric placeholders like 'A B' or \
 [1, 1]) and 1 edge case. Trace the EXACT changed behavior in the proposed diff \
-line by line to compute its literal return value, then substitute that return \
-value into the caller's exact variable names AND evaluate the caller's final \
-output expression.
-3. MISMATCH_CHECK: Verify that every variable bound in the caller actually holds \
-what its variable name and downstream expression require (e.g., unpacked items \
-are not swapped, numeric values use the caller's expected unit, types and \
-null/sentinel checks match, and the caller's final output is valid).
+line by line to compute its literal return value and error/side-effect state, \
+then substitute that result into the caller's exact variable names AND evaluate \
+the caller's final output expression.
+3. MISMATCH_CHECK: Verify every bound caller variable matches its downstream \
+use (unpack order, unit, types, null/sentinel/error checks, final output). If \
+a sentinel, formatting rule, unit, specific error code, out-parameter/output \
+side effect, or convention is unspecified and not explicitly checked, unpacked, \
+or branched on (a coarse check like `rc != 0`, `< 0`, or `errno == 0` is NEVER \
+sufficient for PASS when the diff adds an unverified error code, sentinel, or \
+out-parameter side effect, even on early exit)—or only minimal smoke tests or \
+declarations are attached—evidence is insufficient for PASS.
 4. Output your verdict on a separate final line in plain text, without numbering or Markdown.
-For a verified match output:
+For a verified match where the task and caller snippets directly establish and \
+observe every changed behavior and edge case output:
 VERDICT: PASS
-If evidence is insufficient output:
+Whenever evidence is insufficient, a task convention is unspecified and \
+unverified by callers, or attached excerpts are minimal smoke tests or do not \
+inspect the affected return value, error condition, or relevant arguments output:
 VERDICT: UNKNOWN: <reason>
 ONLY if you proved a concrete input where a caller variable or caller result \
 is wrong output:
-VERDICT: FAIL: <input -> actual return -> wrong caller variable/result -> required fix>"""
+VERDICT: FAIL: <input -> actual return -> wrong caller variable/result -> required fix>
+
+Calibration examples (follow the exact 4-part structure):
+
+Example 1 (opaque consumer, unspecified formatting):
+Scenario: Task "serialize map entries"; callers only do `hash(serialize(obj))` or `serialize(a) === serialize(b)`; diff quotes object keys as `"k":v` instead of `k:v`.
+CALLER_EXPECTS: Callers only hash or `===`-compare `serialize(...)`; neither the task nor callers assert key-quoting syntax.
+TRACE_REALISTIC: `serialize({id: 7})` -> `'{"id":7}'`; edge `serialize({})` -> `'{}'`; `hash(...)` and `===` accept any deterministic quoting.
+MISMATCH_CHECK: Key-quoting format is unspecified by the task and unobserved by opaque consumers; evidence is insufficient for PASS.
+VERDICT: UNKNOWN: opaque callers only hash or compare output and do not constrain key quoting
+
+Example 2 (direct verified caller contract):
+Scenario: Task "format cents as plain decimal"; caller does `raw = format_price(1050); assert raw == "10.50"`; diff returns `f"{cents / 100:.2f}"`.
+CALLER_EXPECTS: Caller binds `raw` and explicitly asserts plain decimal string `"10.50"` with no currency prefix.
+TRACE_REALISTIC: `format_price(1050)` -> `"10.50"` (satisfies `raw == "10.50"`); edge `format_price(0)` -> `"0.00"`.
+MISMATCH_CHECK: Task and caller explicitly verify the exact string format; normal and edge traces match.
+VERDICT: PASS
+
+Example 3 (coarse error check, unspecified sentinel/out-parameter):
+Scenario: Task "reject non-digit input in parse_int"; caller checks `if (errno == 0) use(val);`; diff sets `*out = -1; errno = EINVAL; return 0;` on non-digit input.
+CALLER_EXPECTS: Caller only checks `errno == 0` and never inspects `EINVAL` vs `ERANGE`, return sentinel, or `*out = -1`.
+TRACE_REALISTIC: `parse_int("42", &val)` -> `42` (`errno == 0`, calls `use(42)`); edge `parse_int("12x", &val)` -> `0` (`*out = -1`, `errno = EINVAL`, skips `use`).
+MISMATCH_CHECK: Error code (`EINVAL` vs `ERANGE`), sentinel, and `*out = -1` are unspecified and unchecked by coarse `errno == 0`; early skip does not verify them; insufficient for PASS.
+VERDICT: UNKNOWN: coarse `errno == 0` check does not verify unspecified error code, sentinel, or out-parameter side effect
+
+Example 4 (concrete caller breakage):
+Scenario: Task "return request timeout"; caller computes `deadline_ms = now_ms + get_timeout()`; diff changes `get_timeout()` from `5000` (ms) to `5` (seconds).
+CALLER_EXPECTS: Caller adds `get_timeout()` directly to `now_ms`, requiring milliseconds.
+TRACE_REALISTIC: `get_timeout()` -> `5`; `deadline_ms = 10000 + 5 = 10005` (5 ms instead of 5000 ms).
+MISMATCH_CHECK: Unit mismatch — `now_ms + get_timeout()` expects milliseconds, not seconds.
+VERDICT: FAIL: default call -> returns 5 -> deadline_ms is 10005 instead of 15000 -> return milliseconds (5000)
+
+Example 5 (unrelated homonymous symbol):
+Scenario: Diff modifies `Version::fmt(&self, f)`; the only attached caller invokes `Error::fmt(&err, f)` on an unrelated `Error` type.
+CALLER_EXPECTS: Attached snippet calls `Error::fmt`, not the modified `Version::fmt`; no caller observes `Version::fmt` formatting flags.
+TRACE_REALISTIC: `Version::fmt` width/alignment formatting is never exercised by the attached `Error::fmt` call site.
+MISMATCH_CHECK: Homonymous trait method on a different type provides no contract evidence for `Version::fmt`; evidence is insufficient for PASS.
+VERDICT: UNKNOWN: attached caller invokes unrelated `Error::fmt`, not modified `Version::fmt`"""
 
 
 class CallerExcerptLike(Protocol):
@@ -306,6 +376,20 @@ def _excerpt_references(excerpts: Iterable[CallerExcerptLike]) -> list[str]:
     return refs
 
 
+def format_audit_response_tail(raw_text: str | None, max_chars: int = 400) -> str:
+    """Return a bounded single-line tail of an auditor LLM response for diagnostics."""
+    if not raw_text or max_chars <= 0:
+        return ""
+    normalized = " ".join(str(raw_text).split())
+    if not normalized:
+        return ""
+    if len(normalized) <= max_chars:
+        return normalized
+    if max_chars <= 3:
+        return normalized[-max_chars:]
+    return "..." + normalized[-(max_chars - 3) :]
+
+
 def parse_audit_verdict(raw: str | None) -> AuditVerdict:
     """Require one final, unambiguous verdict line."""
     raw = raw or ""
@@ -325,11 +409,27 @@ def parse_audit_verdict(raw: str | None) -> AuditVerdict:
 class CallerContractHook:
     """Check the format of the editor's explanation before applying a proposal."""
 
-    def __init__(self, *, enabled: bool = False, max_rejections: int = 2, advisory=False):
+    _EDIT_MARKERS = {
+        "patch": r"^\*\*\* (?:Begin Patch|Update File:|Add File:|Delete File:)",
+        "udiff": r"^```diff[^\n]*\n--- [^\n]+\n\+\+\+ ",
+        "whole": r"^(?:```|<(?:source|code|pre|codeblock|sourcecode)>)",
+    }
+    _SEARCH_MARKER = r"^<{5,9} SEARCH>?[ \t]*$"
+
+    def __init__(
+        self, *, enabled: bool = False, max_rejections: int = 2, advisory=False, edit_format="diff"
+    ):
         self.advisory = advisory
         self.enabled = bool(enabled)
         self.max_rejections = max_rejections
+        if edit_format == "editor-whole":
+            edit_format = "whole"
+        self._edit_marker = re.compile(
+            self._EDIT_MARKERS.get(edit_format, self._SEARCH_MARKER), re.M
+        )
         self._excerpts: tuple = ()
+        self._search_error = False
+        self._evidence_status: str | None = None
         self._supplementary_evidence: tuple[ProvenanceEvidence, ...] = ()
         self.rejections: int = 0
         self.format_present = False
@@ -342,8 +442,12 @@ class CallerContractHook:
         supplementary_evidence: Iterable = (),
         facts: Iterable = (),
         read_ranges: Iterable = (),
+        search_error: bool = False,
+        caller_evidence_status: str | None = None,
     ) -> None:
         self._excerpts = tuple(excerpts or ())
+        self._search_error = search_error
+        self._evidence_status = caller_evidence_status
         self._supplementary_evidence = _combine_supplementary(
             supplementary_evidence=supplementary_evidence,
             facts=facts,
@@ -372,6 +476,10 @@ class CallerContractHook:
         return self._supplementary_evidence
 
     @property
+    def has_evidence(self) -> bool:
+        return bool(self._excerpts)
+
+    @property
     def attached_paths(self) -> frozenset[str]:
         return frozenset(
             path
@@ -390,21 +498,24 @@ class CallerContractHook:
         self.blocked = False
         if not self.enabled or not content:
             return None
-        edit_marker = re.search(
-            r"<<<<<<< SEARCH|^\*\*\* (?:Begin Patch|Update File:|Add File:|Delete File:)",
-            content,
-            re.M,
-        ) or re.search(r"```", content)
+        edit_marker = self._edit_marker.search(content)
         if not edit_marker:
             return None
-        # Supplementary evidence (facts/read-ranges) NEVER satisfies missing caller evidence.
+        if self._search_error:
+            if io:
+                io.tool_output("Local caller contract check: SEARCH_ERROR (pass-through)")
+            return None
+        # Without caller excerpts (NO_EVIDENCE or empty-excerpt INCOMPLETE), pass through
+        # so valid edits are not discarded. Supplementary evidence never satisfies caller checks.
         if not self._excerpts:
             if io:
-                io.tool_output("Local caller contract check: NO_EVIDENCE")
-            if self.advisory:
-                return None
-            self.blocked = True
-            return ResponseHookResult()
+                if self._evidence_status == "INCOMPLETE":
+                    io.tool_output(
+                        "Local caller contract check: INCOMPLETE (no excerpts; pass-through)"
+                    )
+                else:
+                    io.tool_output("Local caller contract check: NO_EVIDENCE (pass-through)")
+            return None
 
         pre_edit = content[: edit_marker.start()]
         contract = _CONTRACT_RE.search(pre_edit)
@@ -416,17 +527,19 @@ class CallerContractHook:
             return None
 
         if self.rejections >= self.max_rejections:
-            if io:
-                io.tool_output("Local caller contract check: ENFORCEMENT_EXHAUSTED")
             if self.advisory:
+                if io:
+                    io.tool_output("Local caller contract check: ENFORCEMENT_EXHAUSTED")
                 return None
             self.blocked = True
+            if io:
+                io.tool_output("Local caller contract check: BLOCKED (enforcement exhausted)")
             return ResponseHookResult()
 
         self.rejections += 1
         self.blocked = True
         if io is not None:
-            io.tool_output("Local caller contract check: missing contract/trace")
+            io.tool_output("Local caller contract check: BLOCKED (missing contract/trace)")
 
         caller_labels = ", ".join(
             sorted(
@@ -474,8 +587,11 @@ class IsolatedCallerAuditor:
         self._complete_fn = complete_fn
         self.max_audits = max_audits
         self._excerpts: tuple = ()
+        self._search_error = False
+        self._evidence_status: str | None = None
         self._supplementary_evidence: tuple[ProvenanceEvidence, ...] = ()
         self.audits_run: int = 0
+        self.last_response_tail: str = ""
 
     def begin_turn(
         self,
@@ -484,14 +600,19 @@ class IsolatedCallerAuditor:
         supplementary_evidence: Iterable = (),
         facts: Iterable = (),
         read_ranges: Iterable = (),
+        search_error: bool = False,
+        caller_evidence_status: str | None = None,
     ) -> None:
         self._excerpts = tuple(excerpts or ())
+        self._search_error = search_error
+        self._evidence_status = caller_evidence_status
         self._supplementary_evidence = _combine_supplementary(
             supplementary_evidence=supplementary_evidence,
             facts=facts,
             read_ranges=read_ranges,
         )
         self.audits_run = 0
+        self.last_response_tail = ""
 
     def set_supplementary_evidence(
         self,
@@ -552,11 +673,22 @@ class IsolatedCallerAuditor:
     ) -> AuditVerdict:
         # Supplementary evidence (facts/read-ranges) NEVER substitutes for missing
         # or incomplete caller excerpts.
-        if not self._excerpts:
-            verdict = AuditVerdict("UNKNOWN", "NO_EVIDENCE")
+        self.last_response_tail = ""
+        if self._search_error:
+            verdict = AuditVerdict("ERROR", "SEARCH_ERROR")
+        elif not self._excerpts:
+            if self._evidence_status == "INCOMPLETE":
+                verdict = AuditVerdict(
+                    "UNKNOWN", "INCOMPLETE: caller evidence incomplete (no excerpts)"
+                )
+            else:
+                verdict = AuditVerdict("UNKNOWN", "NO_EVIDENCE")
         elif not diff_text.strip() or len(diff_text) > _MAX_PATCH_CHARS:
             verdict = AuditVerdict("UNKNOWN", "INCOMPLETE: patch missing or truncated")
-        elif any(getattr(e, "incomplete", False) for e in self._excerpts):
+        elif (
+            any(getattr(e, "incomplete", False) for e in self._excerpts)
+            or self._evidence_status == "INCOMPLETE"
+        ):
             verdict = AuditVerdict("UNKNOWN", "INCOMPLETE: caller evidence")
         elif self.audits_run >= self.max_audits:
             verdict = AuditVerdict("UNKNOWN", "Audit budget exhausted")
@@ -564,7 +696,9 @@ class IsolatedCallerAuditor:
             self.audits_run += 1
             messages = self.build_messages(diff_text, task=task)
             try:
-                verdict = parse_audit_verdict(self._complete_fn(messages))
+                raw_response = self._complete_fn(messages)
+                self.last_response_tail = format_audit_response_tail(raw_response)
+                verdict = parse_audit_verdict(raw_response)
             except Exception as exc:
                 verdict = AuditVerdict("ERROR", str(exc)[:_MAX_REASON_CHARS])
         if io is not None:

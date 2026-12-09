@@ -332,13 +332,47 @@ def generate_search_path_list(default_file, git_root, command_line_file):
     return files
 
 
-def register_models(git_root, model_settings_fname, io, verbose=False):
-    model_settings_files = generate_search_path_list(
-        ".aider.model.settings.yml", git_root, model_settings_fname
+def _resolve_model_config_paths(
+    default_file, git_root, command_line_file, search_default_paths=True
+):
+    if search_default_paths:
+        return generate_search_path_list(default_file, git_root, command_line_file)
+    if not command_line_file:
+        return []
+    try:
+        return [str(Path(command_line_file).resolve())]
+    except OSError:
+        return []
+
+
+def _explicit_arg_or_none(parser, option_flag, value):
+    source_to_settings = getattr(parser, "_source_to_settings", None)
+    if isinstance(source_to_settings, dict):
+        defaults = source_to_settings.get("defaults")
+        if isinstance(defaults, dict) and option_flag in defaults:
+            return None
+    return value
+
+
+def register_models(
+    git_root,
+    model_settings_fname,
+    io,
+    verbose=False,
+    loaded_files_out=None,
+    search_default_paths=True,
+):
+    model_settings_files = _resolve_model_config_paths(
+        ".aider.model.settings.yml",
+        git_root,
+        model_settings_fname,
+        search_default_paths=search_default_paths,
     )
 
     try:
         files_loaded = models.register_models(model_settings_files)
+        if loaded_files_out is not None:
+            loaded_files_out.extend(files_loaded)
         if len(files_loaded) > 0:
             if verbose:
                 io.tool_output("Loaded model settings from:")
@@ -387,19 +421,35 @@ def load_dotenv_files(git_root, dotenv_fname, encoding="utf-8"):
     return loaded
 
 
-def register_litellm_models(git_root, model_metadata_fname, io, verbose=False):
+def register_litellm_models(
+    git_root,
+    model_metadata_fname,
+    io,
+    verbose=False,
+    loaded_files_out=None,
+    search_default_paths=True,
+):
     model_metadata_files = []
 
     # Add the resource file path
     resource_metadata = importlib_resources.files("aider.resources").joinpath("model-metadata.json")
-    model_metadata_files.append(str(resource_metadata))
+    resource_metadata_path = str(resource_metadata)
+    model_metadata_files.append(resource_metadata_path)
 
-    model_metadata_files += generate_search_path_list(
-        ".aider.model.metadata.json", git_root, model_metadata_fname
+    model_metadata_files += _resolve_model_config_paths(
+        ".aider.model.metadata.json",
+        git_root,
+        model_metadata_fname,
+        search_default_paths=search_default_paths,
     )
 
     try:
         model_metadata_files_loaded = models.register_litellm_models(model_metadata_files)
+        if loaded_files_out is not None:
+            external_loaded = list(model_metadata_files_loaded)
+            if external_loaded and external_loaded[0] == resource_metadata_path:
+                external_loaded = external_loaded[1:]
+            loaded_files_out.extend(external_loaded)
         if len(model_metadata_files_loaded) > 0 and verbose:
             io.tool_output("Loaded model metadata from:")
             for model_metadata_file in model_metadata_files_loaded:
@@ -501,6 +551,13 @@ class LocalReadRangeReader:
             symbol=symbol,
         )
 
+    @staticmethod
+    def _normalize_rel_path(path):
+        normalized = str(path).strip().replace("\\", "/")
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        return normalized
+
     def read_call_site(
         self,
         rel_path,
@@ -516,13 +573,16 @@ class LocalReadRangeReader:
 
         from aider.read_range import read_range, validate_cymbal_show
 
+        target_line = int(line)
+        normalized_rel_path = self._normalize_rel_path(rel_path)
+
         if use_cymbal and self.cymbal_client is not None:
             from aider.cymbal_callers import CymbalError
 
             try:
                 show_res = self.cymbal_client.show(
                     self.root,
-                    f"{rel_path}:{line}",
+                    f"{normalized_rel_path}:{target_line}",
                     max_lines=max_lines,
                     max_bytes=max_bytes,
                     verify_disk=False,
@@ -532,11 +592,18 @@ class LocalReadRangeReader:
                     raise
                 show_res = None
 
+            chosen = None
             if show_res is not None and show_res.slices:
-                chosen = next(
-                    (sl for sl in show_res.slices if sl.path == rel_path),
-                    show_res.slices[0],
-                )
+                for sl in show_res.slices:
+                    if self._normalize_rel_path(sl.path) != normalized_rel_path:
+                        continue
+                    try:
+                        if int(sl.start_line) <= target_line <= int(sl.end_line):
+                            chosen = sl
+                            break
+                    except (TypeError, ValueError):
+                        continue
+            if chosen is not None:
                 payload = {
                     "path": chosen.path,
                     "start_line": chosen.start_line,
@@ -565,8 +632,8 @@ class LocalReadRangeReader:
                     )
                 return excerpt
 
-        start_line = max(1, int(line) - max(0, int(context_lines)))
-        end_line = int(line) + max(0, int(context_lines))
+        start_line = max(1, target_line - max(0, int(context_lines)))
+        end_line = target_line + max(0, int(context_lines))
         return read_range(
             self.root,
             rel_path,
@@ -1028,8 +1095,36 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
     is_first_run = is_first_run_of_new_version(io, verbose=args.verbose)
     check_and_load_imports(io, is_first_run, verbose=args.verbose)
 
-    register_models(git_root, args.model_settings_file, io, verbose=args.verbose)
-    register_litellm_models(git_root, args.model_metadata_file, io, verbose=args.verbose)
+    default_model_settings = getattr(args, "default_model_settings", True)
+    model_settings_file = (
+        args.model_settings_file
+        if default_model_settings
+        else _explicit_arg_or_none(parser, "--model-settings-file", args.model_settings_file)
+    )
+    model_metadata_file = (
+        args.model_metadata_file
+        if default_model_settings
+        else _explicit_arg_or_none(parser, "--model-metadata-file", args.model_metadata_file)
+    )
+
+    loaded_model_settings_files = []
+    register_models(
+        git_root,
+        model_settings_file,
+        io,
+        verbose=args.verbose,
+        loaded_files_out=loaded_model_settings_files,
+        search_default_paths=default_model_settings,
+    )
+    loaded_model_metadata_files = []
+    register_litellm_models(
+        git_root,
+        model_metadata_file,
+        io,
+        verbose=args.verbose,
+        loaded_files_out=loaded_model_metadata_files,
+        search_default_paths=default_model_settings,
+    )
 
     if args.list_models:
         models.print_matching_models(io, args.list_models)
@@ -1142,6 +1237,31 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
                     f"Use --no-check-model-accepts-settings to force the '{setting['name']}'"
                     " setting."
                 )
+
+    if os.getenv("AIDER_TRIAL_USAGE"):
+        trial_params_line = (
+            "Trial model params: "
+            + json.dumps(main_model.effective_completion_params(), sort_keys=True)
+        )
+        trial_provenance_line = "Trial config provenance: " + json.dumps(
+            {
+                "config_file": args.config,
+                "default_model_settings": default_model_settings,
+                "model_metadata_files": loaded_model_metadata_files,
+                "model_settings_files": loaded_model_settings_files,
+            },
+            sort_keys=True,
+        )
+        console = getattr(io, "console", None)
+        prev_soft_wrap = getattr(console, "soft_wrap", None)
+        if prev_soft_wrap is not None:
+            console.soft_wrap = True
+        try:
+            io.tool_output(trial_params_line)
+            io.tool_output(trial_provenance_line)
+        finally:
+            if prev_soft_wrap is not None:
+                console.soft_wrap = prev_soft_wrap
 
     if args.copy_paste and args.edit_format is None:
         if main_model.edit_format in ("diff", "whole", "diff-fenced"):
@@ -1280,6 +1400,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
             repo=repo,
             fnames=fnames,
             read_only_fnames=read_only_fnames,
+            auto_add_file_mentions=args.auto_add_file_mentions,
             local_callers=args.local_callers,
             local_callers_hint=args.local_callers_hint,
             local_callers_mode=args.local_callers_mode,

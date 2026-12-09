@@ -30,17 +30,25 @@ import subprocess
 import threading
 import time
 from typing import Any, Iterable, Literal, Protocol, Sequence
+import warnings
 
 from aider.local_callers import (
+    BASH_DEF_REGEXES,
+    CONTROL_KEYWORDS,
+    DEF_REGEXES,
+    LARGE_FILE_LIMITATION,
+    WORD_RE,
     CallerEvidenceReport,
     CallerExcerpt,
     CallerFinder,
     PythonAstCallerFinder,
     TreeSitterCallerFinder,
-    _DEF_REGEXES,
-    _CONTROL_KEYWORDS,
-    _WORD_RE,
-    _is_test_path,
+    has_function_definition_declarator_ancestor,
+    is_c_cpp_header,
+    is_c_cpp_macro_name,
+    is_test_path,
+    resolve_lang,
+    select_target_definitions,
 )
 
 PINNED_CYMBAL_VERSION = "0.18.0"
@@ -485,6 +493,12 @@ class CymbalEvidenceReport(CallerEvidenceReport):
                 else:
                     ambiguities.append(lim)
 
+        has_scan_limit_trunc = any(
+            "scan limit" in note.lower() or "large" in note.lower() for note in truncations
+        )
+        if self.skipped_large > 0 and not has_scan_limit_trunc:
+            truncations.append(LARGE_FILE_LIMITATION)
+
         unique_ambiguity = _unique_ordered(ambiguities)
         unique_truncation = _unique_ordered(truncations)
         if isinstance(self.scope, list):
@@ -496,8 +510,18 @@ class CymbalEvidenceReport(CallerEvidenceReport):
         unique_diagnostics = _unique_ordered(self.diagnostics)
 
         if not excerpt_tuple:
-            status: EvidenceStatus = "NO_EVIDENCE"
-        elif unique_ambiguity or unique_truncation or any(e.incomplete for e in excerpt_tuple):
+            has_impairment = (
+                self.skipped_large > 0
+                or bool(unique_truncation)
+                or bool(unique_ambiguity)
+            )
+            status: EvidenceStatus = "INCOMPLETE" if has_impairment else "NO_EVIDENCE"
+        elif (
+            unique_ambiguity
+            or unique_truncation
+            or self.skipped_large > 0
+            or any(e.incomplete for e in excerpt_tuple)
+        ):
             status = "INCOMPLETE"
         else:
             status = "COMPLETE_WITHIN_SCOPE"
@@ -582,6 +606,48 @@ def _report_add_truncation(report: Any, note: str) -> None:
 
 def _report_add_diagnostic(report: Any, note: str) -> None:
     _report_add_list_or_call(report, "add_diagnostic", ("diagnostics",), note)
+
+
+def _format_byte_limit(max_bytes: int) -> str:
+    if max_bytes >= 1024 * 1024 and max_bytes % (1024 * 1024) == 0:
+        return f"{max_bytes // (1024 * 1024)} MiB"
+    if max_bytes >= 1024 and max_bytes % 1024 == 0:
+        return f"{max_bytes // 1024} KiB"
+    if max_bytes >= 1024 * 1024:
+        return f"{max_bytes / (1024 * 1024):.1f} MiB"
+    if max_bytes >= 1024:
+        return f"{max_bytes / 1024:.1f} KiB"
+    return f"{max_bytes} B"
+
+
+def _format_scan_limit_note(max_scan_bytes: int, *, role: str = "candidate") -> str:
+    return f"{role} file exceeded scan limit (>{_format_byte_limit(max_scan_bytes)})"
+
+
+def _report_record_skipped_large(
+    report: Any, path: str, *, reason: str | None = None
+) -> None:
+    if report is None:
+        return
+    method = getattr(report, "record_skipped_large", None)
+    if callable(method):
+        try:
+            sig = inspect.signature(method)
+            if "reason" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                method(path, reason=reason)
+                return
+        except (TypeError, ValueError):
+            pass
+        method(path)
+        if reason:
+            _report_add_truncation(report, reason)
+        return
+    if hasattr(report, "skipped_large"):
+        report.skipped_large += 1
+    if reason:
+        _report_add_truncation(report, reason)
 
 
 def _report_add_item(report: Any, item: CallerEvidenceItem) -> None:
@@ -908,6 +974,18 @@ def read_bounded_lines(
     return collected, current_line, hit_scan_cap
 
 
+@dataclass(frozen=True)
+class BoundedWindow:
+    """Bounded UTF-8 text window safely read around a target 1-based line."""
+
+    start_line: int
+    text: str
+    call_line_text: str
+    line_exists: bool
+    truncated: bool
+    hit_scan_cap: bool = False
+
+
 def read_bounded_window(
     root: Path | str,
     rel_path: str,
@@ -916,11 +994,11 @@ def read_bounded_window(
     context_lines: int = 3,
     max_chars: int = 700,
     max_scan_bytes: int = DEFAULT_MAX_SCAN_BYTES,
-) -> tuple[int, str, str, bool, bool] | None:
+) -> BoundedWindow | None:
     """Read a bounded line window around 1-based ``center_line``.
 
-    Returns ``(start_line, snippet, center_line_text, line_exists, truncated_chars)``
-    or ``None`` if the file cannot be safely read as UTF-8 text.
+    Returns a ``BoundedWindow`` or ``None`` if the file cannot be safely read as
+    UTF-8 text (e.g., missing, unsafe path, symlink, binary NUL, or invalid UTF-8).
     """
     if center_line < 1 or max_chars <= 0:
         return None
@@ -936,14 +1014,28 @@ def read_bounded_window(
     )
     if result is None:
         return None
-    lines, last_line, _ = result
+    lines, last_line, hit_scan_cap = result
     line_exists = last_line >= center_line and (center_line - start_line) < len(lines)
     if not line_exists:
-        return start_line, "", "", False, False
+        return BoundedWindow(
+            start_line=start_line,
+            text="",
+            call_line_text="",
+            line_exists=False,
+            truncated=False,
+            hit_scan_cap=hit_scan_cap,
+        )
     center_text = lines[center_line - start_line]
     snippet = "\n".join(lines)
     truncated_chars = len(snippet) > max_chars
-    return start_line, snippet[:max_chars], center_text, True, truncated_chars
+    return BoundedWindow(
+        start_line=start_line,
+        text=snippet[:max_chars],
+        call_line_text=center_text,
+        line_exists=True,
+        truncated=truncated_chars,
+        hit_scan_cap=hit_scan_cap,
+    )
 
 
 def _validate_cli_arg(value: str, *, label: str) -> str:
@@ -1797,15 +1889,22 @@ class CymbalClient:
                 disk_lines, last_line, hit_cap = disk
                 if hit_cap:
                     slice_truncated = True
+                    diagnostics.append(
+                        f"{_format_scan_limit_note(self.config.max_scan_bytes, role='file')}: "
+                        f"{norm_path}:{start_line}"
+                    )
                 if last_line < start_line or not disk_lines:
-                    slice_stale = True
-                    slice_ambiguity.append("stale index")
+                    if not hit_cap:
+                        slice_stale = True
+                        slice_ambiguity.append("stale index")
                 else:
                     disk_text = "\n".join(disk_lines)
                     if code_lines:
                         compare_lines = code_lines[: len(disk_lines)]
                         if "\n".join(compare_lines) != disk_text or (
-                            last_line < disk_end and len(code_lines) > len(disk_lines)
+                            not hit_cap
+                            and last_line < disk_end
+                            and len(code_lines) > len(disk_lines)
                         ):
                             slice_stale = True
                             slice_ambiguity.append("stale index")
@@ -1883,24 +1982,122 @@ class _TargetDefinition:
     symbol: str
     kind: str
     line: int = 1
+    end_line: int = 0
 
 
-def _read_editable_text(root: Path, rel_path: str, *, max_bytes: int) -> str:
+_NON_CODE_LANGS = frozenset(
+    {
+        "markdown",
+        "json",
+        "toml",
+        "xml",
+        "html",
+        "css",
+        "yaml",
+        "csv",
+        "rst",
+        "ini",
+        "org",
+        "bibtex",
+        "dockerfile",
+        "make",
+        "cmake",
+        "sql",
+        "regex",
+        "diff",
+    }
+)
+
+
+@dataclass(frozen=True)
+class _EditableReadResult:
+    text: str
+    status: Literal["ok", "too_large", "unreadable"]
+
+
+def _peek_shebang_line(root: Path, rel_path: str) -> str:
+    """Read a bounded first line when an extensionless file begins with ``#!``."""
     norm = normalize_repo_path(root, rel_path)
     if norm is None:
         return ""
     full_path = root / norm
     try:
         with full_path.open("rb") as stream:
-            data = stream.read(max_bytes + 1)
-        if len(data) > max_bytes or b"\x00" in data:
-            return ""
-        return data.decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+            head = stream.read(256)
+    except OSError:
+        return ""
+    if not head.startswith(b"#!"):
+        return ""
+    first_line = head.split(b"\n", 1)[0]
+    if b"\x00" in first_line:
+        return ""
+    try:
+        return first_line.decode("utf-8")
+    except UnicodeDecodeError:
         return ""
 
 
-def _extract_python_targets(path: str, source: str, words: set[str]) -> list[_TargetDefinition]:
+def _is_supported_editable_code_path(
+    rel_path: str,
+    *,
+    root: Path | None = None,
+    source: str | None = None,
+) -> bool:
+    suffix = Path(rel_path).suffix.lower()
+    if suffix == ".py" or suffix in _C_CPP_SUFFIXES:
+        return True
+    lang = resolve_lang(rel_path)
+    if lang:
+        return lang not in _NON_CODE_LANGS
+    if suffix:
+        return False
+    probe = (
+        source
+        if source is not None
+        else (_peek_shebang_line(root, rel_path) if root is not None else "")
+    )
+    if not probe:
+        return False
+    lang = resolve_lang(rel_path, probe)
+    return bool(lang and lang not in _NON_CODE_LANGS)
+
+
+def _read_editable_text_checked(
+    root: Path, rel_path: str, *, max_bytes: int
+) -> _EditableReadResult:
+    norm = normalize_repo_path(root, rel_path)
+    if norm is None:
+        return _EditableReadResult(text="", status="unreadable")
+    full_path = root / norm
+    try:
+        with full_path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+        if b"\x00" in data:
+            return _EditableReadResult(text="", status="unreadable")
+        if len(data) > max_bytes:
+            return _EditableReadResult(text="", status="too_large")
+        return _EditableReadResult(text=data.decode("utf-8"), status="ok")
+    except (OSError, UnicodeDecodeError):
+        return _EditableReadResult(text="", status="unreadable")
+
+
+def _read_editable_text(root: Path, rel_path: str, *, max_bytes: int) -> str:
+    return _read_editable_text_checked(root, rel_path, max_bytes=max_bytes).text
+
+
+def _extract_python_targets(
+    path: str, source: str, words: set[str] | None
+) -> list[_TargetDefinition]:
+    """Extract candidate Python target definitions from ``source``.
+
+    Preconditions:
+        - ``path`` is a repository-relative POSIX path to a Python source file.
+        - ``words`` is either an explicit filter set of identifier names or ``None``
+          to extract all candidate definitions for downstream tiered selection.
+    Postconditions:
+        - Returns deduplicated ``_TargetDefinition`` entries with 1-based inclusive
+          ``line`` and ``end_line`` spans, or ``[]`` on syntax errors.
+    """
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -1909,49 +2106,499 @@ def _extract_python_targets(path: str, source: str, words: set[str]) -> list[_Ta
     found: list[_TargetDefinition] = []
     seen: set[tuple[str, str, int]] = set()
 
-    def _add(sym: str, kind: str, line: int) -> None:
-        if sym in words and (path, sym, line) not in seen:
+    def _add(sym: str, kind: str, line: int, end_line: int) -> None:
+        if (words is None or sym in words) and (path, sym, line) not in seen:
             seen.add((path, sym, line))
-            found.append(_TargetDefinition(path=path, symbol=sym, kind=kind, line=line))
+            found.append(
+                _TargetDefinition(
+                    path=path,
+                    symbol=sym,
+                    kind=kind,
+                    line=line,
+                    end_line=max(line, end_line),
+                )
+            )
 
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            _add(node.name, "function", getattr(node, "lineno", 1))
+            line = getattr(node, "lineno", 1)
+            _add(node.name, "function", line, getattr(node, "end_lineno", line) or line)
         elif isinstance(node, ast.ClassDef):
-            _add(node.name, "class", getattr(node, "lineno", 1))
+            line = getattr(node, "lineno", 1)
+            _add(node.name, "class", line, getattr(node, "end_lineno", line) or line)
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    _add(item.name, "method", getattr(item, "lineno", 1))
+                    item_line = getattr(item, "lineno", 1)
+                    _add(
+                        item.name,
+                        "method",
+                        item_line,
+                        getattr(item, "end_lineno", item_line) or item_line,
+                    )
         elif isinstance(node, ast.Assign):
             if isinstance(node.value, (ast.Name, ast.Attribute)):
+                line = getattr(node, "lineno", 1)
+                end_line = getattr(node, "end_lineno", line) or line
                 for target in node.targets:
                     if isinstance(target, ast.Name):
-                        _add(target.id, "alias", getattr(node, "lineno", 1))
+                        _add(target.id, "alias", line, end_line)
         elif isinstance(node, ast.AnnAssign):
             if isinstance(node.target, ast.Name) and isinstance(
                 node.value, (ast.Name, ast.Attribute)
             ):
-                _add(node.target.id, "alias", getattr(node, "lineno", 1))
+                line = getattr(node, "lineno", 1)
+                _add(
+                    node.target.id,
+                    "alias",
+                    line,
+                    getattr(node, "end_lineno", line) or line,
+                )
         elif isinstance(node, ast.ImportFrom):
+            line = getattr(node, "lineno", 1)
+            end_line = getattr(node, "end_lineno", line) or line
             for alias in node.names:
                 if alias.name == "*":
                     continue
                 bound = alias.asname or alias.name
                 if node.level > 0 or alias.asname:
-                    _add(bound, "alias", getattr(node, "lineno", 1))
+                    _add(bound, "alias", line, end_line)
     return found
 
 
-def _extract_generic_targets(path: str, source: str, words: set[str]) -> list[_TargetDefinition]:
+_C_CPP_SUFFIXES = frozenset(
+    {".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".ipp", ".tpp"}
+)
+_CPP_ONLY_SUFFIXES = frozenset({".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".ipp", ".tpp"})
+_C_NON_DECL_KEYWORDS = frozenset(
+    {
+        "return",
+        "if",
+        "else",
+        "for",
+        "while",
+        "switch",
+        "case",
+        "do",
+        "goto",
+        "throw",
+        "delete",
+        "new",
+        "sizeof",
+        "typeof",
+        "typedef",
+        "using",
+        "namespace",
+        "co_return",
+        "co_await",
+        "co_yield",
+    }
+)
+_C_PARAM_TYPE_KEYWORDS = frozenset(
+    {
+        "const",
+        "unsigned",
+        "signed",
+        "struct",
+        "enum",
+        "union",
+        "volatile",
+        "restrict",
+        "char",
+        "short",
+        "int",
+        "long",
+        "float",
+        "double",
+        "void",
+        "size_t",
+        "ssize_t",
+        "bool",
+        "uint8_t",
+        "uint16_t",
+        "uint32_t",
+        "uint64_t",
+        "int8_t",
+        "int16_t",
+        "int32_t",
+        "int64_t",
+        "ptrdiff_t",
+        "intptr_t",
+        "uintptr_t",
+        "wchar_t",
+        "char16_t",
+        "char32_t",
+        "FILE",
+    }
+)
+_C_DECL_LINE_PREFIX_RE = re.compile(
+    r"^(?:extern\s+\"C\"\s+)?"
+    r"(?:template\s*<[^<>{};]*>\s*)?"
+    r"(?:[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*(?:\s*<[^<>{};]*>)?(?:\s*[*&]+|\s+))+"
+    r"(?:[A-Za-z_]\w*\s*::\s*)?$"
+)
+_C_RETURN_TYPE_LINE_RE = re.compile(
+    r"^(?:extern\s+\"C\"\s+)?"
+    r"(?:template\s*<[^<>{};]*>\s*)?"
+    r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*(?:\s*<[^<>{};]*>)?"
+    r"(?:\s+[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*(?:\s*<[^<>{};]*>)?)*"
+    r"(?:\s*[*&]+)*$"
+)
+_C_VOID_PARAMS_RE = re.compile(r"^\s*void\s*\)")
+_C_FIRST_PARAM_WORD_RE = re.compile(r"^\s*([A-Za-z_]\w*)(?:\s+|\s*[*&])")
+_C_CPP_FUNC_DEF_RE = re.compile(
+    r"(?m)^[ \t]*"
+    r"(?P<prefix>(?:[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*(?:\s*<[^<>{};]*>)?(?:\s*[*&]+[ \t]*|[ \t]+))+)"
+    r"(?:(?P<owner>[A-Za-z_]\w*)\s*::\s*)?"
+    r"(?P<name>[A-Za-z_]\w*)[ \t]*\([^;{}]*\)[ \t\r\n]*"
+    r"(?:(?:const|noexcept|override|final)\b[ \t\r\n]*)*"
+    r"(?P<term>\{|;)"
+)
+
+
+def _is_c_cpp_declaration_line(
+    path: str,
+    line_text: str,
+    symbol: str,
+    *,
+    prev_line: str = "",
+) -> bool:
+    """Return True when ``line_text`` is a C/C++ prototype or definition header for ``symbol``.
+
+    Preconditions:
+        - ``path`` is a repository-relative path and ``line_text`` is a single source line.
+    Postconditions:
+        - Returns ``False`` for non-C/C++ paths and for genuine call expressions.
+        - Returns ``True`` for prototypes, ``extern`` declarations, and definition headers.
+    """
+    if Path(path).suffix.lower() not in _C_CPP_SUFFIXES:
+        return False
+    match = re.search(rf"\b{re.escape(symbol)}\s*\(", line_text)
+    if not match:
+        return False
+    before = line_text[: match.start()]
+    same_line_stmt_reset = "{" in before or ";" in before
+    stmt_before = before.rsplit("{", 1)[-1].rsplit(";", 1)[-1].lstrip()
+    stripped_before = stmt_before.strip()
+    if stripped_before:
+        if any(ch in stripped_before for ch in ("=", ",", "?", "(", ")", "[", "]", ".", "->")):
+            return False
+        if _C_DECL_LINE_PREFIX_RE.match(stmt_before):
+            first_word_match = WORD_RE.search(stripped_before)
+            first_word = first_word_match.group(0) if first_word_match else ""
+            if first_word and first_word not in _C_NON_DECL_KEYWORDS:
+                return True
+        return False
+    after_paren = line_text[match.end() :]
+    if _C_VOID_PARAMS_RE.match(after_paren):
+        return True
+    first_param = _C_FIRST_PARAM_WORD_RE.match(after_paren)
+    if first_param and first_param.group(1) in _C_PARAM_TYPE_KEYWORDS:
+        return True
+    if not same_line_stmt_reset and prev_line:
+        prev_stripped = prev_line.strip()
+        if prev_stripped and _C_RETURN_TYPE_LINE_RE.match(prev_stripped):
+            prev_word_match = WORD_RE.search(prev_stripped)
+            prev_word = prev_word_match.group(0) if prev_word_match else ""
+            if prev_word and prev_word not in _C_NON_DECL_KEYWORDS:
+                return True
+    return False
+
+
+def _is_python_definition_line(path: str, line_text: str, symbol: str) -> bool:
+    """Return True when ``line_text`` is a Python ``def``/``class`` header for ``symbol``."""
+    if Path(path).suffix.lower() != ".py":
+        return False
+    return bool(
+        re.match(
+            rf"^\s*(?:(?:async\s+)?def|class)\s+{re.escape(symbol)}\b",
+            line_text,
+        )
+    )
+
+
+def _unwrap_c_declarator_name(node: Any, *, in_class: bool = False) -> tuple[str | None, str]:
+    """Extract ``(symbol_name, kind)`` from a tree-sitter C/C++ declarator node."""
+    cur = node
+    # Locate the innermost function_declarator (e.g., through pointer_declarator).
+    while cur is not None and getattr(cur, "type", "") != "function_declarator":
+        child = cur.child_by_field_name("declarator")
+        if child is None:
+            return None, "function"
+        cur = child
+    if cur is None:
+        return None, "function"
+
+    inner = cur.child_by_field_name("declarator")
+    if inner is None:
+        return None, "function"
+
+    inner_type = getattr(inner, "type", "")
+    # Skip function-pointer declarators such as `int (*cb)(int)`.
+    if inner_type == "parenthesized_declarator":
+        return None, "function"
+    if inner_type == "identifier":
+        name = inner.text.decode("utf-8", errors="ignore").strip()
+        return (name or None), ("method" if in_class else "function")
+    if inner_type == "field_identifier":
+        name = inner.text.decode("utf-8", errors="ignore").strip()
+        return (name or None), "method"
+    if inner_type == "qualified_identifier":
+        leaf = inner
+        while leaf is not None and getattr(leaf, "type", "") == "qualified_identifier":
+            leaf = leaf.child_by_field_name("name")
+        if leaf is not None:
+            name = leaf.text.decode("utf-8", errors="ignore").strip()
+            return (name or None), "method"
+    return None, "function"
+
+
+def _find_matching_brace(source: str, open_idx: int, *, hash_comments: bool = False) -> int:
+    """Return index of the closing ``}`` matching ``source[open_idx] == '{'`` (or len(source))."""
+    depth = 0
+    i = open_idx
+    n = len(source)
+    in_str = ""
+    while i < n:
+        ch = source[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = ""
+            i += 1
+            continue
+        if hash_comments and ch == "#" and (i == 0 or source[i - 1] in " \t\r\n;(&|"):
+            nl = source.find("\n", i + 1)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = source[i + 1]
+            if nxt == "/":
+                nl = source.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end = source.find("*/", i + 2)
+                i = n if end == -1 else end + 2
+                continue
+        if ch in ('"', "'"):
+            in_str = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def _extract_c_cpp_ts_targets(
+    path: str,
+    source: str,
+    words: set[str] | None,
+) -> list[_TargetDefinition]:
+    suffix = Path(path).suffix.lower()
+    lang = "cpp" if suffix in _CPP_ONLY_SUFFIXES else "c"
+    is_header = is_c_cpp_header(path)
+    try:
+        warnings.simplefilter("ignore", category=FutureWarning)
+        from grep_ast.tsl import get_parser
+
+        parser = get_parser(lang)
+        tree = parser.parse(source.encode("utf-8"))
+    except Exception:
+        return []
+
+    definitions: list[_TargetDefinition] = []
+    declarations: list[_TargetDefinition] = []
+    seen_defs: set[str] = set()
+    seen_decls: set[str] = set()
+
+    stack: list[tuple[Any, bool, bool, bool]] = [(tree.root_node, False, False, False)]
+    while stack:
+        node, in_class, in_param, in_compound = stack.pop()
+        node_type = getattr(node, "type", "")
+        if node_type == "parameter_declaration":
+            continue
+        if node_type == "function_definition":
+            decl = node.child_by_field_name("declarator")
+            name, kind = _unwrap_c_declarator_name(decl, in_class=in_class)
+            if (
+                name
+                and (words is None or name in words)
+                and name not in CONTROL_KEYWORDS
+                and name not in seen_defs
+            ):
+                seen_defs.add(name)
+                line = node.start_point[0] + 1
+                end_line = max(line, node.end_point[0] + 1)
+                definitions.append(
+                    _TargetDefinition(
+                        path=path, symbol=name, kind=kind, line=line, end_line=end_line
+                    )
+                )
+        elif (
+            is_header
+            and node_type == "function_declarator"
+            and not in_param
+            and not (lang == "cpp" and in_compound)
+            and not has_function_definition_declarator_ancestor(node)
+        ):
+            name, kind = _unwrap_c_declarator_name(node, in_class=in_class)
+            if (
+                name
+                and (words is None or name in words)
+                and name not in CONTROL_KEYWORDS
+                and name not in seen_decls
+            ):
+                seen_decls.add(name)
+                line = node.start_point[0] + 1
+                end_line = max(line, node.end_point[0] + 1)
+                declarations.append(
+                    _TargetDefinition(
+                        path=path, symbol=name, kind=kind, line=line, end_line=end_line
+                    )
+                )
+
+        next_in_class = in_class or node_type in ("class_specifier", "struct_specifier")
+        next_in_param = in_param or node_type == "parameter_list"
+        next_in_compound = in_compound or node_type == "compound_statement"
+        for child in reversed(node.children):
+            stack.append((child, next_in_class, next_in_param, next_in_compound))
+
+    found = list(definitions)
+    for item in declarations:
+        if item.symbol not in seen_defs:
+            found.append(item)
+            seen_defs.add(item.symbol)
+    return found
+
+
+def _extract_c_cpp_targets(
+    path: str, source: str, words: set[str] | None
+) -> list[_TargetDefinition]:
+    """Extract C/C++ target definitions (and header prototypes) from ``source``.
+
+    Preconditions:
+        - ``path`` has a C/C++ file suffix.
+        - ``words`` is either an explicit symbol filter set or ``None`` for unfiltered
+          candidate extraction.
+    Postconditions:
+        - Unbacked ``extern``/forward/method declarations in non-header ``.c``/``.cpp``
+          files are strictly excluded regardless of ``words``.
+        - In header files, definitions take precedence over prototypes and block-scoped
+          ``extern`` declarations inside function bodies are excluded.
+    """
+    found = [
+        item
+        for item in _extract_c_cpp_ts_targets(path, source, words)
+        if not is_c_cpp_macro_name(item.symbol)
+    ]
+    seen = {item.symbol for item in found}
+    is_header = is_c_cpp_header(path)
+
+    matches = list(_C_CPP_FUNC_DEF_RE.finditer(source))
+    body_spans: list[tuple[int, int]] = []
+    if is_header:
+        for match in matches:
+            if (match.group("term") or "") != "{":
+                continue
+            prefix = match.group("prefix") or ""
+            if "=" in prefix:
+                continue
+            first_tok = prefix.split()[0] if prefix.split() else ""
+            if not first_tok or first_tok in _C_NON_DECL_KEYWORDS:
+                continue
+            open_idx = match.end() - 1
+            body_spans.append((open_idx, _find_matching_brace(source, open_idx)))
+
+    proto_candidates: list[_TargetDefinition] = []
+    for match in matches:
+        prefix = match.group("prefix") or ""
+        name = match.group("name") or ""
+        owner = match.group("owner") or ""
+        term = match.group("term") or ""
+        if (
+            not name
+            or is_c_cpp_macro_name(name)
+            or (words is not None and name not in words)
+            or name in CONTROL_KEYWORDS
+            or name in seen
+        ):
+            continue
+        if "=" in prefix:
+            continue
+        first_tok = prefix.split()[0] if prefix.split() else ""
+        if not first_tok or first_tok in _C_NON_DECL_KEYWORDS:
+            continue
+        line = source.count("\n", 0, match.start()) + 1
+        kind = "method" if owner else "function"
+        if term == "{":
+            close_idx = _find_matching_brace(source, match.end() - 1)
+            end_line = max(line, source.count("\n", 0, close_idx) + 1)
+            target = _TargetDefinition(
+                path=path, symbol=name, kind=kind, line=line, end_line=end_line
+            )
+            seen.add(name)
+            found.append(target)
+        elif is_header:
+            if any(start < match.start() < end for start, end in body_spans):
+                continue
+            end_line = max(line, source.count("\n", 0, match.end()) + 1)
+            target = _TargetDefinition(
+                path=path, symbol=name, kind=kind, line=line, end_line=end_line
+            )
+            proto_candidates.append(target)
+
+    for target in proto_candidates:
+        if target.symbol not in seen:
+            seen.add(target.symbol)
+            found.append(target)
+    return found
+
+
+def _extract_generic_targets(
+    path: str, source: str, words: set[str] | None
+) -> list[_TargetDefinition]:
+    if Path(path).suffix.lower() in _C_CPP_SUFFIXES:
+        return _extract_c_cpp_targets(path, source, words)
+    lang = resolve_lang(path, source)
+    is_bash = lang == "bash"
+    patterns = BASH_DEF_REGEXES if is_bash else DEF_REGEXES
     found: list[_TargetDefinition] = []
     seen: set[str] = set()
-    for pattern in _DEF_REGEXES:
+    for pattern in patterns:
         for match in pattern.finditer(source):
             name = match.group(1)
-            if name and name in words and name not in _CONTROL_KEYWORDS and name not in seen:
+            if (
+                name
+                and (words is None or name in words)
+                and name not in CONTROL_KEYWORDS
+                and name not in seen
+            ):
                 seen.add(name)
-                line = source.count("\n", 0, match.start()) + 1
-                found.append(_TargetDefinition(path=path, symbol=name, kind="function", line=line))
+                name_start = match.start(1)
+                line = source.count("\n", 0, name_start) + 1
+                end_line = line
+                line_end = source.find("\n", match.end())
+                search_end = len(source) if line_end == -1 else line_end
+                brace_idx = source.find("{", name_start, search_end)
+                if brace_idx != -1:
+                    close_idx = _find_matching_brace(
+                        source, brace_idx, hash_comments=is_bash
+                    )
+                    end_line = max(line, source.count("\n", 0, close_idx) + 1)
+                found.append(
+                    _TargetDefinition(
+                        path=path,
+                        symbol=name,
+                        kind="function",
+                        line=line,
+                        end_line=end_line,
+                    )
+                )
     return found
 
 
@@ -1961,19 +2608,72 @@ def _extract_editable_targets(
     words: set[str],
     *,
     max_scan_bytes: int,
-) -> dict[str, list[_TargetDefinition]]:
-    by_symbol: dict[str, list[_TargetDefinition]] = {}
+    report: CallerEvidenceReport | None = None,
+    editable_sources: dict[str, str] | None = None,
+) -> tuple[dict[str, list[_TargetDefinition]], list[str]]:
+    """Extract and select target definitions from editable files using shared tiered rules.
+
+    Preconditions:
+        - ``resolved_root`` is an existing resolved repository root path.
+        - ``editable_paths`` are normalized repository-relative POSIX paths.
+        - ``words`` contains identifier words extracted from the task message.
+    Postconditions:
+        - Returns ``(targets_by_symbol, impairment_truncations)`` filtered via
+          ``aider.local_callers.select_target_definitions`` for parity with built-in
+          finders under both exact and vague prompts.
+        - Populates ``editable_sources`` (when provided) with read text of editable files.
+    """
+    all_by_symbol: dict[str, list[_TargetDefinition]] = {}
+    impairment_truncations: list[str] = []
     for rel_path in editable_paths:
-        source = _read_editable_text(resolved_root, rel_path, max_bytes=max_scan_bytes)
-        if not source or not any(word in source for word in words):
+        if not _is_supported_editable_code_path(rel_path, root=resolved_root):
             continue
-        if Path(rel_path).suffix == ".py":
-            defs = _extract_python_targets(rel_path, source, words)
+        read_res = _read_editable_text_checked(
+            resolved_root, rel_path, max_bytes=max_scan_bytes
+        )
+        if read_res.status == "too_large":
+            note = _format_scan_limit_note(max_scan_bytes, role="editable")
+            impairment_truncations.append(note)
+            _report_record_skipped_large(report, rel_path, reason=note)
+            _report_add_diagnostic(
+                report,
+                f"editable file exceeded scan limit ({max_scan_bytes} bytes): {rel_path}",
+            )
+            continue
+        if read_res.status == "unreadable":
+            note = "unreadable or binary editable file omitted"
+            impairment_truncations.append(note)
+            _report_add_truncation(report, note)
+            _report_add_diagnostic(
+                report, f"skipped unreadable or binary editable file: {rel_path}"
+            )
+            continue
+        source = read_res.text
+        if not source:
+            continue
+        if editable_sources is not None:
+            editable_sources[rel_path] = source
+        suffix = Path(rel_path).suffix.lower()
+        if suffix == ".py":
+            defs = _extract_python_targets(rel_path, source, None)
+        elif suffix in _C_CPP_SUFFIXES:
+            defs = _extract_c_cpp_targets(rel_path, source, None)
         else:
-            defs = _extract_generic_targets(rel_path, source, words)
+            defs = _extract_generic_targets(rel_path, source, None)
         for item in defs:
-            by_symbol.setdefault(item.symbol, []).append(item)
-    return by_symbol
+            all_by_symbol.setdefault(item.symbol, []).append(item)
+
+    selected_symbols, _tier = select_target_definitions(all_by_symbol.keys(), words)
+    by_symbol = {
+        sym: defs for sym, defs in all_by_symbol.items() if sym in selected_symbols
+    }
+    return by_symbol, impairment_truncations
+
+
+def _is_symbol_not_found_error(exc: CymbalExecutionError) -> bool:
+    """Return True when a Cymbal execution failure specifically reports symbol-not-found."""
+    haystack = f"{exc}\n{exc.details}".lower()
+    return "symbol not found" in haystack
 
 
 def _reference_priority(ref: CymbalReference) -> int:
@@ -2036,7 +2736,7 @@ class CymbalCallerFinder:
             return ()
 
         resolved_root = Path(root).resolve()
-        words = set(_WORD_RE.findall(message or ""))
+        words = set(WORD_RE.findall(message or ""))
         if not words:
             return ()
 
@@ -2054,17 +2754,28 @@ class CymbalCallerFinder:
         candidate_display_by_norm: dict[str, str] = {}
         for raw_cand in sorted(set(candidates)):
             norm = normalize_repo_path(resolved_root, raw_cand)
-            if norm is None or norm in editable_norm_set:
+            if norm is None:
                 continue
             candidate_display_by_norm.setdefault(norm, norm)
+        # Allow sibling same-file callers inside non-test editable files even when
+        # callers omit editable files from `candidates`, matching builtin parity.
+        for norm_ed in editable_norm_list:
+            if not is_test_path(norm_ed):
+                candidate_display_by_norm.setdefault(norm_ed, norm_ed)
 
         _report_add_scope(report, "no_federate")
-        targets_by_symbol = _extract_editable_targets(
+        editable_sources: dict[str, str] = {}
+        targets_by_symbol, editable_truncations = _extract_editable_targets(
             resolved_root,
             editable_norm_list,
             words,
             max_scan_bytes=self.config.max_scan_bytes,
+            report=report,
+            editable_sources=editable_sources,
         )
+        editable_lines_by_path = {
+            path: src.splitlines() for path, src in editable_sources.items()
+        }
         for sym, defs in sorted(targets_by_symbol.items()):
             for target_def in defs:
                 _report_add_definition(report, target_def.path, sym)
@@ -2109,42 +2820,59 @@ class CymbalCallerFinder:
             if any(d.kind == "method" for d in target_defs):
                 symbol_ambiguities.append("ambiguous method receiver")
 
-            refs_res = self.client.refs(resolved_root, symbol, deadline=deadline)
-            for diag in refs_res.diagnostics:
-                _report_add_diagnostic(report, diag)
-            if refs_res.stale:
-                symbol_ambiguities.append("stale index")
-            if refs_res.ambiguous or len({d.path for d in refs_res.definitions}) > 1:
-                symbol_ambiguities.append("duplicate symbol definition")
-            if refs_res.truncated:
-                symbol_truncations.append("cymbal refs truncated")
-            if refs_res.definitions and not any(
-                d.path in editable_norm_set for d in refs_res.definitions
-            ):
-                symbol_ambiguities.append("ambiguous symbol binding")
+            combined_refs: list[tuple[CymbalReference, str]] = []
+            cymbal_def_locs: set[tuple[str, int]] = set()
+            try:
+                refs_res = self.client.refs(resolved_root, symbol, deadline=deadline)
+            except CymbalExecutionError as exc:
+                if not _is_symbol_not_found_error(exc):
+                    raise
+                _report_add_diagnostic(report, f"cymbal refs: symbol not found ({symbol})")
+                refs_res = None
 
-            combined_refs: list[tuple[CymbalReference, str]] = [
-                (ref, "cymbal:refs") for ref in refs_res.references
-            ]
-
-            if self.config.use_impact:
-                impact_res = self.client.impact(resolved_root, symbol, deadline=deadline)
-                for diag in impact_res.diagnostics:
+            if refs_res is not None:
+                for diag in refs_res.diagnostics:
                     _report_add_diagnostic(report, diag)
-                if impact_res.stale:
+                if refs_res.stale:
                     symbol_ambiguities.append("stale index")
-                if impact_res.ambiguous or len({d.path for d in impact_res.definitions}) > 1:
+                if refs_res.ambiguous or len({d.path for d in refs_res.definitions}) > 1:
                     symbol_ambiguities.append("duplicate symbol definition")
-                if impact_res.truncated:
-                    symbol_truncations.append("cymbal impact truncated")
-                if impact_res.definitions and not any(
-                    d.path in editable_norm_set for d in impact_res.definitions
+                if refs_res.truncated:
+                    symbol_truncations.append("cymbal refs truncated")
+                if refs_res.definitions and not any(
+                    d.path in editable_norm_set for d in refs_res.definitions
                 ):
                     symbol_ambiguities.append("ambiguous symbol binding")
-                for ref in impact_res.direct_callers:
-                    combined_refs.append((ref, "cymbal:impact"))
-                for ref in impact_res.transitive_callers:
-                    combined_refs.append((ref, "cymbal:impact"))
+                cymbal_def_locs.update((d.path, d.line) for d in refs_res.definitions)
+                combined_refs.extend((ref, "cymbal:refs") for ref in refs_res.references)
+
+            if self.config.use_impact:
+                try:
+                    impact_res = self.client.impact(resolved_root, symbol, deadline=deadline)
+                except CymbalExecutionError as exc:
+                    if not _is_symbol_not_found_error(exc):
+                        raise
+                    _report_add_diagnostic(report, f"cymbal impact: symbol not found ({symbol})")
+                    impact_res = None
+
+                if impact_res is not None:
+                    for diag in impact_res.diagnostics:
+                        _report_add_diagnostic(report, diag)
+                    if impact_res.stale:
+                        symbol_ambiguities.append("stale index")
+                    if impact_res.ambiguous or len({d.path for d in impact_res.definitions}) > 1:
+                        symbol_ambiguities.append("duplicate symbol definition")
+                    if impact_res.truncated:
+                        symbol_truncations.append("cymbal impact truncated")
+                    if impact_res.definitions and not any(
+                        d.path in editable_norm_set for d in impact_res.definitions
+                    ):
+                        symbol_ambiguities.append("ambiguous symbol binding")
+                    cymbal_def_locs.update((d.path, d.line) for d in impact_res.definitions)
+                    for ref in impact_res.direct_callers:
+                        combined_refs.append((ref, "cymbal:impact"))
+                    for ref in impact_res.transitive_callers:
+                        combined_refs.append((ref, "cymbal:impact"))
 
             for amb in _unique_ordered(symbol_ambiguities):
                 _report_add_ambiguity(report, amb)
@@ -2154,11 +2882,26 @@ class CymbalCallerFinder:
             for ref, source_tag in combined_refs:
                 if ref.kind in _DEFINITION_KINDS:
                     continue
-                if ref.path in editable_norm_set:
-                    continue
                 if ref.path not in candidate_display_by_norm:
                     out_of_scope_filtered = True
                     continue
+                if (ref.path, ref.line) in cymbal_def_locs:
+                    continue
+                if ref.path in editable_norm_set:
+                    if any(
+                        d.path == ref.path
+                        and d.line <= ref.line <= max(d.line, d.end_line)
+                        for d in target_defs
+                    ):
+                        continue
+                    ed_lines = editable_lines_by_path.get(ref.path)
+                    if ed_lines is not None and 1 <= ref.line <= len(ed_lines):
+                        call_line = ed_lines[ref.line - 1]
+                        prev_line = ed_lines[ref.line - 2] if ref.line >= 2 else ""
+                        if _is_c_cpp_declaration_line(
+                            ref.path, call_line, symbol, prev_line=prev_line
+                        ) or _is_python_definition_line(ref.path, call_line, symbol):
+                            continue
 
                 hit_ambiguities = list(symbol_ambiguities)
                 hit_truncations = list(symbol_truncations)
@@ -2209,22 +2952,31 @@ class CymbalCallerFinder:
         if not hits_by_path:
             return ()
 
-        # Production-first selection: prefer production callers over test/smoke callers.
-        prod_hits = [h for h in hits_by_path.values() if not _is_test_path(h.path)]
-        test_hits = [h for h in hits_by_path.values() if _is_test_path(h.path)]
+        # Production-first selection: prefer production callers over test/smoke callers,
+        # ranking cross-file callers strictly ahead of same-file callers.
+        prod_hits = [h for h in hits_by_path.values() if not is_test_path(h.path)]
+        test_hits = [h for h in hits_by_path.values() if is_test_path(h.path)]
         if prod_hits:
-            selected_pool = sorted(prod_hits, key=lambda h: (h.path, h.line))
+            selected_pool = sorted(
+                prod_hits,
+                key=lambda h: (1 if h.path in editable_norm_set else 0, h.path, h.line),
+            )
             pool_scope = "production_only"
             if test_hits:
                 _report_add_scope(report, "test_callers_deprioritized")
         else:
-            selected_pool = sorted(test_hits, key=lambda h: (h.path, h.line))
+            selected_pool = sorted(
+                test_hits,
+                key=lambda h: (1 if h.path in editable_norm_set else 0, h.path, h.line),
+            )
             pool_scope = "test_fallback"
         _report_add_scope(report, pool_scope)
 
         excerpts: list[CallerExcerpt] = []
         evidence_items: list[CallerEvidenceItem] = []
         skipped_stale_line = False
+        skipped_truncations: list[str] = list(editable_truncations)
+        scan_limit_note = _format_scan_limit_note(self.config.max_scan_bytes, role="candidate")
 
         for hit in selected_pool:
             window = read_bounded_window(
@@ -2236,20 +2988,39 @@ class CymbalCallerFinder:
                 max_scan_bytes=self.config.max_scan_bytes,
             )
             if window is None:
+                unreadable_note = "unreadable or binary candidate file omitted"
+                skipped_truncations.append(unreadable_note)
+                _report_add_truncation(report, unreadable_note)
                 _report_add_diagnostic(report, f"skipped unreadable or binary caller: {hit.path}")
                 continue
-            start_line, snippet, center_text, line_exists, truncated_chars = window
             hit_ambiguities = list(hit.ambiguity)
             hit_truncations = list(hit.truncation)
             hit_scopes = [*hit.scope, pool_scope]
 
-            if not line_exists:
-                skipped_stale_line = True
-                _report_add_ambiguity(report, "stale index")
-                _report_add_diagnostic(
-                    report, f"cymbal reported out-of-range line {hit.path}:{hit.line}"
-                )
+            if not window.line_exists:
+                if window.hit_scan_cap:
+                    skipped_truncations.append(scan_limit_note)
+                    _report_record_skipped_large(report, hit.path, reason=scan_limit_note)
+                    _report_add_diagnostic(
+                        report,
+                        f"candidate file exceeded scan limit ({self.config.max_scan_bytes} bytes): "
+                        f"{hit.path}:{hit.line}",
+                    )
+                else:
+                    skipped_stale_line = True
+                    _report_add_ambiguity(report, "stale index")
+                    _report_add_diagnostic(
+                        report, f"cymbal reported out-of-range line {hit.path}:{hit.line}"
+                    )
                 continue
+
+            start_line = window.start_line
+            snippet = window.text
+            center_text = window.call_line_text
+            truncated_chars = window.truncated
+            if window.hit_scan_cap:
+                hit_truncations.append(scan_limit_note)
+                _report_add_truncation(report, scan_limit_note)
 
             if hit.snippet and hit.snippet.strip():
                 expected_text = hit.snippet.strip()
@@ -2361,6 +3132,21 @@ class CymbalCallerFinder:
                 ambiguity=_unique_ordered((*selected_items[-1].ambiguity, "stale index")),
             )
 
+        unique_skipped_truncs = _unique_ordered(skipped_truncations)
+        if unique_skipped_truncs:
+            selected_excerpts[-1] = replace(
+                selected_excerpts[-1],
+                limitations=_unique_ordered(
+                    (*selected_excerpts[-1].limitations, *unique_skipped_truncs)
+                ),
+            )
+            selected_items[-1] = replace(
+                selected_items[-1],
+                truncation=_unique_ordered(
+                    (*selected_items[-1].truncation, *unique_skipped_truncs)
+                ),
+            )
+
         for item in selected_items:
             _report_add_item(report, item)
 
@@ -2419,23 +3205,33 @@ class ReportingCompositeCallerFinder:
             return ()
         resolved_root = Path(root).resolve()
         editable_tuple = tuple(editable)
-        editable_norm = {
-            posixpath.normpath(p.replace("\\", "/")) for p in editable_tuple
-        }
-        unique_candidates = tuple(
-            c
-            for c in sorted(set(candidates))
-            if posixpath.normpath(c.replace("\\", "/")) not in editable_norm
+        editable_norm_list = sorted(
+            {posixpath.normpath(p.replace("\\", "/")) for p in editable_tuple if p}
         )
-        if not editable_tuple or (not unique_candidates and report is None):
+        editable_norm = set(editable_norm_list)
+        unique_candidates = tuple(
+            sorted({posixpath.normpath(c.replace("\\", "/")) for c in candidates if c})
+        )
+        seen_candidates = set(unique_candidates)
+        prod_candidates = tuple(c for c in unique_candidates if not is_test_path(c))
+        test_candidates = tuple(c for c in unique_candidates if is_test_path(c))
+        implicit_same_file = tuple(
+            ed for ed in editable_norm_list if ed not in seen_candidates and not is_test_path(ed)
+        )
+        prod_search_pool = tuple(
+            sorted(
+                (*prod_candidates, *implicit_same_file),
+                key=lambda item: (1 if item in editable_norm else 0, item),
+            )
+        )
+        if not editable_tuple or (
+            not prod_search_pool and not test_candidates and report is None
+        ):
             return ()
 
-        prod_candidates = tuple(c for c in unique_candidates if not _is_test_path(c))
-        test_candidates = tuple(c for c in unique_candidates if _is_test_path(c))
-
         pools: list[tuple[tuple[str, ...], str]] = []
-        if prod_candidates:
-            pools.append((prod_candidates, "production_only"))
+        if prod_search_pool:
+            pools.append((prod_search_pool, "production_only"))
         if test_candidates:
             pools.append((test_candidates, "test_fallback"))
         if not pools:
@@ -2467,7 +3263,15 @@ class ReportingCompositeCallerFinder:
                     by_path.setdefault(excerpt.path, (excerpt, source_name))
 
             if by_path:
-                ordered = sorted(by_path.values(), key=lambda pair: pair[0].path)
+                ordered = sorted(
+                    by_path.values(),
+                    key=lambda pair: (
+                        1
+                        if posixpath.normpath(pair[0].path.replace("\\", "/")) in editable_norm
+                        else 0,
+                        pair[0].path,
+                    ),
+                )
                 selected_pairs = ordered[:max_files]
                 selected = [pair[0] for pair in selected_pairs]
                 sources = [pair[1] for pair in selected_pairs]
@@ -2596,7 +3400,17 @@ class ReportingCompositeCallerFinder:
 
 
 class FallbackCallerFinder:
-    """Backend orchestrator implementing `builtin` (default), `auto`, and `cymbal` modes."""
+    """Backend orchestrator implementing ``builtin`` (default), ``auto``, and ``cymbal`` modes.
+
+    Contract:
+        - ``builtin``: Always delegates to the built-in finder; never invokes Cymbal.
+        - ``cymbal``: Always delegates to Cymbal; any ``CymbalError`` propagates directly.
+        - ``auto``: Invokes Cymbal first. Only Cymbal execution, binary, version,
+          timeout, output-limit, or protocol errors (``CymbalError``) trigger a
+          diagnostic fallback to the built-in finder. A successful Cymbal lookup—
+          including an empty (``NO_EVIDENCE``) or impaired (``INCOMPLETE``) result—
+          is authoritative and is never silently unioned with built-in results.
+    """
 
     def __init__(
         self,
@@ -2732,6 +3546,17 @@ class FallbackCallerFinder:
         if isinstance(report, CymbalEvidenceReport):
             report.backend_used = BACKEND_CYMBAL
             report.fallback_used = False
+        if report is not None and cymbal_report.skipped_large > 0:
+            if cymbal_report._skipped_large_paths:
+                for large_path in sorted(cymbal_report._skipped_large_paths):
+                    if hasattr(report, "_skipped_large_paths"):
+                        if large_path not in report._skipped_large_paths:
+                            report._skipped_large_paths.add(large_path)
+                            report.skipped_large += 1
+                    elif hasattr(report, "skipped_large"):
+                        report.skipped_large += 1
+            elif hasattr(report, "skipped_large"):
+                report.skipped_large += cymbal_report.skipped_large
         for path, sym in cymbal_report.definitions:
             _report_add_definition(report, path, sym)
         for note in cymbal_report.scope:

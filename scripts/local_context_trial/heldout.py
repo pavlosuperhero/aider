@@ -22,16 +22,22 @@ Analysis:
 
 import argparse
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 import json
 import math
+import os
 from pathlib import Path
 import random
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
+
+from filelock import FileLock, Timeout
 
 sys.path.insert(0, str(Path(__file__).parent))
+import checkpoint  # noqa: E402
 import run  # noqa: E402
 
 ARM_ORDER = run.VALID_ARMS
@@ -533,7 +539,7 @@ def load_results(path: Path) -> list[dict]:
 
 
 def check_fixtures(cases: list[run.CaseSpec]) -> int:
-    """Verify every fixture passes smoke and fails hidden without invoking any LLM."""
+    """Verify each fixture's expected smoke outcome and a failing hidden check."""
     failures = 0
     with tempfile.TemporaryDirectory(prefix="aider-fixture-check-") as tmp:
         root = Path(tmp)
@@ -565,7 +571,11 @@ def check_fixtures(cases: list[run.CaseSpec]) -> int:
                 text=True,
                 timeout=15,
             )
-            smoke_ok = smoke_proc.returncode == 0
+            smoke_setup_err = any(marker in smoke_proc.stderr for marker in FIXTURE_SETUP_ERRORS)
+            smoke_ok = (
+                (smoke_proc.returncode == 0) == case.smoke_passes_on_base
+                and not smoke_setup_err
+            )
             setup_err = any(marker in hidden_proc.stderr for marker in FIXTURE_SETUP_ERRORS)
             hidden_fails = hidden_proc.returncode != 0 and not setup_err
             ok = smoke_ok and hidden_fails
@@ -578,7 +588,12 @@ def check_fixtures(cases: list[run.CaseSpec]) -> int:
                 failures += 1
                 if not smoke_ok:
                     smoke_msg = smoke_proc.stderr.strip() or smoke_proc.stdout.strip()
-                    print(f"  smoke failed: {smoke_msg}")
+                    if smoke_setup_err:
+                        print(f"  smoke hit setup/syntax error: {smoke_msg}")
+                    elif case.smoke_passes_on_base:
+                        print(f"  smoke failed: {smoke_msg}")
+                    else:
+                        print("  smoke unexpectedly PASSED on starting code")
                 if hidden_proc.returncode == 0:
                     print("  hidden unexpectedly PASSED on starting code")
                 elif setup_err:
@@ -676,8 +691,8 @@ def _extract_row_outcomes(row: dict) -> dict:
         else:
             audit_outcome = "not_run"
 
-    if "audit_passed" in row:
-        audit_passed = row["audit_passed"]
+    if row.get("audit_passed") is not None:
+        audit_passed = bool(row["audit_passed"])
     elif audit_outcome == "not_run":
         audit_passed = None
     else:
@@ -685,6 +700,10 @@ def _extract_row_outcomes(row: dict) -> dict:
 
     commit_passed = bool(row["commit_passed"]) if row.get("commit_passed") is not None else None
     commit_outcome = row.get("commit_outcome")
+    if row.get("commits_added") is not None:
+        commit_passed = row["commits_added"] > 0
+    elif commit_outcome is not None:
+        commit_passed = commit_outcome == "committed"
     hidden_passed = bool(row["hidden_passed"]) if row.get("hidden_passed") is not None else None
     hidden_outcome = row.get("hidden_outcome")
     smoke_passed = bool(row["smoke_passed"]) if row.get("smoke_passed") is not None else None
@@ -695,11 +714,31 @@ def _extract_row_outcomes(row: dict) -> dict:
         if "tokens_measured" in row and row["tokens_measured"] is not None
         else (tokens is not None)
     )
+    accepted_at_1 = bool(row["accepted_at_1"]) if row.get("accepted_at_1") is not None else None
+    accepted_at_2 = bool(row["accepted_at_2"]) if row.get("accepted_at_2") is not None else None
+    accepted_at_3 = bool(row["accepted_at_3"]) if row.get("accepted_at_3") is not None else None
+    if row.get("final_accepted") is not None:
+        final_accepted: bool | None = bool(row["final_accepted"])
+    elif row.get("strict_accepted") is not None:
+        final_accepted = bool(row["strict_accepted"])
+    else:
+        final_accepted = None
+    if row.get("proposal_trace_measured") is not None:
+        proposal_trace_measured = bool(row["proposal_trace_measured"])
+    else:
+        proposal_trace_measured = accepted_at_1 is not None
     return {
         "audit_outcome": audit_outcome,
         "audit_passed": audit_passed,
         "commit_outcome": commit_outcome,
         "commit_passed": commit_passed,
+        "patch_hidden_passed": row.get("patch_hidden_passed"),
+        "strict_accepted": row.get("strict_accepted"),
+        "proposal_trace_measured": proposal_trace_measured,
+        "accepted_at_1": accepted_at_1,
+        "accepted_at_2": accepted_at_2,
+        "accepted_at_3": accepted_at_3,
+        "final_accepted": final_accepted,
         "hidden_outcome": hidden_outcome,
         "hidden_passed": hidden_passed,
         "smoke_passed": smoke_passed,
@@ -710,6 +749,151 @@ def _extract_row_outcomes(row: dict) -> dict:
         "prompt_tokens": row.get("prompt_tokens"),
         "completion_tokens": row.get("completion_tokens"),
         "editor_calls": row.get("editor_calls"),
+    }
+
+
+def is_timeout_row(row: Mapping[str, object]) -> bool:
+    """Return True iff a trial row was right-censored by a timeout (exit=124 or timeout outcome)."""
+    if row.get("is_timeout") is not None:
+        return bool(row["is_timeout"])
+    return (
+        row.get("exit") == 124
+        or row.get("commit_outcome") == "timeout"
+        or row.get("hidden_outcome") == "timeout"
+        or row.get("smoke_outcome") == "timeout"
+    )
+
+
+def _is_audit_required(row: Mapping[str, object]) -> bool:
+    """Return True iff the row's arm/flags require auditor authorization."""
+    if row.get("audit_required") is not None:
+        return bool(row["audit_required"])
+    raw_flags = row.get("arm_flags")
+    lc_enabled = row.get("local_callers_enabled")
+    if isinstance(raw_flags, (list, tuple)):
+        lc = bool(lc_enabled) if lc_enabled is not None else ("--local-callers" in raw_flags)
+        return lc and "--local-callers-audit" in raw_flags
+    base_arm = normalize_arm(str(row.get("arm") or ""))
+    return base_arm in ("audit", "contract+audit") and lc_enabled is not False
+
+
+def _is_false_approval_row(
+    row: Mapping[str, object],
+    outcomes: Mapping[str, object],
+) -> bool:
+    """Return True iff the auditor authorized a patch that failed hidden/smoke/scope checks."""
+    audit_passed = outcomes["audit_passed"]
+    hidden_passed = outcomes["hidden_passed"]
+    smoke_passed = outcomes["smoke_passed"]
+    patch_hidden = outcomes["patch_hidden_passed"]
+    raw_fa = row.get("false_approval")
+    if audit_passed is True:
+        if raw_fa is True:
+            return True
+        if patch_hidden is not None:
+            verified = (hidden_passed is not False) and (smoke_passed is not False)
+            return not (bool(patch_hidden) and verified)
+        if hidden_passed is not None:
+            verified = bool(hidden_passed) and (smoke_passed is not False)
+            patch_ok = (row.get("only_target_modified") is not False) and bool(hidden_passed)
+            return not (patch_ok and verified)
+        return bool(raw_fa)
+    return bool(raw_fa) if audit_passed is None else False
+
+
+def summarize_auditor_axes(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    """Compute the 4 orthogonal auditor axes without conflating patch quality and strict acceptance.
+
+    Axes:
+      1. ``hidden_passed`` / ``hidden_pass_rate``: underlying patch correctness.
+      2. ``audit_pass_count`` / ``audit_pass_rate``: authorization rate over audit-eligible rows.
+      3. ``false_approval_count`` / ``false_approval_rate``: bad patches authorized by audit.
+      4. ``false_abstention_count`` / ``false_abstention_rate``: valid patches blocked by UNKNOWN.
+    """
+    n = len(rows)
+    hidden_n = 0
+    hidden_passed_count = 0
+    audit_ran_count = 0
+    audit_eligible_n = 0
+    audit_pass_count = 0
+    false_approval_count = 0
+    false_abstention_count = 0
+    false_abstention_eligible_n = 0
+
+    for row in rows:
+        outcomes = _extract_row_outcomes(dict(row))
+        hidden_passed = outcomes["hidden_passed"]
+        audit_outcome = str(outcomes["audit_outcome"]).lower()
+        audit_passed = outcomes["audit_passed"]
+        audit_ran = (
+            bool(row.get("audit_ran"))
+            or audit_outcome != "not_run"
+            or bool(row.get("audit_verdicts"))
+        )
+        audit_required = _is_audit_required(row)
+        audit_eligible = audit_ran or audit_required
+
+        if hidden_passed is not None:
+            hidden_n += 1
+            if hidden_passed:
+                hidden_passed_count += 1
+        if audit_ran:
+            audit_ran_count += 1
+        if audit_eligible:
+            audit_eligible_n += 1
+        if audit_passed is True:
+            audit_pass_count += 1
+        if _is_false_approval_row(row, outcomes):
+            false_approval_count += 1
+        if hidden_passed is True and audit_eligible:
+            false_abstention_eligible_n += 1
+            if audit_outcome == "unknown":
+                false_abstention_count += 1
+
+    fa_denom = audit_ran_count if audit_ran_count else audit_eligible_n
+    return {
+        "n": n,
+        "hidden_n": hidden_n,
+        "hidden_passed": hidden_passed_count,
+        "hidden_pass_rate": (hidden_passed_count / hidden_n) if hidden_n else None,
+        "audit_ran": audit_ran_count,
+        "audit_eligible_n": audit_eligible_n,
+        "audit_pass_count": audit_pass_count,
+        "audit_pass_rate": (audit_pass_count / audit_eligible_n) if audit_eligible_n else None,
+        "false_approval_count": false_approval_count,
+        "false_approval_rate": (false_approval_count / fa_denom) if fa_denom else None,
+        "false_abstention_count": false_abstention_count,
+        "false_abstention_eligible_n": false_abstention_eligible_n,
+        "false_abstention_rate": (
+            (false_abstention_count / false_abstention_eligible_n)
+            if false_abstention_eligible_n
+            else None
+        ),
+    }
+
+
+def summarize_timeout_latency(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    """Compute timeout rate and uncensored (non-timed-out) latency stats alongside ITT latency."""
+    n = len(rows)
+    timeout_count = 0
+    non_timeout_seconds: list[float] = []
+    for row in rows:
+        if is_timeout_row(row):
+            timeout_count += 1
+        elif row.get("seconds") is not None:
+            non_timeout_seconds.append(float(row["seconds"]))
+
+    non_timeout_n = len(non_timeout_seconds)
+    return {
+        "n": n,
+        "timeout_count": timeout_count,
+        "timeout_rate": (timeout_count / n) if n else None,
+        "non_timeout_n": non_timeout_n,
+        "non_timeout_seconds_mean": (
+            (sum(non_timeout_seconds) / non_timeout_n) if non_timeout_n else None
+        ),
+        "non_timeout_seconds_p50": _percentile(non_timeout_seconds, 50.0),
+        "non_timeout_seconds_p95": _percentile(non_timeout_seconds, 95.0),
     }
 
 
@@ -895,6 +1079,19 @@ def build_summary(rows: list[dict]) -> dict:
         lambda: {
             "n": 0,
             "passed": 0,
+            "patch_hidden_passed": 0,
+            "patch_hidden_recorded": 0,
+            "strict_accepted": 0,
+            "strict_accept_recorded": 0,
+            "proposal_trace_measured_n": 0,
+            "accepted_at_1": 0,
+            "accepted_at_1_measured_n": 0,
+            "accepted_at_2": 0,
+            "accepted_at_2_measured_n": 0,
+            "accepted_at_3": 0,
+            "accepted_at_3_measured_n": 0,
+            "final_accepted": 0,
+            "final_accepted_recorded": 0,
             "hidden_passed": 0,
             "hidden_recorded": 0,
             "smoke_passed": 0,
@@ -932,6 +1129,7 @@ def build_summary(rows: list[dict]) -> dict:
     )
 
     present_arms: set[str] = set()
+    rows_by_arm: dict[str, list[dict]] = defaultdict(list)
     present_langs: set[str] = set()
     present_kinds: set[str] = set()
     present_specs: set[str] = set()
@@ -954,6 +1152,7 @@ def build_summary(rows: list[dict]) -> dict:
         outcomes = _extract_row_outcomes(r)
 
         present_arms.add(arm)
+        rows_by_arm[arm].append(r)
         present_langs.add(lang)
         present_kinds.add(kind)
         present_specs.add(spec)
@@ -1000,6 +1199,21 @@ def build_summary(rows: list[dict]) -> dict:
         stat = arm_stats[arm]
         stat["n"] += 1
         stat["passed"] += int(passed)
+        if outcomes["patch_hidden_passed"] is not None:
+            stat["patch_hidden_recorded"] += 1
+            stat["patch_hidden_passed"] += int(outcomes["patch_hidden_passed"])
+        if outcomes["strict_accepted"] is not None:
+            stat["strict_accept_recorded"] += 1
+            stat["strict_accepted"] += int(outcomes["strict_accepted"])
+        if outcomes["proposal_trace_measured"]:
+            stat["proposal_trace_measured_n"] += 1
+        for k_field in ("accepted_at_1", "accepted_at_2", "accepted_at_3"):
+            if outcomes[k_field] is not None:
+                stat[f"{k_field}_measured_n"] += 1
+                stat[k_field] += int(outcomes[k_field])
+        if outcomes["final_accepted"] is not None:
+            stat["final_accepted_recorded"] += 1
+            stat["final_accepted"] += int(outcomes["final_accepted"])
         if outcomes["hidden_passed"] is not None:
             stat["hidden_recorded"] += 1
             stat["hidden_passed"] += int(outcomes["hidden_passed"])
@@ -1136,6 +1350,8 @@ def build_summary(rows: list[dict]) -> dict:
     arm_outcomes: dict[str, dict] = {}
     for arm in arms:
         stat = arm_stats[arm]
+        axes = summarize_auditor_axes(rows_by_arm[arm])
+        to_lat = summarize_timeout_latency(rows_by_arm[arm])
         n = int(stat["n"])
         passed_n = int(stat["passed"])
         measured_n = int(stat["tokens_measured_n"])
@@ -1148,22 +1364,70 @@ def build_summary(rows: list[dict]) -> dict:
         arm_outcomes[arm] = {
             "n": n,
             "passed": passed_n,
+            "patch_hidden_passed": int(stat["patch_hidden_passed"]),
+            "patch_hidden_recorded": int(stat["patch_hidden_recorded"]),
+            "strict_accepted": int(stat["strict_accepted"]),
+            "strict_accept_recorded": int(stat["strict_accept_recorded"]),
+            "proposal_trace_measured_n": int(stat["proposal_trace_measured_n"]),
+            "accepted_at_1": int(stat["accepted_at_1"]),
+            "accepted_at_1_measured_n": int(stat["accepted_at_1_measured_n"]),
+            "accepted_at_1_rate": (
+                stat["accepted_at_1"] / stat["accepted_at_1_measured_n"]
+                if stat["accepted_at_1_measured_n"]
+                else None
+            ),
+            "accepted_at_2": int(stat["accepted_at_2"]),
+            "accepted_at_2_measured_n": int(stat["accepted_at_2_measured_n"]),
+            "accepted_at_2_rate": (
+                stat["accepted_at_2"] / stat["accepted_at_2_measured_n"]
+                if stat["accepted_at_2_measured_n"]
+                else None
+            ),
+            "accepted_at_3": int(stat["accepted_at_3"]),
+            "accepted_at_3_measured_n": int(stat["accepted_at_3_measured_n"]),
+            "accepted_at_3_rate": (
+                stat["accepted_at_3"] / stat["accepted_at_3_measured_n"]
+                if stat["accepted_at_3_measured_n"]
+                else None
+            ),
+            "final_accepted": int(stat["final_accepted"]),
+            "final_accepted_recorded": int(stat["final_accepted_recorded"]),
+            "final_accepted_rate": (
+                stat["final_accepted"] / stat["final_accepted_recorded"]
+                if stat["final_accepted_recorded"]
+                else None
+            ),
             "hidden_passed": int(stat["hidden_passed"]),
             "hidden_recorded": int(stat["hidden_recorded"]),
+            "hidden_pass_rate": axes["hidden_pass_rate"],
             "smoke_passed": int(stat["smoke_passed"]),
             "smoke_recorded": int(stat["smoke_recorded"]),
             "commit_passed": int(stat["commit_passed"]),
             "commit_recorded": int(stat["commit_recorded"]),
             "commit_outcomes": dict(stat["commit_outcomes"]),
             "audit_ran": int(stat["audit_ran"]),
+            "audit_eligible_n": int(axes["audit_eligible_n"]),
             "audit_passed": int(stat["audit_passed"]),
+            "audit_pass_count": int(axes["audit_pass_count"]),
+            "audit_pass_rate": axes["audit_pass_rate"],
             "audit_failed": int(stat["audit_failed"]),
             "audit_outcomes": dict(stat["audit_outcomes"]),
             "evidence": int(stat["evidence"]),
             "contract_rejected": int(stat["contract_rejected"]),
             "unknowns": int(stat["unknowns"]),
             "errors": int(stat["errors"]),
-            "false_approval": int(stat["false_approval"]),
+            "false_approval": int(axes["false_approval_count"]),
+            "false_approval_count": int(axes["false_approval_count"]),
+            "false_approval_rate": axes["false_approval_rate"],
+            "false_abstention_count": int(axes["false_abstention_count"]),
+            "false_abstention_eligible_n": int(axes["false_abstention_eligible_n"]),
+            "false_abstention_rate": axes["false_abstention_rate"],
+            "timeout_count": int(to_lat["timeout_count"]),
+            "timeout_rate": to_lat["timeout_rate"],
+            "non_timeout_n": int(to_lat["non_timeout_n"]),
+            "non_timeout_seconds_mean": to_lat["non_timeout_seconds_mean"],
+            "non_timeout_seconds_p50": to_lat["non_timeout_seconds_p50"],
+            "non_timeout_seconds_p95": to_lat["non_timeout_seconds_p95"],
             "extra_calls": int(stat["extra_calls"]),
             "seconds_total": stat["seconds"],
             "mean_seconds": (stat["seconds"] / n) if n else 0.0,
@@ -1412,10 +1676,56 @@ def summarize(rows: list[dict]) -> dict:
             f" {_format_opt_pct(stat['delta_seconds_pct'], is_ref=is_ref):>7}"
         )
 
+    if any(summary["arm_outcomes"][arm]["timeout_count"] > 0 for arm in arms):
+        print("\nTimeout censoring sensitivity (uncensored non-timeout latency):")
+        for arm in arms:
+            stat = summary["arm_outcomes"][arm]
+            to_rate = (
+                f"{stat['timeout_rate'] * 100.0:.1f}%"
+                if stat["timeout_rate"] is not None
+                else "n/a"
+            )
+            print(
+                f"  {arm:{arm_w}} timeouts={stat['timeout_count']}/{stat['n']} ({to_rate})"
+                f" non_timeout_n={stat['non_timeout_n']}"
+                f" non_timeout_mean_s={_format_opt_num(stat['non_timeout_seconds_mean'])}"
+                f" non_timeout_p50_s={_format_opt_num(stat['non_timeout_seconds_p50'])}"
+            )
+
     print("\nArm telemetry:")
     for arm in arms:
         stat = summary["arm_outcomes"][arm]
         n = stat["n"]
+        patch_hidden_str = (
+            f"{stat['patch_hidden_passed']}/{stat['patch_hidden_recorded']}"
+            if stat["patch_hidden_recorded"]
+            else "n/a"
+        )
+        strict_accept_str = (
+            f"{stat['strict_accepted']}/{stat['strict_accept_recorded']}"
+            if stat["strict_accept_recorded"]
+            else "n/a"
+        )
+        acc1_str = (
+            f"{stat['accepted_at_1']}/{stat['accepted_at_1_measured_n']}"
+            if stat["accepted_at_1_measured_n"]
+            else "n/a (unmeasured)"
+        )
+        acc2_str = (
+            f"{stat['accepted_at_2']}/{stat['accepted_at_2_measured_n']}"
+            if stat["accepted_at_2_measured_n"]
+            else "n/a (unmeasured)"
+        )
+        acc3_str = (
+            f"{stat['accepted_at_3']}/{stat['accepted_at_3_measured_n']}"
+            if stat["accepted_at_3_measured_n"]
+            else "n/a (unmeasured)"
+        )
+        final_acc_str = (
+            f"{stat['final_accepted']}/{stat['final_accepted_recorded']}"
+            if stat["final_accepted_recorded"]
+            else "n/a"
+        )
         hidden_str = (
             f"{stat['hidden_passed']}/{stat['hidden_recorded']}"
             if stat["hidden_recorded"]
@@ -1431,6 +1741,17 @@ def summarize(rows: list[dict]) -> dict:
             if stat["audit_ran"]
             else f"0 (fail={stat['audit_failed']})"
         )
+        timeout_str = f" timeouts={stat['timeout_count']}"
+        if stat["timeout_count"] > 0:
+            timeout_str += (
+                f" (non_timeout_s={_format_opt_num(stat['non_timeout_seconds_mean'])}/"
+                f"{_format_opt_num(stat['non_timeout_seconds_p50'])},"
+                f" n={stat['non_timeout_n']})"
+            )
+        auditor_axis_detail = (
+            f" false_approvals={stat['false_approval']}"
+            f" false_abstentions={stat['false_abstention_count']}"
+        )
         token_detail = (
             f" extra_calls={stat['extra_calls']} tokens={stat['tokens_total']}"
             f" (mean={stat['mean_tokens']:.1f}"
@@ -1440,19 +1761,27 @@ def summarize(rows: list[dict]) -> dict:
                 else ""
             )
             + ")"
-            f" false_approvals={stat['false_approval']} unknowns={stat['unknowns']}"
-            f" errors={stat['errors']}"
+            + auditor_axis_detail
+            + f" unknowns={stat['unknowns']} errors={stat['errors']}"
             if stat["instrumented"] == n
             else f" tokens_measured={stat['tokens_measured_n']}/{n} detailed telemetry incomplete"
+            + auditor_axis_detail
         )
         print(
             f"  {arm:15} pass={stat['passed']}/{n}"
+            f" patch_hidden={patch_hidden_str}"
+            f" strict_accepted={strict_accept_str}"
+            f" accepted_at_1={acc1_str}"
+            f" accepted_at_2={acc2_str}"
+            f" accepted_at_3={acc3_str}"
+            f" final_accepted={final_acc_str}"
             f" hidden={hidden_str}"
             f" commit={commit_str}"
             f" audit={audit_str}"
             f" evidence={stat['evidence']}/{n}"
             f" contract_rej={stat['contract_rejected']}"
             f" mean_s={stat['mean_seconds']:.1f}"
+            + timeout_str
             + token_detail
         )
     return summary
@@ -1603,6 +1932,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", default=str(Path(__file__).with_name("heldout_results.jsonl")))
     parser.add_argument("--summarize", action="store_true", help="only summarize --out")
     parser.add_argument(
+        "--checkpoint", action="store_true", help="save every attempt and resume the same --out"
+    )
+    parser.add_argument("--plan", action="store_true", help="print attempt count without inference")
+    parser.add_argument(
         "--check-fixtures",
         action="store_true",
         help="verify every fixture passes smoke and fails hidden without calling any LLM",
@@ -1684,6 +2017,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
         dest="local_callers_override",
         help="optional override for --local-callers / --no-local-callers",
     )
+    parser.add_argument(
+        "--auto-lint",
+        action=argparse.BooleanOptionalAction,
+        default=run.DEFAULT_AUTO_LINT,
+        help="enable/disable Aider automatic linting after edits (default: False)",
+    )
+    parser.add_argument(
+        "--thinking-tokens",
+        default=None,
+        help="optional thinking token budget passed via Aider --thinking-tokens",
+    )
+    parser.add_argument(
+        "--oracle",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="enable/disable shared adaptive Oracle across all arms (default: True)",
+    )
+    parser.add_argument(
+        "--oracle-preflight",
+        action="store_true",
+        default=False,
+        help="also run a separate live-Oracle --exit preflight before starting trial attempts",
+    )
     return parser
 
 
@@ -1694,6 +2050,8 @@ def resolve_suite_cases(
     """Resolve trial cases for the selected suite without running hidden commands."""
     if args.replay_manifest is not None and args.suite != "replay":
         parser.error("--replay-manifest is only valid with --suite replay")
+    if args.thinking_tokens is not None and not args.thinking_tokens.strip():
+        parser.error("--thinking-tokens must be a non-empty string when specified")
 
     if args.suite == "requests":
         if args.cases or args.languages:
@@ -1727,12 +2085,119 @@ def resolve_suite_cases(
     return select_cases(args.cases, args.languages, parser)
 
 
+def _build_error_row(
+    *,
+    case_spec: run.CaseSpec,
+    arm: str,
+    round_id: int,
+    spec: str,
+    model: str,
+    map_tokens: int,
+    backend: str | None,
+    read_range: bool | None,
+    facts: bool | None,
+    facts_db: str | None,
+    facts_file: str | None,
+    local_callers_override: bool | None,
+    exc: Exception,
+    elapsed_seconds: float,
+    workdir: Path,
+    metadata: dict,
+) -> dict:
+    """Build a schema-compatible error row when run_spec raises unexpectedly."""
+    local_callers_enabled = (
+        bool(local_callers_override)
+        if local_callers_override is not None
+        else normalize_arm(arm) != "baseline"
+    )
+    facts_backend = "sqlite" if facts and facts_db else ("jsonl" if facts else "off")
+    return {
+        "schema_version": run.SCHEMA_VERSION,
+        "model": model,
+        "round": round_id,
+        "spec": spec,
+        "kind": case_spec.kind,
+        "language": case_spec.language,
+        "case": case_spec.name,
+        "arm": arm,
+        "local_callers_backend": backend,
+        "local_callers_read_range": read_range,
+        "local_callers_enabled": local_callers_enabled,
+        "local_callers_facts": local_callers_enabled,
+        "project_facts": facts,
+        "facts_backend": facts_backend,
+        "facts_db": facts_db,
+        "facts_file": facts_file,
+        "map_tokens": map_tokens,
+        "exit": -1,
+        "trial_error": f"{type(exc).__name__}: {exc}",
+        "oracle": False,
+        "evidence": False,
+        "read_range_attached": False,
+        "facts_attached": False,
+        "contract_rejected": False,
+        "audit_ran": False,
+        "audit_verdicts": [],
+        "audit_outcome": "not_run",
+        "audit_passed": None,
+        "audit_binding_verified": None,
+        "audit_calls": 0,
+        "audit_failed": False,
+        "unknowns": 0,
+        "errors": 0,
+        "false_approval": False,
+        "commit_outcome": "error",
+        "commit_passed": False,
+        "only_target_modified": False,
+        "commits_added": 0,
+        "committed": False,
+        "smoke_outcome": "error",
+        "smoke_passed": False,
+        "hidden_outcome": "error",
+        "hidden_passed": False,
+        "editor_calls": 0,
+        "extra_calls": 0,
+        "tokens": None,
+        "tokens_measured": False,
+        "editor_tokens": None,
+        "audit_tokens": None,
+        "first_editor_prompt_tokens": None,
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "calls_by_role": {},
+        "tokens_by_role": {},
+        "effective_model_params": None,
+        "config_provenance": None,
+        "ignored_settings": [],
+        "patch_hidden_passed": False,
+        "strict_accepted": False,
+        "passed": False,
+        "candidate_sha256": None,
+        "proposal_trace_version": run.PROPOSAL_TRACE_SCHEMA_VERSION,
+        "proposal_trace_measured": True,
+        "proposal_trace": [],
+        "proposal_count": 0,
+        "accepted_at_1": False,
+        "accepted_at_2": False,
+        "accepted_at_3": False,
+        "final_accepted": False,
+        "seconds": round(elapsed_seconds, 1),
+        "patch": "",
+        "workdir": str(workdir),
+        "metadata": dict(metadata),
+    }
+
+
 def main(argv: list[str] | None = None):
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
     if args.replay_manifest is not None and args.suite != "replay":
         parser.error("--replay-manifest is only valid with --suite replay")
+    if args.thinking_tokens is not None and not args.thinking_tokens.strip():
+        parser.error("--thinking-tokens must be a non-empty string when specified")
+    if args.oracle_preflight and not args.oracle:
+        parser.error("--oracle-preflight cannot be combined with --no-oracle")
 
     out = Path(args.out)
     if args.summarize:
@@ -1757,7 +2222,38 @@ def main(argv: list[str] | None = None):
         for backend, read_range, facts in control_grid
     ]
     random.Random(args.seed).shuffle(jobs)
+    if not jobs:
+        parser.error("select at least one trial attempt")
+    model_contract: dict | None = None
+    if args.thinking_tokens is not None:
+        model_contract = run.inspect_model_request_contract(
+            args.model, thinking_tokens=args.thinking_tokens
+        )
+        if not model_contract["thinking_tokens_supported"]:
+            parser.error(
+                model_contract["unsupported_reason"]
+                or f"--thinking-tokens is not supported for model {args.model!r}"
+            )
+    if args.plan:
+        print(json.dumps({"suite": args.suite, "cases": len(selected_cases), "attempts": len(jobs)}))
+        return
 
+    if model_contract is None:
+        model_contract = run.inspect_model_request_contract(
+            args.model, thinking_tokens=args.thinking_tokens
+        )
+    try:
+        preflight = run.run_subprocess_preflight(
+            args.model,
+            model_contract["effective_params"],
+            auto_lint=args.auto_lint,
+            thinking_tokens=args.thinking_tokens,
+        )
+        if args.oracle_preflight:
+            run.run_oracle_preflight(args.model)
+    except RuntimeError as exc:
+        parser.error(str(exc))
+    provider_provenance = run.probe_provider_provenance(args.model)
     run_meta = run.collect_run_metadata(
         model=args.model,
         suite=args.suite,
@@ -1767,6 +2263,12 @@ def main(argv: list[str] | None = None):
         arms=arms,
         specs=specs,
         cases=[case.name for case in selected_cases],
+        auto_lint=args.auto_lint,
+        pythonhashseed=run.DEFAULT_PYTHONHASHSEED,
+        thinking_tokens=args.thinking_tokens,
+        model_contract=model_contract,
+        config_provenance=preflight["config_provenance"],
+        provider_provenance=provider_provenance,
         controls={
             "backends": [b for b in dict.fromkeys(b for b, _, _ in control_grid)],
             "read_ranges": [rr for rr in dict.fromkeys(rr for _, rr, _ in control_grid)],
@@ -1775,9 +2277,44 @@ def main(argv: list[str] | None = None):
             "facts_file": args.facts_file,
             "local_callers": args.local_callers_override,
             "preset": args.preset,
+            "auto_lint": args.auto_lint,
+            "oracle": args.oracle,
+            "pythonhashseed": run.DEFAULT_PYTHONHASHSEED,
+            "thinking_tokens": args.thinking_tokens,
+            "requested_thinking_tokens": model_contract["requested_thinking_tokens"],
+            "effective_model_params": model_contract["effective_params"],
         },
     )
-    run.write_run_metadata(out.with_suffix(".meta.json"), run_meta)
+    if args.checkpoint:
+        out = out.resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if args.suite == "replay":
+            import replay_corpus
+
+            manifest_path = args.replay_manifest or os.environ[replay_corpus.MANIFEST_ENV_VAR]
+            manifest, _ = replay_corpus.load_manifest(manifest_path)
+            run_meta["replay_manifest_sha256"] = manifest.preregistration.manifest_sha256
+        signature = checkpoint.fingerprint(run_meta, selected_cases, run.ROOT)
+        try:
+            with FileLock(str(out.with_suffix(".lock")), timeout=0):
+                saved, rows = checkpoint.open_run(out, run_meta, signature, len(jobs))
+                print(f"Checkpoint {len(rows)}/{len(jobs)} attempts complete", flush=True)
+                if len(rows) < len(jobs):
+                    _run_jobs(args, jobs, out, saved, rows)
+                else:
+                    summarize(rows)
+        except (Timeout, OSError, ValueError, KeyError) as exc:
+            parser.error(f"cannot open checkpoint {out}: {exc}")
+        return
+
+    sidecar = out.with_suffix(".meta.json")
+    if sidecar.exists() and "checkpoint_signature" in sidecar.read_text(encoding="utf-8"):
+        parser.error("this output uses checkpoints; rerun with --checkpoint")
+    run.write_run_metadata(sidecar, run_meta)
+    _run_jobs(args, jobs, out, run_meta, [])
+
+
+def _run_jobs(args, jobs, out, run_meta, rows):
     row_meta = {
         "schema_version": run_meta["schema_version"],
         "run_id": run_meta["run_id"],
@@ -1789,31 +2326,235 @@ def main(argv: list[str] | None = None):
         "seed": run_meta["seed"],
     }
 
-    workdir = Path(tempfile.mkdtemp(prefix="aider-heldout-"))
+    artifacts = None
+    if args.checkpoint:
+        artifacts = out.parent / f"{out.stem}-artifacts"
+        artifacts.mkdir(exist_ok=True)
+    workdir = Path(tempfile.mkdtemp(prefix="aider-heldout-", dir=artifacts))
     print(workdir, flush=True)
-    rows = []
-    for r, case_spec, spec, arm, backend, read_range, facts in jobs:
-        result = run.run_spec(
-            output=workdir,
-            case_spec=case_spec,
-            arm=arm,
-            round_id=r,
-            map_tokens=args.map_tokens,
-            spec=spec,
-            model=args.model,
-            backend=backend,
-            read_range=read_range,
-            facts=facts,
-            facts_db=args.facts_db,
-            facts_file=args.facts_file,
-            local_callers=args.local_callers_override,
-            metadata=row_meta,
-        )
+    completed = len(rows)
+    for job_index, (r, case_spec, spec, arm, backend, read_range, facts) in enumerate(
+        jobs[completed:], start=completed
+    ):
+        job_start = time.monotonic()
+        try:
+            result = run.run_spec(
+                output=workdir,
+                case_spec=case_spec,
+                arm=arm,
+                round_id=r,
+                map_tokens=args.map_tokens,
+                spec=spec,
+                model=args.model,
+                backend=backend,
+                read_range=read_range,
+                facts=facts,
+                facts_db=args.facts_db,
+                facts_file=args.facts_file,
+                local_callers=args.local_callers_override,
+                metadata=row_meta,
+                auto_lint=args.auto_lint,
+                thinking_tokens=args.thinking_tokens,
+                expected_model_params=run_meta.get("effective_model_params"),
+                oracle=args.oracle,
+            )
+        except run.TrialParameterDriftError:
+            raise
+        except Exception as exc:
+            result = _build_error_row(
+                case_spec=case_spec,
+                arm=arm,
+                round_id=r,
+                spec=spec,
+                model=args.model,
+                map_tokens=args.map_tokens,
+                backend=backend,
+                read_range=read_range,
+                facts=facts,
+                facts_db=args.facts_db,
+                facts_file=args.facts_file,
+                local_callers_override=args.local_callers_override,
+                exc=exc,
+                elapsed_seconds=time.monotonic() - job_start,
+                workdir=workdir,
+                metadata=row_meta,
+            )
+        result["attempt_ordinal"] = job_index
+        if args.checkpoint:
+            result["checkpoint_job"] = job_index
+            checkpoint.append(out, result)
+            print(f"Checkpoint {job_index + 1}/{len(jobs)} attempts complete", flush=True)
+        else:
+            with out.open("a") as stream:
+                stream.write(json.dumps(result) + "\n")
         rows.append(result)
         print(json.dumps({k: v for k, v in result.items() if k != "patch"}), flush=True)
-        with out.open("a") as stream:
-            stream.write(json.dumps(result) + "\n")
     summarize(rows)
+
+
+def verify_run_integrity(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    metadata: Mapping[str, object] | None = None,
+    expected_arms: Sequence[str] | None = None,
+    expected_cases: Sequence[str] | None = None,
+    expected_specs: Sequence[str] | None = None,
+    expected_rounds: int | None = None,
+) -> dict[str, object]:
+    """Verify paired arm coverage, duplicate rows, effective settings, fingerprints, and ordinals.
+
+    Returns a structured report dict with ``ok: bool`` and per-axis diagnostics.
+    """
+    issues: list[str] = []
+
+    arms_expected = (
+        [normalize_arm(str(a)) for a in expected_arms]
+        if expected_arms is not None
+        else (
+            [normalize_arm(str(a)) for a in metadata["arms"]]
+            if isinstance(metadata, Mapping) and isinstance(metadata.get("arms"), list)
+            else sorted({normalize_arm(str(r.get("arm") or "")) for r in rows if r.get("arm")})
+        )
+    )
+    arms_expected_set = set(arms_expected)
+
+    # 1. Duplicate row detection & paired arm coverage
+    seen_row_keys: dict[tuple, list[int]] = defaultdict(list)
+    arms_by_pair: dict[tuple, set[str]] = defaultdict(set)
+    for idx, row in enumerate(rows):
+        arm = normalize_arm(str(row.get("arm") or ""))
+        ctrl_key = (
+            row.get("local_callers_backend"),
+            row.get("local_callers_read_range"),
+            row.get("project_facts"),
+        )
+        pair_key = (row.get("case"), row.get("spec"), row.get("round"), ctrl_key)
+        row_key = (*pair_key, arm)
+        seen_row_keys[row_key].append(idx)
+        arms_by_pair[pair_key].add(arm)
+
+    duplicate_rows = [
+        {"key": key, "indices": indices}
+        for key, indices in seen_row_keys.items()
+        if len(indices) > 1
+    ]
+    if duplicate_rows:
+        issues.append(f"detected {len(duplicate_rows)} duplicate trial row key(s)")
+
+    incomplete_pairs: list[dict[str, object]] = []
+    for pair_key, present_arms in sorted(arms_by_pair.items(), key=lambda item: str(item[0])):
+        missing = sorted(arms_expected_set - present_arms)
+        if missing:
+            incomplete_pairs.append({"pair_key": pair_key, "missing_arms": missing})
+    if incomplete_pairs:
+        issues.append(f"incomplete paired arm coverage on {len(incomplete_pairs)} pair(s)")
+
+    if expected_cases is not None:
+        observed_cases = {str(r.get("case")) for r in rows}
+        missing_cases = sorted(set(expected_cases) - observed_cases)
+        if missing_cases:
+            issues.append(f"missing expected cases: {', '.join(missing_cases)}")
+    if expected_specs is not None:
+        observed_specs = {str(r.get("spec")) for r in rows}
+        missing_specs = sorted(set(expected_specs) - observed_specs)
+        if missing_specs:
+            issues.append(f"missing expected specs: {', '.join(missing_specs)}")
+    if expected_rounds is not None:
+        observed_rounds = {r.get("round") for r in rows}
+        missing_rounds = [r for r in range(expected_rounds) if r not in observed_rounds]
+        if missing_rounds:
+            issues.append(f"missing expected rounds: {missing_rounds}")
+
+    # 2. Effective settings verification
+    expected_params = (
+        metadata.get("effective_model_params")
+        if isinstance(metadata, Mapping)
+        and isinstance(metadata.get("effective_model_params"), dict)
+        else None
+    )
+    settings_mismatches: list[dict[str, object]] = []
+    for idx, row in enumerate(rows):
+        ignored = list(row.get("ignored_settings") or [])
+        actual_params = row.get("effective_model_params")
+        if expected_params is not None and (actual_params is not None or ignored):
+            diffs = run.compare_effective_model_params(
+                expected_params,
+                actual_params if isinstance(actual_params, dict) else None,
+                ignored,
+            )
+            if diffs:
+                settings_mismatches.append({"index": idx, "mismatches": diffs})
+        elif ignored:
+            settings_mismatches.append(
+                {"index": idx, "mismatches": [f"ignored settings: {', '.join(ignored)}"]}
+            )
+    if settings_mismatches:
+        issues.append(f"effective model settings mismatch on {len(settings_mismatches)} row(s)")
+
+    # 3. Run fingerprints & run_id consistency
+    expected_run_id = metadata.get("run_id") if isinstance(metadata, Mapping) else None
+    checkpoint_signature = (
+        metadata.get("checkpoint_signature") if isinstance(metadata, Mapping) else None
+    )
+    observed_run_ids = sorted(
+        {
+            str(r.get("metadata", {}).get("run_id"))
+            for r in rows
+            if isinstance(r.get("metadata"), Mapping) and r["metadata"].get("run_id") is not None
+        }
+    )
+    fingerprint_issues: list[str] = []
+    if expected_run_id is not None:
+        for rid in observed_run_ids:
+            if rid != str(expected_run_id):
+                fingerprint_issues.append(
+                    f"row run_id {rid!r} differs from metadata run_id {expected_run_id!r}"
+                )
+    elif len(observed_run_ids) > 1:
+        fingerprint_issues.append(f"multiple run_ids in rows: {observed_run_ids}")
+    if fingerprint_issues:
+        issues.extend(fingerprint_issues)
+
+    # 4. Attempt ordinals (attempt_ordinal / checkpoint_job)
+    ordinal_issues: list[str] = []
+    ordinals: list[int] = []
+    for idx, row in enumerate(rows):
+        raw_ord = (
+            row.get("attempt_ordinal")
+            if row.get("attempt_ordinal") is not None
+            else row.get("checkpoint_job")
+        )
+        if raw_ord is not None:
+            ordinals.append(int(raw_ord))
+    if ordinals:
+        if len(ordinals) != len(rows):
+            ordinal_issues.append("only a subset of rows carry attempt_ordinal/checkpoint_job")
+        if len(set(ordinals)) != len(ordinals):
+            ordinal_issues.append("duplicate attempt ordinals detected")
+        expected_seq = list(range(len(ordinals)))
+        if sorted(ordinals) != expected_seq:
+            ordinal_issues.append(
+                f"non-contiguous attempt ordinals: expected 0..{len(ordinals) - 1}, got {ordinals}"
+            )
+    if ordinal_issues:
+        issues.extend(ordinal_issues)
+
+    total_pairs = len(arms_by_pair)
+    complete_pairs = total_pairs - len(incomplete_pairs)
+    return {
+        "ok": not issues,
+        "issues": issues,
+        "total_rows": len(rows),
+        "total_pairs": total_pairs,
+        "complete_pairs": complete_pairs,
+        "incomplete_pairs": incomplete_pairs,
+        "duplicate_rows": duplicate_rows,
+        "settings_mismatches": settings_mismatches,
+        "run_ids": observed_run_ids,
+        "checkpoint_signature": checkpoint_signature,
+        "ordinal_count": len(ordinals),
+        "ordinal_issues": ordinal_issues,
+    }
 
 
 if __name__ == "__main__":

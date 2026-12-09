@@ -1,0 +1,16 @@
+{
+  "inherited_upstream": "inventoried deterministically (13,138 commits, digest reproduced 3 Dec 2026); semantic study limited to proposal-context/edit/verification slices; slice U1: 3 revert groups read (R-024..R-026), 7 reverts sampled, repomap fix chains pending; slice U2: repomap.py and editblock_coder.py ranked by Git filter; 6 clusters read (R-027..R-032); slice U3 (final): mentioned-ident ranking, tree-sitter pin/cache, editblock elision and new-file validation read (R-033..R-036); R-012/R-030 consolidated",
+  "fork": "inventoried (92 commits in scope, digest reproduced); records F-/R- cover issue #5 work; issues/PRs #5-#13 not re-read",
+  "post_baseline_upstream": "main at baseline; debug-works +1 commit (466df1f) not analysed",
+  "review": "two read-only passes cover all F- records; episodes checked less deeply; R-021 and R-023 pending evidence",
+  "pending": [
+    "applies_when rules",
+    "fresh live calibration for R-020",
+    "Oracle grounding (catalog unreachable earlier)",
+    "F-010 and F-003 evidence",
+    "deeper upstream thematic mining",
+    "issue/PR threads for all upstream clusters",
+    "Not mined (stopped by instruction): editblock shell-command chain, tree-sitter query churn (2025-03), remaining sampled reverts",
+    "Issue/PR threads for R-028, R-031, R-034 not read from primary sources"
+  ]
+}

@@ -1,0 +1,243 @@
+schema_version: 1
+repository: pavlosuperhero/aider
+facts:
+  - id: F-001
+    scope: Repository memory
+    status: active
+    claim: This repository keeps its coding-agent memory in two versioned YAML files at the Git root.
+    sources:
+      - label: Repository instructions
+        path: AGENTS.md
+  - id: F-002
+    scope: Runtime Facts
+    status: active
+    claim: --facts is opt-in for adding project facts to model context.
+    sources:
+      - label: CLI flag
+        path: aider/args.py
+        line: 188
+  - id: F-003
+    scope: Runtime Facts storage
+    status: active
+    claim: With Facts enabled, the default store is .aider.facts.jsonl at the project root.
+    sources:
+      - label: CLI default
+        path: aider/args.py
+        line: 198
+      - label: backend routing test
+        path: tests/basic/test_project_facts.py
+        line: 130
+  - id: F-004
+    scope: Runtime Facts verification
+    status: active
+    claim: Default retrieval excludes model-generated candidates until explicit confirmation.
+    sources:
+      - label: Confirmation test
+        path: tests/basic/test_project_facts.py
+        line: 538
+  - id: F-005
+    scope: Runtime Facts freshness
+    status: active
+    claim: Changing a file bound to a fact marks that fact stale on revalidation.
+    sources:
+      - label: Source invalidation test
+        path: tests/basic/test_project_facts.py
+        line: 576
+  - id: F-006
+    scope: Caller backend
+    status: active
+    claim: builtin is the default backend when local caller discovery is enabled.
+    sources:
+      - label: CLI flag
+        path: aider/args.py
+        line: 167
+  - id: F-007
+    scope: Caller context
+    status: active
+    claim: --local-callers-read-range opts into bounded, read-only caller context.
+    sources:
+      - label: CLI flag
+        path: aider/args.py
+        line: 178
+  - id: F-008
+    scope: 'Issue #13 acceptance'
+    status: active
+    claim: Accepted@1 requires a first edit proposal that passes independent acceptance checks within
+      the allowed edit scope.
+    sources:
+      - label: 'Issue #13'
+        url: https://github.com/pavlosuperhero/aider/issues/13
+  - id: F-009
+    scope: Runtime Facts storage
+    status: active
+    claim: --facts-db selects SQLite when Facts is enabled.
+    sources:
+      - label: CLI flag
+        path: aider/args.py
+        line: 208
+      - label: backend routing test
+        path: tests/basic/test_project_facts.py
+        line: 130
+  - id: F-010
+    scope: Caller backend
+    status: active
+    claim: The auto caller backend uses Cymbal with a built-in fallback.
+    sources:
+      - label: Backend fallback test
+        path: tests/basic/test_cymbal_callers.py
+        line: 2041
+  - id: F-011
+    scope: Caller target selection
+    status: active
+    claim: Target seeding tries exact and then sub-token matches and returns an empty target set
+      when neither matches.
+    sources:
+      - label: Target selector
+        path: aider/local_callers.py
+        line: 435
+      - label: precision regression
+        path: tests/basic/test_local_callers.py
+        line: 1115
+  - id: F-012
+    scope: C/C++ caller targets
+    status: active
+    claim: Builtin and Cymbal use is_c_cpp_macro_name to exclude macro-like C/C++ target names.
+    sources:
+      - label: Builtin extraction
+        path: aider/local_callers.py
+        line: 2110
+      - label: Cymbal extraction
+        path: aider/cymbal_callers.py
+        line: 2497
+  - id: F-013
+    scope: Caller discovery
+    status: active
+    claim: Both backends can attach caller evidence from the same file as the target definition.
+    sources:
+      - label: Builtin test
+        path: tests/basic/test_local_callers.py
+        line: 1169
+      - label: Cymbal parity test
+        path: tests/basic/test_cymbal_callers.py
+        line: 1755
+  - id: F-014
+    scope: Trial isolation
+    status: active
+    claim: --no-default-model-settings skips discovery of default model settings files.
+    sources:
+      - label: CLI flag
+        path: aider/args.py
+        line: 322
+      - label: settings loader
+        path: aider/main.py
+        line: 1098
+  - id: F-015
+    scope: 'Issue #5 behavioral runner'
+    status: active
+    claim: The trial command enables adaptive Oracle for every arm, including the callers-off baseline.
+    sources:
+      - label: Trial command
+        path: scripts/local_context_trial/run.py
+        line: 1698
+  - id: F-016
+    scope: 'Issue #5 scoring at 538cff4'
+    status: superseded
+    claim: The independently scored unit was the final worktree after Aider exited.
+    superseded_by: F-020
+    revision:
+      commit: 538cff438cdff6a9b425ff53dc078295e78ddf67
+    sources:
+      - label: Pinned final-worktree scoring
+        url: https://github.com/pavlosuperhero/aider/blob/538cff438cdff6a9b425ff53dc078295e78ddf67/scripts/local_context_trial/run.py#L1310-L1327
+  - id: F-017
+    scope: Runtime Facts command
+    status: active
+    claim: Normal CLI use requires --facts to enable /fact.
+    sources:
+      - label: CLI flag
+        path: aider/args.py
+        line: 188
+      - label: command gate
+        path: aider/commands.py
+        line: 1770
+  - id: F-018
+    scope: Bash caller targets
+    status: active
+    claim: Both backends recognize Bash targets in extensionless scripts with a supported shebang.
+    sources:
+      - label: Builtin test
+        path: tests/basic/test_local_callers.py
+        line: 1371
+      - label: Cymbal test
+        path: tests/basic/test_cymbal_callers.py
+        line: 2125
+  - id: F-019
+    scope: Built-in Rust caller coverage
+    status: active
+    claim: An ambiguous Rust trait-method receiver can make caller evidence INCOMPLETE.
+    sources:
+      - label: Ambiguity test
+        path: tests/basic/test_local_callers.py
+        line: 1446
+  - id: F-020
+    scope: 'Issue #5 proposal verification'
+    status: active
+    claim: The runner reapplies traced proposal diffs to a clean base snapshot for smoke and hidden
+      checks.
+    revision:
+      base_commit: 538cff438cdff6a9b425ff53dc078295e78ddf67
+      worktree: true
+    sources:
+      - label: Snapshot verifier
+        path: scripts/local_context_trial/run.py
+        line: 861
+      - label: runner wiring
+        path: scripts/local_context_trial/run.py
+        line: 1830
+      - label: snapshot limitation
+        path: REASONING_BANK.yaml
+        episode_id: R-001
+  - id: F-021
+    scope: 'Issue #5 final-diff fallback'
+    status: active
+    claim: A final-diff-only run leaves Accepted@1/2/3 unmeasured.
+    revision:
+      base_commit: 538cff438cdff6a9b425ff53dc078295e78ddf67
+      worktree: true
+    sources:
+      - label: End-to-end regression
+        path: tests/basic/test_local_context_trial.py
+        line: 3374
+  - id: F-022
+    scope: 'Issue #5 auditor calibration'
+    status: active
+    claim: The calibration CLI rejects an external suite whose digest differs from --expected-suite-sha256.
+    revision:
+      base_commit: 538cff438cdff6a9b425ff53dc078295e78ddf67
+      worktree: true
+    sources:
+      - label: Digest mismatch test
+        path: tests/basic/test_auditor_calibration.py
+        line: 736
+  - id: F-023
+    scope: Caller ranking
+    status: active
+    claim: Both backends rank cross-file production callers ahead of same-file callers.
+    sources:
+      - label: Builtin test
+        path: tests/basic/test_local_callers.py
+        line: 1169
+      - label: Cymbal parity test
+        path: tests/basic/test_cymbal_callers.py
+        line: 1755
+  - id: F-024
+    scope: Issue #5 replay fixtures
+    status: active
+    claim: Replay case materialization requires each declared editable file to exist in the pinned base.
+    sources:
+      - label: Base materialization
+        path: scripts/local_context_trial/replay_corpus.py
+        line: 1410
+      - label: Editable-file validation
+        path: scripts/local_context_trial/replay_corpus.py
+        line: 1030
