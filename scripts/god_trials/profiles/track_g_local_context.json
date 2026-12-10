@@ -67,16 +67,18 @@
     },
     {
       "arm_id": "READ_RANGE",
-      "description": "Only ReadRange enabled",
+      "description": "ReadRange enabled on top of its prerequisite builtin local callers (incremental vs CALLERS_BUILTIN)",
       "oracle": false,
       "grace": false,
       "grace_mode": "off",
       "legacy_facts": false,
-      "local_callers": false,
-      "local_callers_backend": "none",
+      "local_callers": true,
+      "local_callers_backend": "builtin",
+      "local_callers_mode": "passive",
       "read_range": true,
       "tdd": false,
-      "caller_audit": false
+      "caller_audit": false,
+      "is_factorial_combination": true
     },
     {
       "arm_id": "LEGACY_FACTS",
@@ -87,22 +89,40 @@
       "legacy_facts": true,
       "local_callers": false,
       "local_callers_backend": "none",
+      "local_callers_mode": "passive",
       "read_range": false,
       "tdd": false,
       "caller_audit": false
     },
     {
-      "arm_id": "CALLER_AUDIT",
-      "description": "Only strict caller_audit enabled",
+      "arm_id": "CALLER_CONTRACT",
+      "description": "Caller Contract mode enabled on top of its prerequisite builtin local callers (incremental vs CALLERS_BUILTIN)",
       "oracle": false,
       "grace": false,
       "grace_mode": "off",
       "legacy_facts": false,
-      "local_callers": false,
-      "local_callers_backend": "none",
+      "local_callers": true,
+      "local_callers_backend": "builtin",
+      "local_callers_mode": "contract",
       "read_range": false,
       "tdd": false,
-      "caller_audit": true
+      "caller_audit": false,
+      "is_factorial_combination": true
+    },
+    {
+      "arm_id": "CALLER_AUDIT",
+      "description": "Strict caller_audit enabled on top of its prerequisite builtin local callers (incremental vs CALLERS_BUILTIN)",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": true,
+      "local_callers_backend": "builtin",
+      "local_callers_mode": "passive",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": true,
+      "is_factorial_combination": true
     },
     {
       "arm_id": "TDD",

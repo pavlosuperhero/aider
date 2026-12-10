@@ -34,13 +34,14 @@
   "arms": [
     {
       "arm_id": "BASELINE",
-      "description": "DAEDAL baseline (--no-oracle --no-grace --no-facts)",
+      "description": "DAEDAL baseline (--no-oracle --no-grace; all unrelated experimental components explicitly disabled)",
       "oracle": false,
       "grace": false,
       "grace_mode": "off",
       "legacy_facts": false,
       "local_callers": false,
       "local_callers_backend": "none",
+      "local_callers_mode": "passive",
       "read_range": false,
       "tdd": false,
       "caller_audit": false,
@@ -49,18 +50,25 @@
       "extra_flags": [
         "--no-oracle",
         "--no-grace",
-        "--no-facts"
+        "--no-facts",
+        "--no-local-callers",
+        "--local-callers-mode",
+        "passive",
+        "--no-local-callers-read-range",
+        "--no-local-callers-audit",
+        "--no-tdd"
       ]
     },
     {
       "arm_id": "ORACLE",
-      "description": "Oracle-only (--oracle --no-grace --no-facts)",
+      "description": "Oracle-only (--oracle --no-grace; all unrelated experimental components explicitly disabled)",
       "oracle": true,
       "grace": false,
       "grace_mode": "off",
       "legacy_facts": false,
       "local_callers": false,
       "local_callers_backend": "none",
+      "local_callers_mode": "passive",
       "read_range": false,
       "tdd": false,
       "caller_audit": false,
@@ -69,18 +77,25 @@
       "extra_flags": [
         "--oracle",
         "--no-grace",
-        "--no-facts"
+        "--no-facts",
+        "--no-local-callers",
+        "--local-callers-mode",
+        "passive",
+        "--no-local-callers-read-range",
+        "--no-local-callers-audit",
+        "--no-tdd"
       ]
     },
     {
       "arm_id": "GRACE",
-      "description": "GRACE-only conservative early mode (--no-oracle --grace --grace-mode early --no-facts)",
+      "description": "GRACE-only conservative early mode (--no-oracle --grace --grace-mode early; all unrelated experimental components explicitly disabled)",
       "oracle": false,
       "grace": true,
       "grace_mode": "early",
       "legacy_facts": false,
       "local_callers": false,
       "local_callers_backend": "none",
+      "local_callers_mode": "passive",
       "read_range": false,
       "tdd": false,
       "caller_audit": false,
@@ -91,18 +106,25 @@
         "--grace",
         "--grace-mode",
         "early",
-        "--no-facts"
+        "--no-facts",
+        "--no-local-callers",
+        "--local-callers-mode",
+        "passive",
+        "--no-local-callers-read-range",
+        "--no-local-callers-audit",
+        "--no-tdd"
       ]
     },
     {
       "arm_id": "GOD",
-      "description": "Full GOD composition conservative early mode (--oracle --grace --grace-mode early --no-facts)",
+      "description": "Full GOD composition conservative early mode (--oracle --grace --grace-mode early; all unrelated experimental components explicitly disabled)",
       "oracle": true,
       "grace": true,
       "grace_mode": "early",
       "legacy_facts": false,
       "local_callers": false,
       "local_callers_backend": "none",
+      "local_callers_mode": "passive",
       "read_range": false,
       "tdd": false,
       "caller_audit": false,
@@ -113,10 +135,35 @@
         "--grace",
         "--grace-mode",
         "early",
-        "--no-facts"
+        "--no-facts",
+        "--no-local-callers",
+        "--local-callers-mode",
+        "passive",
+        "--no-local-callers-read-range",
+        "--no-local-callers-audit",
+        "--no-tdd"
       ]
     }
   ],
+  "runtime_config": {
+    "map_tokens": 1024,
+    "map_refresh": "manual",
+    "edit_format": "diff",
+    "auto_test": false,
+    "auto_lint": false,
+    "auto_commits": false,
+    "dirty_commits": false,
+    "auto_add_file_mentions": false,
+    "detect_urls": false,
+    "suggest_shell_commands": false,
+    "restore_chat_history": false,
+    "max_reflections": 3,
+    "max_chat_history_tokens": 4096,
+    "oracle_max_context_tokens": 4096,
+    "grace_max_context_chars": 1800,
+    "cache_prompts": false,
+    "cache_keepalive_pings": 0
+  },
   "evaluator": {
     "evaluator_id": "track-a-smoke-deterministic-eval-v1",
     "version": "1.0.0",
@@ -137,13 +184,14 @@
     "max_wall_seconds_per_slot": 300,
     "max_total_wall_seconds": 1200,
     "max_model_calls_per_slot": 8,
-    "max_reflections_per_slot": 4,
+    "max_reflections_per_slot": 3,
     "concurrency": 1
   },
   "isolation_policy": {
     "scrubbed_single_commit_snapshot": true,
     "seatbelt_profile_required": true,
-    "cloud_fallback_allowed": false
+    "cloud_fallback_allowed": false,
+    "strip_inherited_config_and_env": true
   },
   "replicate_blocks": 1,
   "resume_policy": {
@@ -151,5 +199,5 @@
     "forbid_redispatch_launched_or_completed": true
   },
   "output_dir": "trial-results/god-track-a-smoke-v1",
-  "notes": "Frozen 4-slot Stage 1 Track A smoke plan (BASELINE, ORACLE, GRACE, GOD; 1 task, concurrency=1, 300s/slot, --no-facts, GRACE early mode). Awaiting explicit owner authorization before live local-Qwen dispatch."
+  "notes": "Frozen 4-slot Stage 1 Track A smoke plan (BASELINE, ORACLE, GRACE, GOD; 1 task, concurrency=1, 300s/slot, all unrelated experimental DAEDAL components explicitly disabled and frozen identical runtime_config verified via real aider.args parser). Awaiting explicit owner authorization before live local-Qwen dispatch."
 }

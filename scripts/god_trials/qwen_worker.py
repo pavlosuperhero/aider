@@ -260,6 +260,116 @@ def _default_subprocess_runner(
     )
 
 
+DEFAULT_FROZEN_RUNTIME_CONFIG: dict[str, Any] = {
+    "map_tokens": 1024,
+    "map_refresh": "manual",
+    "edit_format": "diff",
+    "auto_test": False,
+    "auto_lint": False,
+    "auto_commits": False,
+    "dirty_commits": False,
+    "auto_add_file_mentions": False,
+    "detect_urls": False,
+    "suggest_shell_commands": False,
+    "restore_chat_history": False,
+    "max_reflections": 3,
+    "max_chat_history_tokens": 4096,
+    "oracle_max_context_tokens": 4096,
+    "grace_max_context_chars": 1800,
+    "cache_prompts": False,
+    "cache_keepalive_pings": 0,
+}
+
+_SAFE_PASSTHROUGH_ENV_KEYS = (
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+)
+
+_CONTAMINATING_WORKSPACE_DOTFILES = (
+    ".aider.conf.yml",
+    ".aider.model.settings.yml",
+    ".aider.model.metadata.json",
+    ".env",
+)
+
+
+def resolve_runtime_config(profile: ExperimentProfile | None) -> dict[str, Any]:
+    """Merge frozen default runtime settings with profile.runtime_config."""
+    merged = dict(DEFAULT_FROZEN_RUNTIME_CONFIG)
+    if profile is not None and isinstance(profile.runtime_config, Mapping):
+        for k, v in profile.runtime_config.items():
+            if k in merged:
+                merged[k] = v
+    return merged
+
+
+def prepare_isolated_config_dir(slot_dir: Path) -> tuple[Path, Path, Path]:
+    """Create a clean per-slot HOME with empty read-only config and .env files."""
+    iso_home = Path(slot_dir).resolve() / "isolated_home"
+    iso_home.mkdir(parents=True, exist_ok=True)
+    empty_conf = iso_home / "empty.aider.conf.yml"
+    empty_env = iso_home / "empty.env"
+    for fp in (empty_conf, empty_env):
+        if fp.exists():
+            os.chmod(fp, 0o600)
+        fp.write_text("", encoding="utf-8")
+        os.chmod(fp, 0o444)
+    return iso_home, empty_conf, empty_env
+
+
+def strip_inherited_workspace_dotfiles(workspace_dir: Path) -> list[str]:
+    """Remove any inherited Aider config or .env dotfiles from the worker workspace."""
+    removed: list[str] = []
+    ws = Path(workspace_dir).resolve()
+    for name in _CONTAMINATING_WORKSPACE_DOTFILES:
+        target = ws / name
+        if target.exists() and target.is_file():
+            target.unlink()
+            removed.append(name)
+    return removed
+
+
+def build_sanitized_worker_env(
+    *,
+    config: LocalQwenWorkerConfig,
+    profile: ExperimentProfile,
+    isolated_home: Path,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build a contamination-free environment for the worker subprocess.
+
+    Drops all host AIDER_*, OPENAI_*, ANTHROPIC_*, GEMINI_*, ORACLE_*, GRACE_*,
+    LITELLM_*, proxy, and XDG/HOME config variables so inherited shell settings
+    and ~/.aider.conf.yml cannot contaminate experimental arms.
+    """
+    src = os.environ if base_env is None else base_env
+    env: dict[str, str] = {}
+    for key in _SAFE_PASSTHROUGH_ENV_KEYS:
+        if key in src:
+            env[key] = str(src[key])
+    iso_str = str(Path(isolated_home).resolve())
+    env["HOME"] = iso_str
+    env["XDG_CONFIG_HOME"] = iso_str
+    env["PYTHONPATH"] = str(config.effective_runner_root)
+    env["OPENAI_API_KEY"] = "local-qwen-placeholder"
+    env["OPENAI_API_BASE"] = config.endpoint_base_url
+    env["AIDER_TRIAL_SEED"] = str(profile.seed)
+    env["AIDER_TRIAL_TEMPERATURE"] = str(profile.sampling.get("temperature", 0.0))
+    env["AIDER_TRIAL_TOP_P"] = str(profile.sampling.get("top_p", 1.0))
+    env["AIDER_TRIAL_MAX_TOKENS"] = str(profile.sampling.get("max_tokens", 4096))
+    rcfg = resolve_runtime_config(profile)
+    env["AIDER_TRIAL_MAX_REFLECTIONS"] = str(
+        profile.resource_budget.get("max_reflections_per_slot", rcfg["max_reflections"])
+    )
+    return env
+
+
 def build_aider_command(
     *,
     config: LocalQwenWorkerConfig,
@@ -268,8 +378,17 @@ def build_aider_command(
     editable_files: Sequence[str] = (),
     grace_store_path: Path | None = None,
     seatbelt_path: Path | None = None,
+    runtime_config: Mapping[str, Any] | None = None,
+    empty_config_path: Path | None = None,
+    empty_env_path: Path | None = None,
 ) -> list[str]:
     """Build the exact argument-array command running the pinned integrated DAEDAL runtime."""
+    rcfg = dict(DEFAULT_FROZEN_RUNTIME_CONFIG)
+    if runtime_config:
+        for k, v in runtime_config.items():
+            if k in rcfg:
+                rcfg[k] = v
+
     model_arg = (
         config.model_id
         if config.model_id.startswith("openai/")
@@ -294,8 +413,6 @@ def build_aider_command(
             model_arg,
             "--openai-api-base",
             config.endpoint_base_url,
-            "--no-auto-commits",
-            "--no-dirty-commits",
             "--yes-always",
             "--no-stream",
             "--no-pretty",
@@ -304,6 +421,43 @@ def build_aider_command(
         ]
     )
 
+    # Config and .env isolation
+    if empty_config_path is not None:
+        cmd.extend(["--config", str(empty_config_path)])
+    if empty_env_path is not None:
+        cmd.extend(["--env-file", str(empty_env_path)])
+
+    # Frozen identical runtime controls across all arms
+    cmd.extend(["--edit-format", str(rcfg["edit_format"])])
+    cmd.extend(["--map-tokens", str(int(rcfg["map_tokens"]))])
+    cmd.extend(["--map-refresh", str(rcfg["map_refresh"])])
+    cmd.append("--auto-commits" if rcfg["auto_commits"] else "--no-auto-commits")
+    cmd.append("--dirty-commits" if rcfg["dirty_commits"] else "--no-dirty-commits")
+    cmd.append("--auto-test" if rcfg["auto_test"] else "--no-auto-test")
+    cmd.append("--auto-lint" if rcfg["auto_lint"] else "--no-auto-lint")
+    cmd.append(
+        "--auto-add-file-mentions"
+        if rcfg["auto_add_file_mentions"]
+        else "--no-auto-add-file-mentions"
+    )
+    cmd.append("--detect-urls" if rcfg["detect_urls"] else "--no-detect-urls")
+    cmd.append(
+        "--suggest-shell-commands"
+        if rcfg["suggest_shell_commands"]
+        else "--no-suggest-shell-commands"
+    )
+    cmd.append(
+        "--restore-chat-history"
+        if rcfg["restore_chat_history"]
+        else "--no-restore-chat-history"
+    )
+    cmd.extend(["--max-chat-history-tokens", str(int(rcfg["max_chat_history_tokens"]))])
+    cmd.extend(["--oracle-max-context-tokens", str(int(rcfg["oracle_max_context_tokens"]))])
+    cmd.extend(["--grace-max-context-chars", str(int(rcfg["grace_max_context_chars"]))])
+    cmd.append("--cache-prompts" if rcfg["cache_prompts"] else "--no-cache-prompts")
+    cmd.extend(["--cache-keepalive-pings", str(int(rcfg["cache_keepalive_pings"]))])
+
+    # Experimental treatment factors (Oracle & GRACE)
     if arm.oracle:
         cmd.extend(["--oracle", "--oracle-base-url", config.oracle_base_url])
     else:
@@ -319,16 +473,171 @@ def build_aider_command(
     else:
         cmd.append("--no-grace")
 
-    if arm.legacy_facts:
-        cmd.append("--facts")
+    # Explicit toggles for all other experimental DAEDAL components
+    # (disabled in Track A; preserved for Track G calibration)
+    cmd.append("--facts" if arm.legacy_facts else "--no-facts")
+    if arm.local_callers:
+        cmd.append("--local-callers")
+        backend = arm.local_callers_backend if arm.local_callers_backend in ("builtin", "cymbal") else "builtin"
+        cmd.extend(["--local-callers-backend", backend])
     else:
-        cmd.append("--no-facts")
+        cmd.append("--no-local-callers")
+    caller_mode = arm.local_callers_mode if arm.local_callers_mode in ("passive", "contract") else "passive"
+    cmd.extend(["--local-callers-mode", caller_mode])
+    cmd.append(
+        "--local-callers-read-range"
+        if arm.read_range
+        else "--no-local-callers-read-range"
+    )
+    cmd.append(
+        "--local-callers-audit"
+        if arm.caller_audit
+        else "--no-local-callers-audit"
+    )
+    cmd.append("--tdd" if arm.tdd else "--no-tdd")
 
     for rel in editable_files:
         cmd.extend(["--file", str(rel)])
 
     cmd.extend(["--message", task_prompt])
     return cmd
+
+
+def extract_aider_argv(cmd: Sequence[str]) -> list[str]:
+    """Extract the argument vector passed to ``aider.main.main(sys.argv[1:])``."""
+    items = list(cmd)
+    for idx, token in enumerate(items):
+        if token == "-c" and idx + 1 < len(items):
+            return items[idx + 2 :]
+    raise ValueError("Cannot extract aider argv from command without '-c <launcher>'")
+
+
+def verify_effective_runtime_config(
+    *,
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    workspace_dir: Path,
+    arm: ArmConfig,
+    profile: ExperimentProfile,
+    grace_store_path: Path | None = None,
+) -> dict[str, Any]:
+    """Parse ``aider.args.get_parser`` under the exact sanitized worker env & cwd.
+
+    Verifies the TRUE effective runtime configuration that DAEDAL will execute —
+    not merely the declared profile or generated command — and fails closed if any
+    experimental component or frozen runtime setting diverges.
+    """
+    from aider.args import get_parser
+
+    aider_argv = extract_aider_argv(cmd)
+    rcfg = resolve_runtime_config(profile)
+
+    # Parse under the exact sanitized worker environment and workspace cwd.
+    saved_env = dict(os.environ)
+    saved_cwd = os.getcwd()
+    try:
+        os.environ.clear()
+        os.environ.update({k: str(v) for k, v in env.items()})
+        os.chdir(str(workspace_dir))
+        parser = get_parser([], str(workspace_dir))
+        parsed = parser.parse_args(aider_argv)
+    finally:
+        os.chdir(saved_cwd)
+        os.environ.clear()
+        os.environ.update(saved_env)
+
+    # Effective max_reflections mirrors BaseCoder (3 default, 4 for caller contract/audit, 8 for tdd).
+    effective_max_reflections = 3
+    if parsed.local_callers and (parsed.local_callers_audit or parsed.local_callers_mode == "contract"):
+        effective_max_reflections = max(effective_max_reflections, 4)
+    if parsed.tdd:
+        effective_max_reflections = max(effective_max_reflections, 8)
+
+    effective = {
+        "oracle": bool(parsed.oracle),
+        "grace": bool(parsed.grace),
+        "grace_mode": str(parsed.grace_mode),
+        "grace_store": str(parsed.grace_store) if parsed.grace_store else None,
+        "facts": bool(parsed.facts),
+        "local_callers": bool(parsed.local_callers),
+        "local_callers_backend": str(parsed.local_callers_backend),
+        "local_callers_mode": str(parsed.local_callers_mode),
+        "local_callers_read_range": bool(parsed.local_callers_read_range),
+        "local_callers_audit": bool(parsed.local_callers_audit),
+        "tdd": bool(parsed.tdd),
+        "map_tokens": parsed.map_tokens,
+        "map_refresh": str(parsed.map_refresh),
+        "edit_format": str(parsed.edit_format),
+        "auto_test": bool(parsed.auto_test),
+        "auto_lint": bool(parsed.auto_lint),
+        "auto_commits": bool(parsed.auto_commits),
+        "dirty_commits": bool(parsed.dirty_commits),
+        "auto_add_file_mentions": bool(parsed.auto_add_file_mentions),
+        "detect_urls": bool(parsed.detect_urls),
+        "suggest_shell_commands": bool(parsed.suggest_shell_commands),
+        "restore_chat_history": bool(parsed.restore_chat_history),
+        "max_reflections": effective_max_reflections,
+        "max_chat_history_tokens": parsed.max_chat_history_tokens,
+        "oracle_max_context_tokens": parsed.oracle_max_context_tokens,
+        "grace_max_context_chars": parsed.grace_max_context_chars,
+        "cache_prompts": bool(parsed.cache_prompts),
+        "cache_keepalive_pings": int(parsed.cache_keepalive_pings),
+        "env_home": str(env.get("HOME", "")),
+        "env_xdg_config_home": str(env.get("XDG_CONFIG_HOME", "")),
+        "leaked_aider_env_keys": sorted(
+            k for k in env if k.startswith("AIDER_") and not k.startswith("AIDER_TRIAL_")
+        ),
+    }
+
+    mismatches: list[str] = []
+    if effective["leaked_aider_env_keys"]:
+        mismatches.append(f"leaked_aider_env_keys={effective['leaked_aider_env_keys']}")
+
+    expected_arm = {
+        "oracle": bool(arm.oracle),
+        "grace": bool(arm.grace),
+        "facts": bool(arm.legacy_facts),
+        "local_callers": bool(arm.local_callers),
+        "local_callers_mode": str(arm.local_callers_mode),
+        "local_callers_read_range": bool(arm.read_range),
+        "local_callers_audit": bool(arm.caller_audit),
+        "tdd": bool(arm.tdd),
+    }
+    for k, exp in expected_arm.items():
+        if effective[k] != exp:
+            mismatches.append(f"arm.{k}: expected {exp!r}, got {effective[k]!r}")
+
+    if arm.grace and grace_store_path is not None and effective["grace_store"] != str(grace_store_path):
+        mismatches.append(
+            f"grace_store: expected {str(grace_store_path)!r}, got {effective['grace_store']!r}"
+        )
+    if not arm.grace and effective["grace_store"] is not None:
+        mismatches.append(f"grace_store must be None when grace=False, got {effective['grace_store']!r}")
+
+    if profile.track == "A":
+        for forbidden in ("facts", "local_callers", "local_callers_read_range", "local_callers_audit", "tdd"):
+            if effective[forbidden]:
+                mismatches.append(f"Track A forbids {forbidden}=True")
+        if effective["local_callers_mode"] != "passive":
+            mismatches.append(f"Track A forbids local_callers_mode={effective['local_callers_mode']!r}")
+
+    for k, exp in rcfg.items():
+        if effective.get(k) != exp:
+            mismatches.append(f"runtime_config.{k}: expected {exp!r}, got {effective.get(k)!r}")
+
+    if mismatches:
+        raise ValueError(
+            "EFFECTIVE_RUNTIME_CONFIG_MISMATCH: " + "; ".join(mismatches)
+        )
+
+    digest = hashlib.sha256(
+        json.dumps(effective, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return {
+        "verified": True,
+        "config_digest": f"sha256:{digest}",
+        "effective_config": effective,
+    }
 
 
 _TOKEN_SENT_RE = re.compile(r"Tokens:\s*([0-9,]+)\s+sent,\s*([0-9,]+)\s+received", re.IGNORECASE)
@@ -410,9 +719,12 @@ class LocalQwenWorkerAdapter:
             workspace_dir,
         )
 
+        strip_inherited_workspace_dotfiles(workspace_dir)
+        isolated_home, empty_conf, empty_env = prepare_isolated_config_dir(slot_dir)
+
         # Provision isolated read-only GRACE bank ONLY for GRACE / GOD arms.
         grace_store_path: Path | None = None
-        readonly_allowed: list[Path] = [self.config.effective_runner_root]
+        readonly_allowed: list[Path] = [self.config.effective_runner_root, isolated_home]
         if arm.grace:
             bank_dir = slot_dir / "grace_bank"
             grace_store_path = provision_readonly_grace_bank(
@@ -439,6 +751,7 @@ class LocalQwenWorkerAdapter:
                 "max_wall_seconds_per_slot", self.config.timeout_seconds
             )
         )
+        rcfg = resolve_runtime_config(profile)
         cmd = build_aider_command(
             config=self.config,
             arm=arm,
@@ -446,18 +759,30 @@ class LocalQwenWorkerAdapter:
             editable_files=editable_files,
             grace_store_path=grace_store_path,
             seatbelt_path=seatbelt_path,
+            runtime_config=rcfg,
+            empty_config_path=empty_conf,
+            empty_env_path=empty_env,
         )
 
-        env = dict(os.environ)
-        env["PYTHONPATH"] = str(self.config.effective_runner_root)
-        env["OPENAI_API_KEY"] = env.get("OPENAI_API_KEY", "local-qwen-placeholder")
-        env["OPENAI_API_BASE"] = self.config.endpoint_base_url
-        env["AIDER_TRIAL_SEED"] = str(profile.seed)
-        env["AIDER_TRIAL_TEMPERATURE"] = str(profile.sampling.get("temperature", 0.0))
-        env["AIDER_TRIAL_TOP_P"] = str(profile.sampling.get("top_p", 1.0))
-        env["AIDER_TRIAL_MAX_TOKENS"] = str(profile.sampling.get("max_tokens", 4096))
-        env["AIDER_TRIAL_MAX_REFLECTIONS"] = str(
-            profile.resource_budget.get("max_reflections_per_slot", 4)
+        env = build_sanitized_worker_env(
+            config=self.config,
+            profile=profile,
+            isolated_home=isolated_home,
+        )
+
+        # Verify the TRUE effective runtime configuration via aider.args parser
+        # under the sanitized environment and workspace BEFORE dispatch.
+        effective_cfg_receipt = verify_effective_runtime_config(
+            cmd=cmd,
+            env=env,
+            workspace_dir=workspace_dir,
+            arm=arm,
+            profile=profile,
+            grace_store_path=grace_store_path,
+        )
+        (slot_dir / "effective_runtime_config.json").write_text(
+            json.dumps(effective_cfg_receipt, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
         )
 
         t0 = time.monotonic()
@@ -483,6 +808,7 @@ class LocalQwenWorkerAdapter:
                     "sampling": profile.sampling,
                     "seed": profile.seed,
                     "resource_budget": profile.resource_budget,
+                    "effective_runtime_config_digest": effective_cfg_receipt["config_digest"],
                     **delivery_info,
                 },
                 indent=2,

@@ -555,3 +555,210 @@ def test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates(tmp_path, capsy
     for s in SlotLedger(no_rcpt_ledger).all_slots():
         assert s.metrics["correctness"]["final_acceptance"] is False
         assert s.metrics["correctness"]["accepted_at_1"] is False
+
+
+# ---------------------------------------------------------------------------
+# 8. Final Track A Factor Isolation, Env/Config Hygiene & Track G Preservation
+# ---------------------------------------------------------------------------
+
+
+def test_track_a_factor_isolation_effective_runtime_config_and_env_hygiene(tmp_path, monkeypatch):
+    """Verify Track A disables all 5 unrelated experimental components in effective runtime
+    config, freezes identical settings across all 4 arms, resists hostile host env/dotfiles,
+    fails closed on contamination, and preserves all components for Track G with prerequisites."""
+    from scripts.god_trials.qwen_worker import verify_effective_runtime_config
+    from scripts.god_trials.schema import validate_profile
+
+    repo_root = Path(__file__).resolve().parents[2]
+    smoke_path = repo_root / "scripts" / "god_trials" / "profiles" / "track_a_smoke.json"
+    track_g_path = repo_root / "scripts" / "god_trials" / "profiles" / "track_g_local_context.json"
+
+    # 1. Track A schema rejects ANY of the 5 unrelated experimental components, even if uniform
+    for bad_field, bad_val in (
+        ("legacy_facts", True),
+        ("local_callers", True),
+        ("local_callers_mode", "contract"),
+        ("read_range", True),
+        ("caller_audit", True),
+        ("tdd", True),
+    ):
+        bad_raw = json.loads(smoke_path.read_text(encoding="utf-8"))
+        for arm_dict in bad_raw["arms"]:
+            arm_dict[bad_field] = bad_val
+            if bad_field == "local_callers":
+                arm_dict["local_callers_backend"] = "builtin"
+        bad_path = tmp_path / f"bad_track_a_{bad_field}.json"
+        bad_path.write_text(json.dumps(bad_raw), encoding="utf-8")
+        res = validate_profile(load_profile(bad_path))
+        assert not res.valid, f"Track A must reject {bad_field}={bad_val!r}"
+
+    # 2. Inject hostile host environment variables AND hostile workspace dotfiles
+    hostile_env = {
+        "AIDER_FACTS": "1",
+        "AIDER_LOCAL_CALLERS": "1",
+        "AIDER_LOCAL_CALLERS_MODE": "contract",
+        "AIDER_LOCAL_CALLERS_READ_RANGE": "1",
+        "AIDER_LOCAL_CALLERS_AUDIT": "1",
+        "AIDER_TDD": "1",
+        "AIDER_AUTO_LINT": "1",
+        "AIDER_AUTO_TEST": "1",
+        "AIDER_AUTO_ADD_FILE_MENTIONS": "1",
+        "AIDER_CACHE_PROMPTS": "1",
+        "AIDER_MAP_TOKENS": "8192",
+        "OPENAI_API_KEY": "sk-leaked-cloud-key-must-never-appear",
+    }
+    for k, v in hostile_env.items():
+        monkeypatch.setenv(k, v)
+
+    src_repo = _init_git_repo(
+        tmp_path / "hostile_src_repo",
+        {
+            "aider/commands.py": "def format_output(x):\n    return x\n",
+            ".aider.conf.yml": "facts: true\ntdd: true\nauto-lint: true\nmap-tokens: 9999\n",
+            ".env": "AIDER_TDD=1\nOPENAI_API_KEY=sk-from-dotenv\n",
+        },
+    )
+    src_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src_repo, text=True).strip()
+
+    raw = json.loads(smoke_path.read_text(encoding="utf-8"))
+    raw["worker_task_snapshot_rev"] = src_head
+    test_profile_path = tmp_path / "isolated_smoke.json"
+    test_profile_path.write_text(json.dumps(raw), encoding="utf-8")
+    test_profile = load_profile(test_profile_path)
+
+    captured_envs: dict[str, dict[str, str]] = {}
+    captured_cmds: dict[str, list[str]] = {}
+    captured_ws: dict[str, Path] = {}
+
+    def fake_runner(cmd, cwd, env, timeout):
+        # Identify arm from cmd flags
+        has_o = "--oracle" in cmd
+        has_g = "--grace" in cmd
+        arm_name = "GOD" if (has_o and has_g) else ("ORACLE" if has_o else ("GRACE" if has_g else "BASELINE"))
+        captured_envs[arm_name] = dict(env)
+        captured_cmds[arm_name] = list(cmd)
+        captured_ws[arm_name] = cwd
+        return subprocess.CompletedProcess(list(cmd), 0, stdout="ok", stderr="")
+
+    cfg = LocalQwenWorkerConfig(
+        endpoint_base_url="http://127.0.0.1:1234/v1",
+        model_id="qwen/qwen3.6-35b-a3b",
+        source_repo_root=str(src_repo),
+        runner_repo_root=str(repo_root),
+        workspace_base_dir=str(tmp_path / "ws_iso"),
+        use_seatbelt=False,
+    )
+    from scripts.god_trials.evaluators import EvaluationOutcome
+    adapter = LocalQwenWorkerAdapter(
+        cfg,
+        subprocess_runner=fake_runner,
+        evaluator=lambda s, ws, p: EvaluationOutcome(task_id=s.task_id, accepted=True, notes="ok"),
+    )
+
+    from scripts.god_trials.ledger import SlotRecord
+
+    effective_by_arm: dict[str, dict] = {}
+    for idx, arm in enumerate(test_profile.arms):
+        slot = SlotRecord(
+            experiment_id=test_profile.experiment_id,
+            slot_id=f"iso-slot-{idx}-{arm.arm_id}",
+            task_id="track-a-smoke-task-01",
+            arm_id=arm.arm_id,
+            replicate_block=1,
+            source_snapshot_digest=src_head,
+            input_digest="sha256:test-input",
+            memory_packet_digest=test_profile.grace_bank_digest,
+            model_config_digest=test_profile.config_digest(),
+            expected_evaluator=str(test_profile.evaluator.get("evaluator_id", "eval")),
+        )
+        adapter(slot, test_profile)
+        eff_path = tmp_path / "ws_iso" / slot.slot_id / "effective_runtime_config.json"
+        assert eff_path.is_file()
+        eff_payload = json.loads(eff_path.read_text(encoding="utf-8"))
+        assert eff_payload["verified"] is True
+        effective_by_arm[arm.arm_id] = eff_payload["effective_config"]
+
+        # Hostile workspace dotfiles must be stripped before worker execution
+        assert not (captured_ws[arm.arm_id] / ".aider.conf.yml").exists()
+        assert not (captured_ws[arm.arm_id] / ".env").exists()
+        # Hostile env vars must be absent; HOME isolated per slot
+        env = captured_envs[arm.arm_id]
+        assert env["OPENAI_API_KEY"] == "local-qwen-placeholder"
+        assert "isolated_home" in env["HOME"]
+        assert env["XDG_CONFIG_HOME"] == env["HOME"]
+        for k in hostile_env:
+            if k != "OPENAI_API_KEY":
+                assert k not in env, f"Host env {k} leaked into {arm.arm_id}"
+
+    # Verify all 5 unrelated experimental components are strictly disabled in effective runtime config
+    frozen_identical_keys = (
+        "facts",
+        "local_callers",
+        "local_callers_mode",
+        "local_callers_read_range",
+        "local_callers_audit",
+        "tdd",
+        "map_tokens",
+        "map_refresh",
+        "edit_format",
+        "auto_test",
+        "auto_lint",
+        "auto_commits",
+        "dirty_commits",
+        "auto_add_file_mentions",
+        "detect_urls",
+        "suggest_shell_commands",
+        "restore_chat_history",
+        "max_reflections",
+        "max_chat_history_tokens",
+        "oracle_max_context_tokens",
+        "grace_max_context_chars",
+        "cache_prompts",
+        "cache_keepalive_pings",
+        "leaked_aider_env_keys",
+    )
+    baseline_eff = effective_by_arm["BASELINE"]
+    assert baseline_eff["facts"] is False
+    assert baseline_eff["local_callers"] is False
+    assert baseline_eff["local_callers_mode"] == "passive"
+    assert baseline_eff["local_callers_read_range"] is False
+    assert baseline_eff["local_callers_audit"] is False
+    assert baseline_eff["tdd"] is False
+    assert baseline_eff["auto_test"] is False
+    assert baseline_eff["auto_lint"] is False
+    assert baseline_eff["auto_add_file_mentions"] is False
+    assert baseline_eff["cache_prompts"] is False
+    assert baseline_eff["max_reflections"] == 3
+    assert baseline_eff["leaked_aider_env_keys"] == []
+
+    for arm_id in ("ORACLE", "GRACE", "GOD"):
+        for key in frozen_identical_keys:
+            assert effective_by_arm[arm_id][key] == baseline_eff[key], (
+                f"Frozen runtime setting {key!r} diverged on {arm_id}: "
+                f"{effective_by_arm[arm_id][key]!r} != {baseline_eff[key]!r}"
+            )
+
+    # 3. Fail-closed if an env var contaminates verify_effective_runtime_config
+    contaminated_env = dict(captured_envs["BASELINE"])
+    contaminated_env["AIDER_TDD"] = "1"
+    with pytest.raises(ValueError, match="EFFECTIVE_RUNTIME_CONFIG_MISMATCH"):
+        verify_effective_runtime_config(
+            cmd=captured_cmds["BASELINE"],
+            env=contaminated_env,
+            workspace_dir=captured_ws["BASELINE"],
+            arm=test_profile.arms[0],
+            profile=test_profile,
+        )
+
+    # 4. Track G preserves all 5 components with accurate runtime prerequisite dependencies
+    track_g = load_profile(track_g_path)
+    tg_val = validate_profile(track_g)
+    assert tg_val.valid, f"Track G validation failed: {tg_val.errors}"
+    tg_arms = {a.arm_id: a for a in track_g.arms}
+    assert tg_arms["CALLERS_BUILTIN"].local_callers is True
+    assert tg_arms["CALLERS_CYMBAL"].local_callers_backend == "cymbal"
+    assert tg_arms["READ_RANGE"].read_range is True and tg_arms["READ_RANGE"].local_callers is True
+    assert tg_arms["CALLER_CONTRACT"].local_callers_mode == "contract" and tg_arms["CALLER_CONTRACT"].local_callers is True
+    assert tg_arms["CALLER_AUDIT"].caller_audit is True and tg_arms["CALLER_AUDIT"].local_callers is True
+    assert tg_arms["LEGACY_FACTS"].legacy_facts is True
+    assert tg_arms["TDD"].tdd is True

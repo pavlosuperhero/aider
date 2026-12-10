@@ -13,7 +13,11 @@
   - Measured across 3 consecutive failing test reflections on a `> 35,000`-character failing pytest log without inference.
   - Pre-`#10` (unbounded + duplicated in `cur_messages` and `reflected_message`): quadratic accumulation across 3 retries (`9×` raw log length).
   - Post-`#10` (`cmd_test(..., inject=False)` + `bound_command_output(..., MAX_COMMAND_OUTPUT_CHARS=8000)`): **`> 85%` cumulative context reduction**, `cur_messages` stays empty (`0` duplicates), decisive failure markers preserved, and `TestRunObservation` hooks receive full output.
-- **`#18` P0 Regression Suites**: Re-verified across 9 DAEDAL regression suites (`377/377` passed), 6 real GRACE `v0.2.0` CLI contract tests (`6/6` passed), and 74 GOD / GRACE / GPT-6.2 / Issue #22 offline tests (`74/74` passed) — **`457/457` observed offline passes** + `scripts.god_trials validate` PASS (`live_inference_calls: 0`).
+- **Offline Regression Suites Observed**:
+  - Issue #22 / GOD / GRACE / GPT-6.2 suite (`test_issue22_live_qwen_readiness.py`, `test_grace_gpt62_fixes.py`, `test_grace_pr21_corrective.py`, `test_grace.py`, `test_grace_composition.py`, `test_god_trials.py`): **75/75 passed** + `scripts.god_trials validate` **PASS** (`live_inference_calls: 0`).
+  - Real pinned GRACE `v0.2.0` CLI contract (`test_grace_cli_contract.py`): **6/6 passed**.
+  - 9 DAEDAL regression suites (`test_test_output_context.py`, `test_oracle.py`, `test_oracle_integration.py`, `test_tdd.py`, `test_tdd_integration.py`, `test_local_callers.py`, `test_caller_audit.py`, `test_edit_file_mentions.py`, `test_project_facts.py`): **377/377 passed**.
+  - Bounded offline investigation of `test_edit_flow_verification.py`: **25/25 non-architect tests passed**; **1 pre-existing offline-isolation failure** (`test_non_editing_coders_do_not_apply_edits_and_reflect_on_mentions[architect]`, untouched since `12b2218e` on `main`). Stack trace under 15s `SIGALRM` confirmed that `make_coder(..., edit_format="architect")` mocks `coder.send` on the outer `ArchitectCoder` but not on the inner `editor_coder` spawned by `architect_coder.reply_completed()`, causing an unmocked `litellm.completion` call to `https://api.openai.com/v1` and exponential `time.sleep(retry_delay)` in offline mode. Explicitly **not** counted as PASS; confirmed pre-existing infrastructure/test-isolation defect, not a PR #23 regression.
 
 ## 2. Observed Local Serving Environment (Non-Generative Probe, 0 Inference Calls)
 
@@ -25,35 +29,40 @@ Recorded in `docs/issue-22/QWEN_PROVENANCE_OBSERVED.json` (not copied from the t
 - **Cloud Fallback**: `false` (fail-closed `BLOCKED_LOCAL_QWEN` on any non-local host)
 - **Oracle Endpoint**: `http://127.0.0.1:8742/sources` (**REACHABLE**, `276` indexed documents)
 
-## 3. End-to-End CLI Runner Wiring & Mandatory Gates (Post-Review Corrective Pass)
-
-All 5 review findings from `9f11afcf` (`HOLD_LIVE_EXECUTION`) are resolved and exercised through real `python3 -m scripts.god_trials run/resume` entry points:
+## 3. End-to-End CLI Runner Wiring & Mandatory Gates
 
 1. **Real CLI Execution Path (`scripts/god_trials/cli.py`, `scripts/god_trials/qwen_worker.py`)**:
    - `_build_cli_qwen_adapter()` wires `LocalQwenWorkerAdapter` directly into `god_cli.main(["run"|"resume", ...])`.
-   - Worker subprocesses launch the **pinned integrated DAEDAL runtime** (`sys.path.insert(0, runner_root)` + `PYTHONPATH` pointing to the integrated runner repo, never the pre-integration `aider/` inside the task snapshot).
-   - `resolve_frozen_task_spec()` resolves the frozen `prompt` and `editable_files` from `profile.task_corpus["task_specs"][task_id]` and fails closed (`TASK_SPEC_MISSING`) if absent — never falls back to a generic task-ID prompt.
+   - Worker subprocesses launch the **pinned integrated DAEDAL runtime** (`sys.path.insert(0, runner_root)` + `PYTHONPATH`), never the pre-integration `aider/` inside the task snapshot.
+   - `resolve_frozen_task_spec()` resolves the frozen `prompt` and `editable_files` from `profile.task_corpus["task_specs"][task_id]` and fails closed (`TASK_SPEC_MISSING`) if absent.
 2. **Experimental Treatment Integrity (`scripts/god_trials/qwen_worker.py`, `scripts/god_trials/isolation.py`)**:
    - Scrubbed single-commit snapshots strip `memory/`.
    - `provision_readonly_grace_bank()` copies `memory/facts.jsonl`, `memory/episodes.jsonl`, and `memory/store.jsonl` into an isolated read-only directory (`chmod 0o444`/`0o555`), verifies its SHA-256 against `profile.grace_bank_digest` (fails closed on mismatch), and mounts it read-only **ONLY for `GRACE` and `GOD` arms**.
    - `BASELINE` and `ORACLE` receive no provisioned bank and their Seatbelt profiles deny access to it.
-   - `delivery_receipts.json` records observed Oracle and GRACE delivery signals from actual worker output rather than merely enabled CLI flags.
-3. **Isolation & Frozen Configuration (`scripts/god_trials/isolation.py`, `scripts/god_trials/qwen_worker.py`)**:
-   - Seatbelt (`sandbox-exec`) is enforced on the real execution path with per-arm local-port allowlists (`1234` only for `BASELINE`/`GRACE`; `1234` + `8742` for `ORACLE`/`GOD`), denying private evaluators, other arms, and future repository history.
-   - Frozen model parameters (`context_limit=32768`, `temperature=0.0`, `top_p=1.0`, `seed=42`, `max_reflections=3`, `timeout=300s`, `concurrency=1`) are applied and verified; missing/mismatched bank, evaluator, or snapshot digests fail closed.
+   - `delivery_receipts.json` records observed Oracle and GRACE delivery signals rather than only enabled CLI flags.
+3. **Final Experimental Factor Isolation Gate (`scripts/god_trials/schema.py`, `scripts/god_trials/qwen_worker.py`, `scripts/god_trials/profiles/track_a_smoke.json`)**:
+   - **All 5 unrelated experimental DAEDAL components explicitly disabled in every Track A arm** (enforced by both schema validation and effective runtime config verification):
+     - Legacy Project Facts (`--no-facts`, `facts=False`)
+     - Local Callers / AST / Cymbal (`--no-local-callers`, `local_callers=False`)
+     - ReadRange (`--no-local-callers-read-range`, `local_callers_read_range=False`)
+     - Caller Contract (`--local-callers-mode passive`) and Caller Audit (`--no-local-callers-audit`, `local_callers_audit=False`)
+     - TDD (`--no-tdd`, `tdd=False`)
+   - **Identical frozen `runtime_config` across all 4 arms**: `map_tokens=1024`, `map_refresh="manual"`, `edit_format="diff"`, `auto_test=False`, `auto_lint=False`, `auto_commits=False`, `dirty_commits=False`, `auto_add_file_mentions=False`, `detect_urls=False`, `suggest_shell_commands=False`, `restore_chat_history=False`, `max_reflections=3`, `max_chat_history_tokens=4096`, `oracle_max_context_tokens=4096`, `grace_max_context_chars=1800`, `cache_prompts=False`, `cache_keepalive_pings=0`, plus identical independent evaluator (`track-a-smoke-deterministic-eval-v1`).
+   - **Environment & config hygiene**: `build_sanitized_worker_env()` strips all host `AIDER_*`, `OPENAI_*`, `ANTHROPIC_*`, `GEMINI_*`, `ORACLE_*`, `GRACE_*`, `LITELLM_*`, proxy, and `XDG_CONFIG_HOME` variables; isolates `HOME`/`XDG_CONFIG_HOME` to a per-slot clean directory with empty read-only `--config` and `--env-file`; and `strip_inherited_workspace_dotfiles()` removes `.aider.conf.yml`, `.aider.model.settings.yml`, `.aider.model.metadata.json`, and `.env` from the workspace.
+   - **True effective runtime config verification**: `verify_effective_runtime_config()` runs `aider.args.get_parser` under the exact sanitized env and workspace cwd before worker dispatch, fails closed (`EFFECTIVE_RUNTIME_CONFIG_MISMATCH`) on any divergence or env contamination, and writes `effective_runtime_config.json` (with SHA-256 digest linked in `delivery_receipts.json`).
+   - **Track G preservation & prerequisite alignment (`scripts/god_trials/profiles/track_g_local_context.json`)**: All 5 production components remain intact in `aider/`. Track G arms align with runtime prerequisites in `aider/coders/base_coder.py`: `READ_RANGE`, `CALLER_CONTRACT`, and `CALLER_AUDIT` enable their prerequisite `local_callers=True` (`builtin`) as incremental combinations over `CALLERS_BUILTIN`.
 4. **Mandatory Acceptance Gates (`scripts/god_trials/cli.py`, `scripts/god_trials/evaluators_track_a_smoke.py`, `scripts/god_trials/verification.py`)**:
    - `_auto_qualify_if_configured()` verifies `evaluator_digest` and executes WP10 3×/3×/1× qualification against **real materialized scrubbed snapshots** (`build_scrubbed_snapshot` on `4e34b9c53c6570446aaadcc0e233d8c7591ee3e1`) automatically before dispatch.
-   - `_enforce_receipt_gate_on_metrics()` requires a valid independent `PASS` receipt in `CandidateVerificationLedger` (checking `candidate_digest`, `evaluator_id`, `evaluator_version`, and later independent `FAIL` supersession with both receipts preserved) before any slot can be accepted; missing receipts never yield accepted slots.
-5. **Preserved Evidence & Honest Token Accounting (`scripts/god_trials/metrics.py`, `tests/basic/test_issue22_live_qwen_readiness.py`)**:
-   - Every slot preserves `worker_stdout.txt`, `worker_stderr.txt`, `candidate.patch`, `delivery_receipts.json`, and `eval_receipt.json`.
+   - `_enforce_receipt_gate_on_metrics()` requires a valid independent `PASS` receipt in `CandidateVerificationLedger` (checking `candidate_digest`, `evaluator_id`, `evaluator_version`, and later independent `FAIL` supersession with both receipts preserved) before any slot can be accepted.
+5. **Preserved Evidence & Honest Token Accounting (`scripts/god_trials/metrics.py`)**:
+   - Every slot preserves `worker_stdout.txt`, `worker_stderr.txt`, `candidate.patch`, `effective_runtime_config.json`, `delivery_receipts.json`, and `eval_receipt.json`.
    - Unknown token consumption is preserved as `"UNKNOWN"` across per-slot metrics and aggregates — never reported as `0`.
-   - `test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates` invokes real `god_cli.main(["run", ...])` substituting only `subprocess_runner`, verifying all 4 differentiated arms and fail-closed digest and missing-receipt gates.
 
 ## 4. Frozen 4-Slot Track A Smoke Plan (For Owner Approval — Do Not Execute Yet)
 
 - **Profile**: `scripts/god_trials/profiles/track_a_smoke.json` (`unfrozen_pins: []`, `blockers: []`, `ready_for_authorized_run: true`, `status: "DEFERRED_OWNER_APPROVAL"`)
 - **Task**: `track-a-smoke-task-01` (`bound_command_output` in `aider/commands.py`, frozen prompt + editable scope)
-- **Arms (`4` slots total)**: `BASELINE`, `ORACLE`, `GRACE` (`early`), `GOD` (`early`); all `--no-facts`, `concurrency = 1`, `300` seconds/slot (`1,200` seconds total)
+- **Arms (`4` slots total)**: `BASELINE`, `ORACLE`, `GRACE` (`early`), `GOD` (`early`); all unrelated experimental components explicitly disabled; `concurrency = 1`, `300` seconds/slot (`1,200` seconds total), `max_reflections = 3`
 - **Pinned Revisions & Digests**:
   - `daedal_runner_revision`: `2a848a27b298279032acbe92da2e81a21d838210`
   - `worker_task_snapshot_rev`: `4e34b9c53c6570446aaadcc0e233d8c7591ee3e1`
