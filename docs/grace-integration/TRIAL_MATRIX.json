@@ -1,0 +1,94 @@
+{
+  "schema_version": "1.0",
+  "status": "DEFERRED_OWNER_APPROVAL",
+  "daedal_baseline_sha": "12b2218e8f1c4f0ecb5448a503416135a64dbc61",
+  "daedal_runner_revision": "feat/grace-context-provider@d87e5dafcee56bf4c0f45f3895172d3965513302",
+  "grace_pinned_revision": "v0.2.0@1e3dd9a63a8f5e45c056219710f1855f447afbd9",
+  "model_profile": "docs/grace-integration/QWEN_BASELINE.json",
+  "live_worker_adapter_wired": false,
+  "dispatched_experimental_worker_sessions": 0,
+  "tracks": [
+    {
+      "track": "A-SMOKE",
+      "experiment_id": "god-track-a-smoke-v1",
+      "profile_path": "scripts/god_trials/profiles/track_a_smoke.json",
+      "status": "BLOCKED_UNFROZEN_PINS",
+      "planned_slots": 4,
+      "max_wall_seconds_per_slot": 300,
+      "grace_mode": "early",
+      "arms": ["BASELINE", "ORACLE", "GRACE", "GOD"],
+      "unfrozen_pins": ["worker_task_snapshot_rev", "grace_bank_digest", "evaluator.executable_path"],
+      "blockers": [
+        "local_qwen_worker_adapter_unimplemented",
+        "worker_task_snapshot_rev_unfrozen",
+        "grace_bank_digest_unfrozen",
+        "independent_evaluator_executable_unfrozen"
+      ],
+      "summary": "Stage 1 smoke plan (1 task x 4 component arms = 4 slots, 300s/slot, conservative early GRACE mode) matching STAGED_TRIAL_PROPOSAL.md."
+    },
+    {
+      "track": "A",
+      "experiment_id": "god-track-a-factorial-v1",
+      "profile_path": "scripts/god_trials/profiles/track_a_factorial.json",
+      "status": "DEFERRED_OWNER_APPROVAL",
+      "arms": ["BASELINE", "ORACLE", "GRACE", "GOD"],
+      "summary": "2x2 component factorial isolating Oracle, GRACE, and GOD composition with --no-facts held off."
+    },
+    {
+      "track": "B",
+      "experiment_id": "god-track-b-gold-vs-grace-v1",
+      "profile_path": "scripts/god_trials/profiles/track_b_gold_vs_grace.json",
+      "status": "DEFERRED_OWNER_APPROVAL",
+      "arms": ["OFF", "GOLD", "GRACE"],
+      "summary": "OFF vs GOLD vs GRACE across separate Facts and Episodes strata to isolate retrieval, governance, and utilization."
+    },
+    {
+      "track": "C",
+      "experiment_id": "god-track-c-facts-v1",
+      "profile_path": "scripts/god_trials/profiles/track_c_facts.json",
+      "status": "DEFERRED_OWNER_APPROVAL",
+      "arms": ["OFF", "GRACE_FACTS"],
+      "summary": "Seeded-Facts positive smoke control separated from unseen historical conventions plus stale/superseded/conflict controls."
+    },
+    {
+      "track": "D",
+      "experiment_id": "god-track-d-episodes-timing-v1",
+      "profile_path": "scripts/god_trials/profiles/track_d_episodes_timing.json",
+      "status": "DEFERRED_OWNER_APPROVAL",
+      "arms": ["OFF", "EARLY", "EVENT"],
+      "summary": "R-019 smoke and local-Qwen OFF calibration followed by byte-identical EARLY vs EVENT comparison via FixedPacketReplayTransport."
+    },
+    {
+      "track": "E",
+      "experiment_id": "god-track-e-governed-event-v1",
+      "profile_path": "scripts/god_trials/profiles/track_e_governed_event.json",
+      "status": "DEFERRED_OWNER_APPROVAL",
+      "arms": ["EVENT_UNGOVERNED", "GOVERNED_EVENT"],
+      "summary": "Research-only ungoverned EVENT comparator vs production GRACE GOVERNED_EVENT across applicable tasks and 6 inapplicable hazard classes."
+    },
+    {
+      "track": "F",
+      "experiment_id": "god-track-f-oracle-v1",
+      "profile_path": "scripts/god_trials/profiles/track_f_oracle.json",
+      "status": "DEFERRED_OWNER_APPROVAL",
+      "arms": ["OFF", "ORACLE"],
+      "summary": "Oracle external knowledge retrieval and citation-use verification independently of GRACE."
+    },
+    {
+      "track": "G",
+      "experiment_id": "god-track-g-local-context-v1",
+      "profile_path": "scripts/god_trials/profiles/track_g_local_context.json",
+      "status": "DEFERRED_OWNER_APPROVAL",
+      "arms": ["BASELINE", "CALLERS_BUILTIN", "CALLERS_CYMBAL", "READ_RANGE", "LEGACY_FACTS", "CALLER_AUDIT", "TDD"],
+      "summary": "Single-factor isolation of DAEDAL local context and verification toggles without arm confounding."
+    },
+    {
+      "track": "H",
+      "experiment_id": "god-track-h-longitudinal-v1",
+      "profile_path": "scripts/god_trials/profiles/track_h_longitudinal.json",
+      "status": "DEFERRED_OWNER_APPROVAL",
+      "arms": ["NO_MEMORY_LONGITUDINAL", "GRACE_LONGITUDINAL"],
+      "summary": "Pre-cutoff longitudinal historical interfaces with all memory bootstrap and evolution owned by GRACE."
+    }
+  ]
+}

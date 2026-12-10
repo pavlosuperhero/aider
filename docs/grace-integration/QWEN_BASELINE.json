@@ -1,0 +1,44 @@
+{
+  "profile_id": "qwen-local-baseline-v1",
+  "model_artifact": "Qwen3.6-35B-A3B-Instruct-GGUF",
+  "model_revision": "d8bedb1",
+  "quantization": "Q4_K_M",
+  "serving_engine": "lmstudio-llama.cpp",
+  "serving_version": "pinned-local-runtime",
+  "effective_endpoint": "http://127.0.0.1:1234/v1",
+  "hardware": "Apple Silicon Unified Memory (local workstation)",
+  "vram_gb": 32.0,
+  "context_length": 32768,
+  "decoding_params": {
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "top_k": 1,
+    "repeat_penalty": 1.0,
+    "max_tokens": 4096
+  },
+  "thinking_config": {
+    "enabled": true,
+    "track_thinking_tokens_separately": true,
+    "exclude_thinking_from_output_tokens": true
+  },
+  "seed_support": {
+    "seed_param_supported": true,
+    "deterministic_cpu_gpu_caveat": "Best-effort determinism under local GPU kernel scheduling; record seed per slot."
+  },
+  "token_accounting_semantics": {
+    "input_tokens": "prompt_tokens reported by local server",
+    "output_tokens": "completion_tokens excluding thinking_tokens when separated",
+    "thinking_tokens": "reasoning/thinking tokens tracked separately without double counting",
+    "cache_read_tokens": "prompt cache hit tokens if exposed by serving engine",
+    "cache_write_tokens": "prompt cache write tokens if exposed by serving engine",
+    "monetary_cost_usd": null
+  },
+  "cache_policy": {
+    "kv_cache_reuse": "reset_between_slots",
+    "prompt_cache_isolation": "per_slot_clean_session"
+  },
+  "concurrency": 1,
+  "cloud_fallback_allowed": false,
+  "live_preflight_status": "DEFERRED_OWNER_APPROVAL",
+  "notes": "Frozen static local-Qwen baseline provenance template (WP11). Live inference preflight is deferred pending explicit owner approval; zero cloud fallback permitted."
+}

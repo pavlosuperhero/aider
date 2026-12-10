@@ -76,7 +76,7 @@ def test_ordinary_auto_commit_waits_for_configured_tests(repo, test_errors):
     initial_head = repo.head.commit.hexsha
     checks = []
 
-    def run_test(command):
+    def run_test(command, **kwargs):
         assert command == "test command"
         checks.append((repo.head.commit.hexsha, Path("a.py").read_text(encoding="utf-8")))
         return test_errors
@@ -105,7 +105,7 @@ def test_ordinary_test_retry_does_not_commit_failed_candidate(repo):
     initial_head = repo.head.commit.hexsha
     checks = []
 
-    def run_test(command):
+    def run_test(command, **kwargs):
         contents = Path("a.py").read_text(encoding="utf-8")
         checks.append((repo.head.commit.hexsha, contents))
         return None if contents == fixed else "Configured test failed."
@@ -131,7 +131,7 @@ def test_ordinary_test_retry_without_new_edit_leaves_failed_patch_dirty(repo):
     assert repo.head.commit.hexsha == initial_head
     assert Path("a.py").read_text(encoding="utf-8") == AFTER
     assert repo.is_dirty()
-    coder.commands.cmd_test.assert_called_once_with("test command")
+    coder.commands.cmd_test.assert_called_once_with("test command", inject=False)
 
 
 def test_declining_ordinary_lint_repair_still_checks_tests_before_commit(repo):
@@ -141,14 +141,14 @@ def test_declining_ordinary_lint_repair_still_checks_tests_before_commit(repo):
     coder.lint_edited = Mock(return_value="Lint warning.")
     coder.io.confirm_ask.return_value = False
 
-    def run_test(command):
+    def run_test(command, **kwargs):
         assert repo.head.commit.hexsha == initial_head
 
     coder.commands.cmd_test = Mock(side_effect=run_test)
     coder.run_one("Update the value.", preproc=False)
 
     coder.io.confirm_ask.assert_called_once_with("Attempt to fix lint errors?")
-    coder.commands.cmd_test.assert_called_once_with("test command")
+    coder.commands.cmd_test.assert_called_once_with("test command", inject=False)
     assert len(list(repo.iter_commits())) == 2
     assert not repo.is_dirty()
 
@@ -159,7 +159,7 @@ def test_ordinary_test_hook_reviews_passing_patch_before_commit(repo, changed_du
     initial_head = repo.head.commit.hexsha
     review_heads = []
 
-    def run_test(command):
+    def run_test(command, **kwargs):
         coder.test_hook_continuation = "Review the passing patch."
 
     original_send = coder.send.side_effect
@@ -176,7 +176,7 @@ def test_ordinary_test_hook_reviews_passing_patch_before_commit(repo, changed_du
     coder.run_one("Update the value.", preproc=False)
 
     assert review_heads == [initial_head]
-    coder.commands.cmd_test.assert_called_once_with("test command")
+    coder.commands.cmd_test.assert_called_once_with("test command", inject=False)
     if changed_during_review:
         assert repo.head.commit.hexsha == initial_head
         assert repo.is_dirty()

@@ -573,7 +573,7 @@ def test_failed_checks_leave_edit_uncommitted(project, monkeypatch, stage):
     coder.auto_lint = stage == "lint"
     coder.auto_test = stage == "test"
     monkeypatch.setattr(coder, "lint_edited", lambda paths: "lint failure")
-    monkeypatch.setattr(coder.commands, "cmd_test", lambda cmd: "test failure")
+    monkeypatch.setattr(coder.commands, "cmd_test", lambda cmd, **kw: "test failure")
     monkeypatch.setattr(coder.io, "confirm_ask", lambda *a, **kw: False)
     coder.run("update format_price")
     assert repo.head.commit == head

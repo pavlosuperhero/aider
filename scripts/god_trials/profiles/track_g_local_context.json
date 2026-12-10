@@ -1,0 +1,149 @@
+{
+  "experiment_id": "god-track-g-local-context-v1",
+  "track": "G",
+  "status": "DEFERRED_OWNER_APPROVAL",
+  "title": "Track G: DAEDAL Local Context & Verification Factors (Isolated Single-Factor Arms)",
+  "research_question": "Isolate the individual effect of each DAEDAL local context and verification feature (builtin callers, cymbal callers, read_range, legacy_facts, caller_audit, tdd) relative to a clean baseline.",
+  "model_profile": "docs/grace-integration/QWEN_BASELINE.json",
+  "daedal_revision": "12b2218e8f1c4f0ecb5448a503416135a64dbc61",
+  "oracle_revision": "oracle-cli-pinned",
+  "oracle_index": "oracle-local-catalog-v1",
+  "grace_revision": "v0.2.0@1e3dd9a",
+  "grace_bank_digest": "sha256:unused-local-context",
+  "task_corpus": {
+    "corpus_id": "daedal-track-g-local-context-corpus-v1",
+    "planned_task_count": 3,
+    "task_ids": [
+      "track-g-callers-01",
+      "track-g-read-range-02",
+      "track-g-tdd-audit-03"
+    ]
+  },
+  "strata": [
+    "multi_caller_refactor",
+    "large_file_targeted_read",
+    "test_driven_verification"
+  ],
+  "arms": [
+    {
+      "arm_id": "BASELINE",
+      "description": "All local context & verification opt-ins disabled",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false,
+      "is_baseline": true
+    },
+    {
+      "arm_id": "CALLERS_BUILTIN",
+      "description": "Only builtin local callers enabled",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": true,
+      "local_callers_backend": "builtin",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false
+    },
+    {
+      "arm_id": "CALLERS_CYMBAL",
+      "description": "Only cymbal local callers enabled",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": true,
+      "local_callers_backend": "cymbal",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false
+    },
+    {
+      "arm_id": "READ_RANGE",
+      "description": "Only ReadRange enabled",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": true,
+      "tdd": false,
+      "caller_audit": false
+    },
+    {
+      "arm_id": "LEGACY_FACTS",
+      "description": "Only legacy --facts enabled",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": true,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false
+    },
+    {
+      "arm_id": "CALLER_AUDIT",
+      "description": "Only strict caller_audit enabled",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": true
+    },
+    {
+      "arm_id": "TDD",
+      "description": "Only --tdd mode enabled",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": true,
+      "caller_audit": false
+    }
+  ],
+  "evaluator": {
+    "evaluator_id": "track-g-local-context-eval-v1",
+    "deterministic": true,
+    "offline": true
+  },
+  "seed": 20260407,
+  "sampling": {
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "max_tokens": 4096
+  },
+  "resource_budget": {
+    "max_wall_seconds_per_slot": 600,
+    "max_model_calls_per_slot": 12,
+    "concurrency": 1
+  },
+  "isolation_policy": {
+    "scrubbed_single_commit_snapshot": true,
+    "seatbelt_profile_required": true,
+    "cloud_fallback_allowed": false
+  },
+  "replicate_blocks": 1,
+  "resume_policy": {
+    "durable_slot_ledger": true,
+    "forbid_redispatch_launched_or_completed": true
+  },
+  "output_dir": "trial-results/god-track-g-local-context-v1",
+  "notes": "Each non-baseline arm varies exactly one logical factor to guarantee zero confounding."
+}
