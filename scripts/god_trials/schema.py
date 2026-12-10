@@ -16,6 +16,7 @@ VALID_TRACKS = ("A", "B", "C", "D", "E", "F", "G", "H")
 VALID_STATUSES = ("PLAN_ONLY", "DEFERRED_OWNER_APPROVAL")
 VALID_GRACE_MODES = ("off", "early", "event", "governed_event", "gold")
 VALID_LOCAL_CALLERS_BACKENDS = ("none", "builtin", "cymbal")
+VALID_LOCAL_CALLERS_MODES = ("passive", "contract")
 
 # Tracks where each non-baseline arm must isolate a single intended factor
 # relative to its reference arm unless explicitly declared as a factorial cell.
@@ -28,6 +29,7 @@ ARM_TOGGLE_FIELDS = (
     "legacy_facts",
     "local_callers",
     "local_callers_backend",
+    "local_callers_mode",
     "read_range",
     "tdd",
     "caller_audit",
@@ -46,6 +48,7 @@ class ArmConfig:
     legacy_facts: bool = False
     local_callers: bool = False
     local_callers_backend: str = "none"
+    local_callers_mode: str = "passive"
     read_range: bool = False
     tdd: bool = False
     caller_audit: bool = False
@@ -67,6 +70,7 @@ class ArmConfig:
             legacy_facts=bool(data.get("legacy_facts", False)),
             local_callers=bool(data.get("local_callers", False)),
             local_callers_backend=str(data.get("local_callers_backend", "none")),
+            local_callers_mode=str(data.get("local_callers_mode", "passive")),
             read_range=bool(data.get("read_range", False)),
             tdd=bool(data.get("tdd", False)),
             caller_audit=bool(data.get("caller_audit", False)),
@@ -115,6 +119,7 @@ class ExperimentProfile:
     daedal_runner_revision: str = ""
     worker_task_snapshot_rev: str = ""
     blockers: tuple[str, ...] = ()
+    runtime_config: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "ExperimentProfile":
@@ -151,6 +156,7 @@ class ExperimentProfile:
             daedal_runner_revision=str(data.get("daedal_runner_revision", "")).strip(),
             worker_task_snapshot_rev=str(data.get("worker_task_snapshot_rev", "")).strip(),
             blockers=tuple(str(b).strip() for b in data.get("blockers", ()) if str(b).strip()),
+            runtime_config=dict(data.get("runtime_config") or {}),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -185,6 +191,8 @@ class ExperimentProfile:
             out["worker_task_snapshot_rev"] = self.worker_task_snapshot_rev
         if self.blockers:
             out["blockers"] = list(self.blockers)
+        if self.runtime_config:
+            out["runtime_config"] = dict(self.runtime_config)
         return out
 
     def config_digest(self) -> str:
@@ -226,6 +234,8 @@ def _arm_diff_factors(reference: ArmConfig, candidate: ArmConfig) -> list[str]:
         reference.local_callers_backend != candidate.local_callers_backend
     ):
         factors.append("local_callers")
+    if reference.local_callers_mode != candidate.local_callers_mode:
+        factors.append("caller_contract")
     if reference.read_range != candidate.read_range:
         factors.append("read_range")
     if reference.tdd != candidate.tdd:
@@ -262,6 +272,31 @@ def detect_arm_confounding(profile: ExperimentProfile) -> list[str]:
                 errors.append(
                     f"Track A arm '{arm.arm_id}' enables legacy_facts=True; "
                     "Track A requires --no-facts to avoid confounding GRACE with legacy facts."
+                )
+            if arm.local_callers or arm.local_callers_backend != "none":
+                errors.append(
+                    f"Track A arm '{arm.arm_id}' enables local_callers; "
+                    "Track A requires --no-local-callers in every arm."
+                )
+            if arm.local_callers_mode != "passive":
+                errors.append(
+                    f"Track A arm '{arm.arm_id}' enables local_callers_mode='{arm.local_callers_mode}'; "
+                    "Track A requires --local-callers-mode passive (no Caller Contract)."
+                )
+            if arm.read_range:
+                errors.append(
+                    f"Track A arm '{arm.arm_id}' enables read_range=True; "
+                    "Track A requires --no-local-callers-read-range in every arm."
+                )
+            if arm.caller_audit:
+                errors.append(
+                    f"Track A arm '{arm.arm_id}' enables caller_audit=True; "
+                    "Track A requires --no-local-callers-audit in every arm."
+                )
+            if arm.tdd:
+                errors.append(
+                    f"Track A arm '{arm.arm_id}' enables tdd=True; "
+                    "Track A requires --no-tdd in every arm."
                 )
             diff = set(_arm_diff_factors(ref, arm))
             unexpected = sorted(diff - allowed_factors)

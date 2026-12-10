@@ -548,8 +548,16 @@ def test_p0_4_and_track_a_smoke_cli_expansion_and_truthful_blockers(tmp_path, ca
     assert profile.resource_budget["max_wall_seconds_per_slot"] == 300
     assert profile.daedal_runner_revision != profile.worker_task_snapshot_rev
 
-    # 2. CLI preflight rejects dispatch readiness while pins are UNFROZEN
-    rc_pre = god_cli.main(["preflight", "--profile", str(smoke_path)])
+    # 2. CLI preflight rejects dispatch readiness when any pin is UNFROZEN
+    unfrozen_path = tmp_path / "unfrozen_smoke.json"
+    unfrozen_data = json.loads(smoke_path.read_text(encoding="utf-8"))
+    unfrozen_data["worker_task_snapshot_rev"] = "UNFROZEN"
+    unfrozen_data["grace_bank_digest"] = "UNFROZEN"
+    unfrozen_data["evaluator"]["executable_path"] = "UNFROZEN"
+    unfrozen_data["blockers"] = ["local_qwen_worker_adapter_unimplemented"]
+    unfrozen_path.write_text(json.dumps(unfrozen_data), encoding="utf-8")
+
+    rc_pre = god_cli.main(["preflight", "--profile", str(unfrozen_path)])
     assert rc_pre != 0
     pre_payload = json.loads(capsys.readouterr().out)
     assert pre_payload["ready_for_authorized_run"] is False
@@ -572,6 +580,7 @@ def test_p0_4_and_track_a_smoke_cli_expansion_and_truthful_blockers(tmp_path, ca
     frozen_data["worker_task_snapshot_rev"] = "4e34b9c53c6570446aaadcc0e233d8c7591ee3e1"
     frozen_data["grace_bank_digest"] = "sha256:0123456789abcdef"
     frozen_data["evaluator"]["executable_path"] = "scripts/god_trials/evaluators.py"
+    frozen_data["evaluator"]["require_qualification"] = False
     frozen_data["blockers"] = []
     frozen_profile_path.write_text(json.dumps(frozen_data), encoding="utf-8")
 

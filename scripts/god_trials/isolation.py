@@ -183,8 +183,10 @@ def generate_seatbelt_profile(
     private_evaluator_dirs: Iterable[Path | str] = (),
     sibling_worktree_roots: Iterable[Path | str] = (),
     extra_denied_paths: Iterable[Path | str] = (),
+    readonly_allowed_paths: Iterable[Path | str] = (),
     home_dir: Path | str | None = None,
     allow_localhost_port: int | None = None,
+    allow_localhost_ports: Iterable[int] = (),
 ) -> str:
     """Generate a macOS Seatbelt (``.sb``) sandbox profile for isolated trial execution.
 
@@ -241,16 +243,29 @@ def generate_seatbelt_profile(
         "(deny network-outbound)",
     ]
 
+    ports: list[int] = []
     if allow_localhost_port is not None:
-        lines.append(
-            f'(allow network-outbound (remote ip "localhost:{int(allow_localhost_port)}"))'
-        )
+        ports.append(int(allow_localhost_port))
+    for p in allow_localhost_ports:
+        ip = int(p)
+        if ip not in ports:
+            ports.append(ip)
+    for port in ports:
+        lines.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
 
     lines.append("")
     lines.append(";; Explicit read/write denials for contamination boundaries")
     for denied in denied_subpaths:
         escaped = _sb_escape(denied)
         lines.append(f'(deny file-read* file-write* (subpath "{escaped}"))')
+
+    if readonly_allowed_paths:
+        lines.append("")
+        lines.append(";; Explicit read-only allowances (pinned runner / isolated GRACE bank)")
+        for ro in readonly_allowed_paths:
+            ro_resolved = _sb_escape(str(Path(ro).resolve()))
+            lines.append(f'(allow file-read* (subpath "{ro_resolved}"))')
+            lines.append(f'(deny file-write* (subpath "{ro_resolved}"))')
 
     lines.append("")
     lines.append(";; Explicit workspace allowance")

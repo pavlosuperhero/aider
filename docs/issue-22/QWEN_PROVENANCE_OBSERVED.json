@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0",
+  "provenance_source": "observed_non_generative_local_probe",
+  "observed_at_utc": "2026-12-10T07:18:41Z",
+  "model_artifact": "qwen/qwen3.6-35b-a3b",
+  "model_revision": "qwen/qwen3.6-35b-a3b@q4_k_m (gguf, qwen35moe, 22069769172 bytes)",
+  "quantization": "Q4_K_M (4-bit)",
+  "serving_engine": "LM Studio (llama.cpp backend)",
+  "serving_version": "lms CLI commit 138dcff",
+  "effective_endpoint": "http://127.0.0.1:1234/v1",
+  "hardware": "Apple M5 Pro (macOS 27.2.1 / 26B131, unified memory 51539607552 bytes)",
+  "vram_gb": 48.0,
+  "context_length": 32768,
+  "server_loaded_max_context_length": 262144,
+  "decoding_params": {
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "max_tokens": 4096
+  },
+  "thinking_config": {
+    "enabled": true,
+    "tracked_separately_without_double_counting": true
+  },
+  "seed_support": {
+    "supported": true,
+    "deterministic_on_local_gpu": "best_effort"
+  },
+  "token_accounting_semantics": {
+    "source": "server_usage_fields",
+    "missing_usage_policy": "UNKNOWN"
+  },
+  "cache_policy": {
+    "session_isolation": "fresh_session_per_slot",
+    "slot_order": "counterbalanced",
+    "server_observed_parallel_slots": 4
+  },
+  "server_observed_parallel_slots": 4,
+  "concurrency": 1,
+  "cloud_fallback_allowed": false,
+  "live_preflight_status": "DEFERRED_OWNER_APPROVAL",
+  "live_inference_calls_executed": 0,
+  "oracle_endpoint_observed": {
+    "url": "http://127.0.0.1:8742/sources",
+    "reachable": true,
+    "indexed_documents": 276
+  },
+  "notes": "Observed via non-generative sysctl, lms ps --json, lms ls --json, and GET /v1/models + GET /sources. Zero completions or coding prompts were sent."
+}
