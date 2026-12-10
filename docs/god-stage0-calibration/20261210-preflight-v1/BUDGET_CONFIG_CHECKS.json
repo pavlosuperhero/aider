@@ -1,0 +1,44 @@
+[
+  {
+    "cap": 4096,
+    "model_settings_yaml": "- name: openai/qwen/qwen3.6-35b-a3b\n  edit_format: diff\n  use_temperature: 0.0\n  extra_params:\n    temperature: 0.0\n    top_p: 1.0\n    seed: 20260401\n    max_tokens: 4096\n",
+    "model_metadata": {
+      "openai/qwen/qwen3.6-35b-a3b": {
+        "litellm_provider": "openai",
+        "max_input_tokens": 32768,
+        "max_output_tokens": 4096,
+        "mode": "chat"
+      }
+    },
+    "status": "GENERATED_OFFLINE",
+    "effective_server_parameters": "UNKNOWN"
+  },
+  {
+    "cap": 8192,
+    "model_settings_yaml": "- name: openai/qwen/qwen3.6-35b-a3b\n  edit_format: diff\n  use_temperature: 0.0\n  extra_params:\n    temperature: 0.0\n    top_p: 1.0\n    seed: 20260401\n    max_tokens: 8192\n",
+    "model_metadata": {
+      "openai/qwen/qwen3.6-35b-a3b": {
+        "litellm_provider": "openai",
+        "max_input_tokens": 32768,
+        "max_output_tokens": 8192,
+        "mode": "chat"
+      }
+    },
+    "status": "GENERATED_OFFLINE",
+    "effective_server_parameters": "UNKNOWN"
+  },
+  {
+    "cap": 16384,
+    "model_settings_yaml": "- name: openai/qwen/qwen3.6-35b-a3b\n  edit_format: diff\n  use_temperature: 0.0\n  extra_params:\n    temperature: 0.0\n    top_p: 1.0\n    seed: 20260401\n    max_tokens: 16384\n",
+    "model_metadata": {
+      "openai/qwen/qwen3.6-35b-a3b": {
+        "litellm_provider": "openai",
+        "max_input_tokens": 32768,
+        "max_output_tokens": 16384,
+        "mode": "chat"
+      }
+    },
+    "status": "GENERATED_OFFLINE",
+    "effective_server_parameters": "UNKNOWN"
+  }
+]

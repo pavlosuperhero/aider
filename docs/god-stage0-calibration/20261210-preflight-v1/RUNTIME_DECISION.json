@@ -1,0 +1,25 @@
+{
+  "verdict": "BLOCKED",
+  "selected_max_tokens": null,
+  "provisional_operational_configuration": null,
+  "experimental_worker_sessions_executed": 0,
+  "remaining_session_ceiling": 12,
+  "live_inference_calls_executed": 0,
+  "correctness_and_reliability_criteria": {
+    "required_independent_acceptance": "4/4 matched tasks for a budget",
+    "output_budget_failures": 0,
+    "regression_and_scope_violations": 0,
+    "T4_treatment": "VERIFIED",
+    "selection": "Lowest eligible cap, then observed resources and wall time; no selection on T4 alone"
+  },
+  "blockers": [
+    "P01",
+    "P02",
+    "P03",
+    "P04",
+    "P05"
+  ],
+  "failure_categories_observed_in_workers": [],
+  "reason": "Mandatory preflight incomplete before experimental inference; no model performance conclusion is possible.",
+  "track_g": "NOT_PREPARED_CALIBRATION_PREREQUISITE_UNMET"
+}

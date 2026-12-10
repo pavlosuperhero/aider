@@ -1,0 +1,10 @@
+{
+  "valid": true,
+  "planned_rows": 12,
+  "unique_slots": 12,
+  "dispatched_slots": 0,
+  "all_measurements_unknown": true,
+  "report_local_links_valid": true,
+  "json_files_parse": true,
+  "completion_ceiling_recomputed": 917504
+}

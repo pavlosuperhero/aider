@@ -1,0 +1,91 @@
+{
+  "historical_registry": {
+    "count": 10,
+    "errors": [],
+    "valid": true
+  },
+  "live_inference_calls": 0,
+  "profiles": [
+    {
+      "errors": [],
+      "experiment_id": "god-track-a-factorial-v1",
+      "path": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-stage0-calibration/aider/scripts/god_trials/profiles/track_a_factorial.json",
+      "track": "A",
+      "valid": true,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "experiment_id": "god-track-a-smoke-v1",
+      "path": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-stage0-calibration/aider/scripts/god_trials/profiles/track_a_smoke.json",
+      "track": "A",
+      "valid": true,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "experiment_id": "god-track-b-gold-vs-grace-v1",
+      "path": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-stage0-calibration/aider/scripts/god_trials/profiles/track_b_gold_vs_grace.json",
+      "track": "B",
+      "valid": true,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "experiment_id": "god-track-c-facts-v1",
+      "path": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-stage0-calibration/aider/scripts/god_trials/profiles/track_c_facts.json",
+      "track": "C",
+      "valid": true,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "experiment_id": "god-track-d-episodes-timing-v1",
+      "path": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-stage0-calibration/aider/scripts/god_trials/profiles/track_d_episodes_timing.json",
+      "track": "D",
+      "valid": true,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "experiment_id": "god-track-e-governed-event-v1",
+      "path": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-stage0-calibration/aider/scripts/god_trials/profiles/track_e_governed_event.json",
+      "track": "E",
+      "valid": true,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "experiment_id": "god-track-f-oracle-v1",
+      "path": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-stage0-calibration/aider/scripts/god_trials/profiles/track_f_oracle.json",
+      "track": "F",
+      "valid": true,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "experiment_id": "god-track-g-local-context-v1",
+      "path": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-stage0-calibration/aider/scripts/god_trials/profiles/track_g_local_context.json",
+      "track": "G",
+      "valid": true,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "experiment_id": "god-track-h-longitudinal-v1",
+      "path": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-stage0-calibration/aider/scripts/god_trials/profiles/track_h_longitudinal.json",
+      "track": "H",
+      "valid": true,
+      "warnings": []
+    }
+  ],
+  "qwen_baseline": {
+    "config_digest": "abf6c9fcba1e6ab68a8e92db370a419c3d42cc2d53e6d0420d989f6a55f116c9",
+    "errors": [],
+    "live_inference_calls": 0,
+    "status": "DEFERRED_OWNER_APPROVAL",
+    "valid": true,
+    "warnings": []
+  },
+  "valid": true
+}

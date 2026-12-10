@@ -1,0 +1,50 @@
+[
+  {
+    "id": "P01",
+    "summary": "Four-task corpus and independent evaluators are not qualified on this runner",
+    "evidence": [
+      "https://github.com/pavlosuperhero/aider/blob/d2563d4d0911d8412af38a8173d4298a53323ae0/scripts/god_trials/cli.py#L308",
+      "https://github.com/pavlosuperhero/aider/blob/d2563d4d0911d8412af38a8173d4298a53323ae0/scripts/god_trials/cli.py#L925",
+      "https://github.com/pavlosuperhero/aider/blob/d2563d4d0911d8412af38a8173d4298a53323ae0/scripts/god_trials/evaluators_track_a_smoke.py#L1"
+    ],
+    "detail": "CLI auto-qualification and evaluator selection support the excluded bound_command_output smoke evaluator. Historical V3 offers two multi-file feature tasks at 880ccc8f, not four representative tasks with current-runner qualification. Declared Track G task IDs have no prompts, allowlists or executable evaluator. No substitution was dispatched."
+  },
+  {
+    "id": "P02",
+    "summary": "Eight-call hard limit is not enforced by the existing runner",
+    "evidence": [
+      "https://github.com/pavlosuperhero/aider/blob/d2563d4d0911d8412af38a8173d4298a53323ae0/scripts/god_trials/qwen_worker.py#L972",
+      "https://github.com/pavlosuperhero/aider/blob/d2563d4d0911d8412af38a8173d4298a53323ae0/scripts/god_trials/http_capture.py#L126"
+    ],
+    "detail": "max_model_calls_per_slot occurs only in declarative profiles in scripts/god_trials and not in executable runner or aider code. HTTP proxy forwards requests without a per-slot counter gate. A subprocess timeout exists; max_reflections does not establish a model-call bound."
+  },
+  {
+    "id": "P03",
+    "summary": "HTTP capture drops finish reason and response content",
+    "evidence": [
+      "https://github.com/pavlosuperhero/aider/blob/d2563d4d0911d8412af38a8173d4298a53323ae0/scripts/god_trials/http_capture.py#L70",
+      "CAPTURE_CONTRACT_CHECK.json"
+    ],
+    "detail": "Offline synthetic length response reproduces loss of choices.finish_reason and response content; raw usage survives. Server usage alone cannot distinguish length termination, context error, timeout, malformed edit and incorrect patch. Worker stdout may preserve some visible edit content but is not raw response metadata."
+  },
+  {
+    "id": "P04",
+    "summary": "32768 combined context budget and no-truncation behavior are unverified",
+    "evidence": [
+      "LMSTUDIO_MODELS.json",
+      "BUDGET_CONFIG_CHECKS.json",
+      "https://github.com/pavlosuperhero/aider/blob/d2563d4d0911d8412af38a8173d4298a53323ae0/scripts/god_trials/qwen_worker.py#L357"
+    ],
+    "detail": "Server loaded context is 262144. Runner metadata sets max_input_tokens=32768 independently of max_output_tokens. This is not a verified input-plus-output cap of 32768, particularly in B16384; no per-task request envelopes or actual inference were observed."
+  },
+  {
+    "id": "P05",
+    "summary": "T4 GRACE/Oracle eligibility and effective thinking configuration are unverified",
+    "evidence": [
+      "GGUF_CHAT_TEMPLATE.jinja",
+      "LMSTUDIO_MODELS.json",
+      "https://github.com/pavlosuperhero/aider/blob/d2563d4d0911d8412af38a8173d4298a53323ae0/scripts/god_trials/fixtures/track_a_smoke_bank/memory/facts.jsonl"
+    ],
+    "detail": "Embedded template and local model.yaml support an enable_thinking branch; advertised capability defaults on. Loaded per-session template override/Jinja variables are not exposed by the captured metadata. These do not prove request-level thinking parameters are supported. Historical positive control applies to excluded smoke task; no new T4 frozen prompt, eligible bank, Oracle material or delivery exists."
+  }
+]

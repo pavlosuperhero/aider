@@ -1,0 +1,10 @@
+{
+  "unchanged": true,
+  "digests": {
+    "memory/facts.jsonl": "4efca2c866ca4a4046ccccef48681486bf6a90de809a9bb11bbec67e653131b9",
+    "memory/episodes.jsonl": "77ed07ab162d3ffcbbab672943e8b583592c6fb3d66c7ddc5e5400a314c6d5f5",
+    "trial-results/god-track-a-smoke-v1-live-309baa7f/SHA256_MANIFEST.json": "08be02725c45833d5c7b6ac045782aa22cbb0bbc241b19b13e4b657535a8117f",
+    "trial-results/god-track-a-smoke-v1-remediation-d2563d4d/SHA256_MANIFEST.json": "bf4693ae9189d61a80f3d22ed6f74872c1a72ecee210f949ecb08468bd491cfb"
+  },
+  "note": "Canonical memory data and historical manifest bytes unchanged; derived ignored store was rebuilt for required retrieval. No canonical memory updates."
+}

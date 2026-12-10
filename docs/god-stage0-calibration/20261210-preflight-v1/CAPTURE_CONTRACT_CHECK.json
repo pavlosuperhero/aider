@@ -1,0 +1,28 @@
+{
+  "synthetic_offline_check": true,
+  "input_finish_reason": "length",
+  "captured_record": {
+    "request_index": 0,
+    "path": "/v1/chat/completions",
+    "status_code": 200,
+    "request_sha256": "sha256:c4b2a9bd5c14a395c5fe9c4ec33708b84f71765459631b6f4e18b3a45bd44437",
+    "model": "qwen/qwen3.6-35b-a3b",
+    "sampling_params": {
+      "temperature": null,
+      "top_p": null,
+      "seed": null,
+      "max_tokens": 4096
+    },
+    "message_count": 0,
+    "messages": [],
+    "raw_response_usage": {
+      "prompt_tokens": 10,
+      "completion_tokens": 4096,
+      "completion_tokens_details": {
+        "reasoning_tokens": 3843
+      }
+    }
+  },
+  "finish_reason_preserved": false,
+  "raw_response_preserved": false
+}

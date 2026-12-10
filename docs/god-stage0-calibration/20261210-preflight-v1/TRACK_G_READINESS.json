@@ -1,0 +1,52 @@
+{
+  "status": "NOT_READY",
+  "frozen_profile_created": false,
+  "reason": "Only prepare a new frozen profile after successful calibration; no runtime is selected.",
+  "reference_profile": "https://github.com/pavlosuperhero/aider/blob/d2563d4d0911d8412af38a8173d4298a53323ae0/scripts/god_trials/profiles/track_g_local_context.json",
+  "proposed_matrix": [
+    {
+      "task_role": "Multi-caller refactoring",
+      "task_id": "track-g-callers-01",
+      "qualification": "UNKNOWN"
+    },
+    {
+      "task_role": "Large-file targeted read",
+      "task_id": "track-g-read-range-02",
+      "qualification": "UNKNOWN"
+    },
+    {
+      "task_role": "Test-driven verification",
+      "task_id": "track-g-tdd-audit-03",
+      "qualification": "UNKNOWN"
+    }
+  ],
+  "arms": [
+    "BASELINE",
+    "CALLERS_BUILTIN",
+    "CALLERS_CYMBAL",
+    "READ_RANGE",
+    "CALLER_CONTRACT",
+    "CALLER_AUDIT",
+    "LEGACY_FACTS",
+    "TDD"
+  ],
+  "oracle": false,
+  "grace": false,
+  "comparisons": {
+    "READ_RANGE": "incremental vs CALLERS_BUILTIN",
+    "CALLER_CONTRACT": "incremental vs CALLERS_BUILTIN",
+    "CALLER_AUDIT": "incremental vs CALLERS_BUILTIN",
+    "CALLERS_CYMBAL": "vs BASELINE and matched CALLERS_BUILTIN"
+  },
+  "tentative_budget": {
+    "slots": 24,
+    "concurrency": 1,
+    "max_calls_per_slot_proposed": 8,
+    "max_calls_total": 192,
+    "worker_wall_seconds_total_at_600_per_slot": 14400,
+    "completion_token_ceiling": "UNKNOWN until calibration selects a cap",
+    "evaluation_overhead": "UNKNOWN"
+  },
+  "dispatch_authorized": false,
+  "notes": "Readiness proposal only; existing task IDs are placeholders without executable specifications. No pins are presented as frozen."
+}

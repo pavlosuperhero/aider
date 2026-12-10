@@ -1,0 +1,18 @@
+LLM ENGINE                                          SELECTED    MODEL FORMAT
+llama.cpp-mac-arm64-apple-metal-advsimd@2.86.1         ✓            GGUF    
+llama.cpp-mac-arm64-apple-metal-advsimd@2.86.0                      GGUF    
+llama.cpp-mac-arm64-apple-metal-advsimd@2.84.0                      GGUF    
+llama.cpp-mac-arm64-apple-metal-advsimd@2.83.0                      GGUF    
+llama.cpp-mac-arm64-apple-metal-advsimd@2.82.0                      GGUF    
+mlx-llm-mac-arm64-apple-metal-advsimd@1.11.0                        MLX     
+mlx-llm-mac-arm64-apple-metal-advsimd@1.6.0                         MLX     
+mlx-llm-mac-arm64-apple-metal-nax-advsimd@1.16.0       ✓            MLX     
+mlx-llm-mac-arm64-apple-metal-nax-advsimd@1.15.2                    MLX     
+mlx-llm-mac-arm64-apple-metal-nax-advsimd@1.14.0                    MLX     
+mlx-llm-mac-arm64-apple-metal-nax-advsimd@1.13.1                    MLX     
+mlx-llm-mac-arm64-apple-metal-nax-advsimd@1.11.0                    MLX     
+splash-mac-arm64-apple-metal-advsimd@1.7.7                                  
+splash-mac-arm64-apple-metal-advsimd@1.7.4                                  
+splash-mac-arm64-apple-metal-advsimd@1.7.3                                  
+splash-mac-arm64-apple-metal-advsimd@1.3.0             ✓            yuzu    
+splash-mac-arm64-apple-metal-advsimd@0.0.5                          yuzu    

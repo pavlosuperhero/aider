@@ -1,0 +1,38 @@
+{
+  "baseline_validate": {
+    "valid": true,
+    "profiles": 9,
+    "historical_registry_entries": 10,
+    "live_inference_calls": 0
+  },
+  "initial_sandbox_tests": {
+    "passed": 5,
+    "failed": 7,
+    "cause_observed": "loopback bind and nested sandbox_apply Operation not permitted",
+    "not_a_worker_experiment": true
+  },
+  "unsandboxed_tests": {
+    "passed": 11,
+    "failed": 1,
+    "duration_seconds": 57.47,
+    "failed_node": "tests/basic/test_issue22_live_qwen_readiness.py::test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates",
+    "assertion": "expects 127.0.0.1:1234; generated profile emits localhost:1234",
+    "real_seatbelt_checks": "PASS",
+    "canonical_grace_data_immutable_check": "PASS",
+    "live_inference_calls": 0
+  },
+  "synthetic_capture_contract": "finish_reason absent after capture; usage preserved",
+  "budget_configs": "All three caps generated offline, no effective server requests observed",
+  "graft": "Not on PATH; no runtime structural edits performed",
+  "memory": {
+    "selected": [
+      "F-032"
+    ],
+    "applicable_advice": [],
+    "withheld": [
+      "R-037 trigger_not_confirmed"
+    ],
+    "application": "F-032 concerns excluded smoke behavior, not used as new T4 eligibility",
+    "canonical_edits": false
+  }
+}

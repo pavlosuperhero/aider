@@ -1,0 +1,116 @@
+......F.....                                                             [100%]
+=================================== FAILURES ===================================
+_________ test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates _________
+
+tmp_path = PosixPath('/private/var/folders/0l/z219pp_1317b852dzhx8mjjm0000gn/T/pytest-of-Pavlo_Fabuliak/pytest-312/test_real_cli_run_end_to_end_f0')
+capsys = <_pytest.capture.CaptureFixture object at 0x11ec25010>
+
+    def test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates(tmp_path, capsys):
+        """Invoke real god_cli.main(['run', ...]) substituting ONLY subprocess_runner:
+        verify pinned integrated runtime, frozen prompt/files, isolated read-only GRACE bank
+        ONLY for GRACE/GOD, per-arm Seatbelt ports, real-snapshot 3x/3x/1x auto-qualification,
+        preserved artifacts, UNKNOWN tokens (never 0), and fail-closed digest & missing-receipt gates."""
+        repo_root = Path(__file__).resolve().parents[2]
+        smoke_path = repo_root / "scripts" / "god_trials" / "profiles" / "track_a_smoke.json"
+        qwen_obs = repo_root / "docs" / "issue-22" / "QWEN_PROVENANCE_OBSERVED.json"
+        ledger_path = tmp_path / "cli_e2e_ledger.jsonl"
+        ws_base = tmp_path / "cli_e2e_workspaces"
+    
+        invocations: list[dict] = []
+    
+        def fake_inference_boundary(cmd, cwd, env, timeout):
+            invocations.append({"cmd": list(cmd), "cwd": cwd, "env": dict(env), "timeout": timeout})
+            # Simulate worker patching aider/commands.py cleanly
+            target = cwd / "aider" / "commands.py"
+            existing = target.read_text(encoding="utf-8")
+            target.write_text(
+                existing
+                + "\n\nMAX_COMMAND_OUTPUT_CHARS = 8000\n"
+                + "def bound_command_output(output, limit=MAX_COMMAND_OUTPUT_CHARS):\n"
+                + "    if output is None or len(output) <= limit:\n"
+                + "        return output\n"
+                + "    return output[:1000] + '\\n... [omitted] ...\\n' + output[-(limit-1000):]\n",
+                encoding="utf-8",
+            )
+            stdout_lines = ["Applied edit to aider/commands.py"]
+            if "--grace" in cmd:
+                stdout_lines.append("GRACE: attached 2 governed memory record(s) (412 chars).")
+            if "--oracle" in cmd:
+                stdout_lines.append("Oracle: required foundations loaded; source catalog ready.")
+            # Deliberately omit Trial usage on BASELINE to verify UNKNOWN (never 0),
+            # and include AIDER_TRIAL_USAGE=1 per-message telemetry on GOD.
+            if "--oracle" in cmd and "--grace" in cmd:
+                stdout_lines.append("Trial usage: editor prompt=1250 completion=320 total=1570")
+            return subprocess.CompletedProcess(list(cmd), 0, stdout="\n".join(stdout_lines), stderr="")
+    
+        rc = god_cli.main(
+            [
+                "run",
+                "--profile",
+                str(smoke_path),
+                "--ledger",
+                str(ledger_path),
+                "--qwen-baseline",
+                str(qwen_obs),
+                "--workspace-dir",
+                str(ws_base),
+                "--authorize-live-inference",
+            ],
+            subprocess_runner=fake_inference_boundary,
+            source_repo_root=repo_root,
+        )
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "COMPLETED"
+        assert payload["dispatched_slots"] == 4
+        assert payload["verification_receipts_recorded"] == 4
+        assert payload["qualification_status"] == "QUALIFIED"
+        assert len(invocations) == 4
+    
+        # Verify each arm's isolation, runtime, frozen prompt, bank, Seatbelt, artifacts, and UNKNOWN tokens
+        ledger = SlotLedger(ledger_path)
+        slots_by_arm = {s.arm_id: s for s in ledger.all_slots()}
+        assert set(slots_by_arm) == {"BASELINE", "ORACLE", "GRACE", "GOD"}
+    
+        for inv in invocations:
+            cmd = inv["cmd"]
+            # Pinned integrated DAEDAL runtime launcher (never snapshot aider/)
+            assert inv["env"]["PYTHONPATH"] == str(repo_root)
+            assert any("sys.path.insert(0," in tok and str(repo_root) in tok for tok in cmd)
+            # Frozen prompt & editable-file scope passed explicitly
+            assert "--file" in cmd and "aider/commands.py" in cmd
+            assert "bound_command_output" in cmd[-1]
+    
+        for arm_id, slot in slots_by_arm.items():
+            slot_dir = ws_base / slot.slot_id
+            assert (slot_dir / "worker_stdout.txt").is_file()
+            assert (slot_dir / "worker_stderr.txt").is_file()
+            assert (slot_dir / "candidate.patch").is_file()
+            assert "bound_command_output" in (slot_dir / "candidate.patch").read_text(encoding="utf-8")
+            assert (slot_dir / "eval_receipt.json").is_file()
+            receipts_json = json.loads((slot_dir / "delivery_receipts.json").read_text(encoding="utf-8"))
+            sb_text = (slot_dir / "isolation.sb").read_text(encoding="utf-8")
+    
+            if arm_id in ("GRACE", "GOD"):
+                assert (slot_dir / "grace_bank" / "memory" / "store.jsonl").is_file()
+                assert receipts_json["grace_store_provisioned"] is not None
+                assert receipts_json["grace_delivery_verified"] is True
+            else:
+                assert not (slot_dir / "grace_bank").exists()
+                assert receipts_json["grace_store_provisioned"] is None
+                assert receipts_json["grace_delivery_verified"] is False
+    
+            if arm_id in ("ORACLE", "GOD"):
+                assert "127.0.0.1:8742" in sb_text
+                assert receipts_json["oracle_delivery_verified"] is True
+            else:
+                assert "127.0.0.1:8742" not in sb_text
+                assert receipts_json["oracle_delivery_verified"] is False
+    
+>           assert "127.0.0.1:1234" in sb_text
+E           assert '127.0.0.1:1234' in '(version 1)\n;; GOD Trial Harness macOS Seatbelt isolation profile (WP10)\n;; Generated deterministically; denies eva...eal_cli_run_end_to_end_f0/cli_e2e_workspaces/god-track-a-smoke-v1__b01__track-a-smoke-task-01__BASELINE/workspace"))\n'
+
+tests/basic/test_issue22_live_qwen_readiness.py:503: AssertionError
+=========================== short test summary info ============================
+FAILED tests/basic/test_issue22_live_qwen_readiness.py::test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates
+1 failed, 11 passed in 57.47s

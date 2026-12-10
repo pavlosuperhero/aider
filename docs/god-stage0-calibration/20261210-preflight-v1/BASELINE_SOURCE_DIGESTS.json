@@ -1,0 +1,8 @@
+{
+  "scripts/god_trials/cli.py": "fbc2c04aa7e9f4e062e3af03e1acfc4629f02583b99e183c606871c87fdf6867",
+  "scripts/god_trials/qwen_worker.py": "cc19c5cbe4e2edc0ec1893bf622bd07c1d559d7ed68e89dfca731ff9dad32397",
+  "scripts/god_trials/http_capture.py": "8e4dc5714cff9991e1d9f53db129c5963a9b4eeeefa674dd2986957cd38d3fe3",
+  "scripts/god_trials/evaluators_track_a_smoke.py": "cada799c9cf610c265b5c357cc742ae3104f998b374875b7b6cc3a793fa20f56",
+  "scripts/god_trials/profiles/track_g_local_context.json": "d42d554edc19cbda1928907ac156ccbcd4a08dd6df5ab36d1111afaeb42079cd",
+  "scripts/god_trials/profiles/track_a_smoke.json": "9f76a67cfb06134e6dcbacd76656952c361d27adae9fb8c07a5367a0cf9574ea"
+}

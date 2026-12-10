@@ -1,0 +1,89 @@
+{
+  "profile_kind": "stage0_calibration_design",
+  "experiment_id": "god-stage0-calibration-20261210-preflight-v1",
+  "status": "BLOCKED",
+  "dispatchable": false,
+  "corpus_frozen": false,
+  "runner_revision": "d2563d4d0911d8412af38a8173d4298a53323ae0",
+  "runtime_revision": "2a848a27b298279032acbe92da2e81a21d838210",
+  "worker_snapshot_revision": null,
+  "seed": 20260401,
+  "completion_budget_arms": [
+    4096,
+    8192,
+    16384
+  ],
+  "fixed_runtime": {
+    "model": "qwen/qwen3.6-35b-a3b@q4_k_m",
+    "context_cap": 32768,
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "concurrency": 1,
+    "max_wall_seconds_per_slot": 600,
+    "max_model_calls_per_slot": 8,
+    "max_reflections": 3,
+    "cloud_fallback_allowed": false,
+    "thinking_configuration": "Preserve existing configuration identically; loaded effective override is UNKNOWN"
+  },
+  "tasks": [
+    {
+      "task_id": "T1",
+      "role": "Small deterministic repository bug fix",
+      "oracle": false,
+      "grace": false,
+      "unrelated_components": false,
+      "prompt": null,
+      "editable_files": null,
+      "snapshot_digest": null,
+      "evaluator_digest": null,
+      "qualification": "NOT_READY"
+    },
+    {
+      "task_id": "T2",
+      "role": "Multi-function repository change",
+      "oracle": false,
+      "grace": false,
+      "unrelated_components": false,
+      "prompt": null,
+      "editable_files": null,
+      "snapshot_digest": null,
+      "evaluator_digest": null,
+      "qualification": "NOT_READY"
+    },
+    {
+      "task_id": "T3",
+      "role": "Multi-file refactoring with regression requirements",
+      "oracle": false,
+      "grace": false,
+      "unrelated_components": false,
+      "prompt": null,
+      "editable_files": null,
+      "snapshot_digest": null,
+      "evaluator_digest": null,
+      "qualification": "NOT_READY"
+    },
+    {
+      "task_id": "T4",
+      "role": "Representative GOD engineering workload with eligible GRACE and Oracle context",
+      "oracle": true,
+      "grace": true,
+      "unrelated_components": false,
+      "prompt": null,
+      "editable_files": null,
+      "snapshot_digest": null,
+      "evaluator_digest": null,
+      "qualification": "NOT_READY"
+    }
+  ],
+  "order_file": "EXECUTION_ORDER.json",
+  "blockers": [
+    "P01",
+    "P02",
+    "P03",
+    "P04",
+    "P05"
+  ],
+  "maximum_sessions": 12,
+  "actual_worker_sessions": 0,
+  "notes": "Design profile, deliberately not a scripts.god_trials ExperimentProfile. No executable profile is frozen until corpus, evaluators and enforcement are ready. Feeding this file to the runner must fail."
+}

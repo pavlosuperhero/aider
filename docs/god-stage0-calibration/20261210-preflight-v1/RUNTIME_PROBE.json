@@ -1,0 +1,36 @@
+{
+  "observed_at_utc": "2026-12-10T11:09:14.828732+00:00",
+  "live_inference_calls_executed": 0,
+  "LMSTUDIO_MODELS": {
+    "ok": true,
+    "url": "http://127.0.0.1:1234/api/v1/models"
+  },
+  "OPENAI_MODEL_IDS": {
+    "ok": true,
+    "url": "http://127.0.0.1:1234/v1/models"
+  },
+  "LMS_PS": {
+    "returncode": 0,
+    "command": [
+      "/Users/Pavlo_Fabuliak/.lmstudio/bin/lms",
+      "ps",
+      "--json"
+    ]
+  },
+  "LMS_RUNTIME": {
+    "returncode": 1,
+    "command": [
+      "/Users/Pavlo_Fabuliak/.lmstudio/bin/lms",
+      "runtime",
+      "ls",
+      "--json"
+    ]
+  },
+  "PYTHON_VERSION": {
+    "returncode": 0,
+    "command": [
+      "/Users/Pavlo_Fabuliak/Documents/Personal/aider/.venv/bin/python",
+      "--version"
+    ]
+  }
+}
