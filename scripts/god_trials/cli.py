@@ -134,26 +134,81 @@ def _resolve_profiles(profile_arg: str | None, profiles_dir: Path) -> list[Path]
     return list_profile_paths(profiles_dir)
 
 
+def _resolve_qwen_profile_path(
+    profile: ExperimentProfile,
+    qwen_baseline_path: Path | str | None,
+    source_repo_root: Path | str | None = None,
+) -> Path:
+    """Resolve the effective Qwen provenance profile path.
+
+    Prefers the profile's declared ``model_profile`` when ``--qwen-baseline`` is not
+    explicitly passed, so observed provenance profiles are used instead of silently
+    falling back to the old ``QWEN_BASELINE.json`` template.
+    """
+    if qwen_baseline_path is not None and str(qwen_baseline_path).strip():
+        return Path(qwen_baseline_path)
+    repo_root = (
+        Path(source_repo_root).resolve()
+        if source_repo_root is not None
+        else Path(__file__).resolve().parents[2]
+    )
+    if profile.model_profile:
+        candidate = Path(profile.model_profile)
+        if not candidate.is_absolute():
+            candidate = repo_root / candidate
+        return candidate
+    return DEFAULT_QWEN_BASELINE_PATH
+
+
 def _run_preflight_checks(
     profile: ExperimentProfile,
-    qwen_baseline_path: Path,
+    qwen_baseline_path: Path | str | None,
+    *,
+    source_repo_root: Path | str | None = None,
 ) -> dict[str, Any]:
     """Static preflight validation with zero LLM/network calls."""
+    resolved_qwen_path = _resolve_qwen_profile_path(
+        profile, qwen_baseline_path, source_repo_root=source_repo_root
+    )
     prof_validation = validate_profile(profile)
-    if not qwen_baseline_path.is_file():
+    if not resolved_qwen_path.is_file():
         return {
             "status": STATUS_BLOCKED_LOCAL_QWEN,
             "ready_for_authorized_run": False,
             "live_inference_calls": 0,
+            "qwen_profile_path": str(resolved_qwen_path),
             "profile_validation": prof_validation.to_dict(),
             "qwen_provenance": {
                 "status": STATUS_BLOCKED_LOCAL_QWEN,
                 "valid": False,
-                "errors": [f"Qwen baseline file not found: {qwen_baseline_path}"],
+                "errors": [f"Qwen baseline file not found: {resolved_qwen_path}"],
             },
         }
 
-    qwen_profile = load_qwen_baseline(qwen_baseline_path)
+    # Prevent silently falling back to the old template when profile declares an observed profile.
+    expected_name = Path(profile.model_profile).name if profile.model_profile else ""
+    if (
+        expected_name
+        and expected_name != DEFAULT_QWEN_BASELINE_PATH.name
+        and resolved_qwen_path.name == DEFAULT_QWEN_BASELINE_PATH.name
+    ):
+        return {
+            "status": "OBSERVED_QWEN_PROFILE_REQUIRED",
+            "ready_for_authorized_run": False,
+            "live_inference_calls": 0,
+            "qwen_profile_path": str(resolved_qwen_path),
+            "profile_validation": prof_validation.to_dict(),
+            "qwen_provenance": {
+                "status": "OBSERVED_QWEN_PROFILE_REQUIRED",
+                "valid": False,
+                "errors": [
+                    f"Profile declares observed model_profile {profile.model_profile!r}, "
+                    f"refusing fallback to template {resolved_qwen_path.name!r}."
+                ],
+            },
+        }
+
+    qwen_profile = load_qwen_baseline(resolved_qwen_path)
     qwen_report = validate_qwen_provenance(qwen_profile)
     unfrozen_pins = find_unfrozen_pins(profile)
     blockers = list(profile.blockers)
@@ -169,6 +224,7 @@ def _run_preflight_checks(
         "status": status,
         "ready_for_authorized_run": passed,
         "live_inference_calls": 0,
+        "qwen_profile_path": str(resolved_qwen_path),
         "daedal_runner_revision": profile.daedal_runner_revision or profile.daedal_revision,
         "worker_task_snapshot_rev": profile.worker_task_snapshot_rev or profile.daedal_revision,
         "unfrozen_pins": list(unfrozen_pins),
@@ -279,7 +335,7 @@ def run_experiment(
     profile: ExperimentProfile,
     *,
     ledger_path: Path | str,
-    qwen_baseline_path: Path | str = DEFAULT_QWEN_BASELINE_PATH,
+    qwen_baseline_path: Path | str | None = None,
     authorize_live_inference: bool = False,
     worker_adapter: WorkerAdapter | None = None,
     qualification_report: EvaluatorQualificationReport | None = None,
@@ -288,7 +344,9 @@ def run_experiment(
     source_repo_root: Path | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Execute a trial profile ONLY when live inference is explicitly authorized, preflight passes, and evaluator qualification succeeds."""
-    preflight = _run_preflight_checks(profile, Path(qwen_baseline_path))
+    preflight = _run_preflight_checks(
+        profile, qwen_baseline_path, source_repo_root=source_repo_root
+    )
     if not authorize_live_inference:
         return (
             2,
@@ -373,6 +431,8 @@ def run_experiment(
 
     dispatched: list[str] = []
     receipts_recorded = 0
+    infra_abort_error: str | None = None
+    failed_slot_id: str | None = None
     for slot in ledger.all_slots():
         if not ledger.can_dispatch(slot.slot_id):
             continue
@@ -381,13 +441,40 @@ def run_experiment(
         try:
             outcome = worker_adapter(slot, profile)
             state = str(outcome.get("state", "COMPLETED"))
+            is_infra = bool(outcome.get("infra_failure")) or state == "FAILED"
             metrics, rec_ok = _enforce_receipt_gate_on_metrics(outcome, v_ledger, profile)
             if rec_ok:
                 receipts_recorded += 1
             notes = str(outcome.get("notes", ""))
-            ledger.transition(slot.slot_id, state, notes=notes, metrics=metrics)
+            ledger.transition(slot.slot_id, "FAILED" if is_infra else state, notes=notes, metrics=metrics)
+            if is_infra:
+                failed_slot_id = slot.slot_id
+                infra_abort_error = str(outcome.get("infra_error") or notes or "infrastructure failure")
+                break
         except Exception as exc:
             ledger.transition(slot.slot_id, "FAILED", notes=f"worker_error: {exc}")
+            failed_slot_id = slot.slot_id
+            infra_abort_error = f"worker_error: {exc}"
+            break
+
+    reconciliation = ledger.reconcile_for_resume()
+    if infra_abort_error is not None:
+        return (
+            2,
+            {
+                "status": "ABORTED_INFRA_FAILURE",
+                "experiment_id": profile.experiment_id,
+                "failed_slot_id": failed_slot_id,
+                "error": infra_abort_error,
+                "dispatched_slots": len(dispatched),
+                "aborted_remaining_slots": len(reconciliation["dispatchable_pending"]),
+                "verification_receipts_recorded": receipts_recorded,
+                "qualification_status": (
+                    qualification_report.status if qualification_report is not None else "NOT_RUN"
+                ),
+                "reconciliation": reconciliation,
+            },
+        )
 
     return (
         0,
@@ -399,7 +486,7 @@ def run_experiment(
             "qualification_status": (
                 qualification_report.status if qualification_report is not None else "NOT_RUN"
             ),
-            "reconciliation": ledger.reconcile_for_resume(),
+            "reconciliation": reconciliation,
         },
     )
 
@@ -408,7 +495,7 @@ def resume_experiment(
     profile: ExperimentProfile,
     *,
     ledger_path: Path | str,
-    qwen_baseline_path: Path | str = DEFAULT_QWEN_BASELINE_PATH,
+    qwen_baseline_path: Path | str | None = None,
     authorize_live_inference: bool = False,
     worker_adapter: WorkerAdapter | None = None,
     qualification_report: EvaluatorQualificationReport | None = None,
@@ -417,7 +504,9 @@ def resume_experiment(
     source_repo_root: Path | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Resume an existing SlotLedger without ever re-dispatching LAUNCHED or COMPLETED slots."""
-    preflight = _run_preflight_checks(profile, Path(qwen_baseline_path))
+    preflight = _run_preflight_checks(
+        profile, qwen_baseline_path, source_repo_root=source_repo_root
+    )
     if not authorize_live_inference:
         return (
             2,
@@ -495,6 +584,8 @@ def resume_experiment(
     before = ledger.reconcile_for_resume()
     dispatched: list[str] = []
     receipts_recorded = 0
+    infra_abort_error: str | None = None
+    failed_slot_id: str | None = None
     for slot_id in before["dispatchable_pending"]:
         if not ledger.can_dispatch(slot_id):
             continue
@@ -506,13 +597,40 @@ def resume_experiment(
         try:
             outcome = worker_adapter(slot, profile)
             state = str(outcome.get("state", "COMPLETED"))
+            is_infra = bool(outcome.get("infra_failure")) or state == "FAILED"
             metrics, rec_ok = _enforce_receipt_gate_on_metrics(outcome, v_ledger, profile)
             if rec_ok:
                 receipts_recorded += 1
             notes = str(outcome.get("notes", ""))
-            ledger.transition(slot_id, state, notes=notes, metrics=metrics)
+            ledger.transition(slot_id, "FAILED" if is_infra else state, notes=notes, metrics=metrics)
+            if is_infra:
+                failed_slot_id = slot_id
+                infra_abort_error = str(outcome.get("infra_error") or notes or "infrastructure failure")
+                break
         except Exception as exc:
             ledger.transition(slot_id, "FAILED", notes=f"worker_error: {exc}")
+            failed_slot_id = slot_id
+            infra_abort_error = f"worker_error: {exc}"
+            break
+
+    reconciliation = ledger.reconcile_for_resume()
+    if infra_abort_error is not None:
+        return (
+            2,
+            {
+                "status": "ABORTED_INFRA_FAILURE",
+                "experiment_id": profile.experiment_id,
+                "failed_slot_id": failed_slot_id,
+                "error": infra_abort_error,
+                "dispatched_slots": len(dispatched),
+                "aborted_remaining_slots": len(reconciliation["dispatchable_pending"]),
+                "verification_receipts_recorded": receipts_recorded,
+                "skipped_launched_or_completed": (
+                    len(before["blocked_launched_in_flight"]) + len(before["completed"])
+                ),
+                "reconciliation": reconciliation,
+            },
+        )
 
     return (
         0,
@@ -524,7 +642,7 @@ def resume_experiment(
             "skipped_launched_or_completed": (
                 len(before["blocked_launched_in_flight"]) + len(before["completed"])
             ),
-            "reconciliation": ledger.reconcile_for_resume(),
+            "reconciliation": reconciliation,
         },
     )
 
@@ -660,7 +778,7 @@ def _cmd_dry_run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
 def _cmd_preflight(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     profile = load_profile(args.profile)
-    report = _run_preflight_checks(profile, Path(args.qwen_baseline))
+    report = _run_preflight_checks(profile, args.qwen_baseline)
     code = 0 if report["ready_for_authorized_run"] else 1
     return (code, report)
 
@@ -736,12 +854,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pre = sub.add_parser("preflight", help="Static config and local-Qwen provenance preflight (0 LLM calls)")
     p_pre.add_argument("--profile", required=True)
-    p_pre.add_argument("--qwen-baseline", default=str(DEFAULT_QWEN_BASELINE_PATH))
+    p_pre.add_argument("--qwen-baseline", default=None)
 
     p_run = sub.add_parser("run", help="Guarded live trial execution (requires --authorize-live-inference)")
     p_run.add_argument("--profile", required=True)
     p_run.add_argument("--ledger", required=True)
-    p_run.add_argument("--qwen-baseline", default=str(DEFAULT_QWEN_BASELINE_PATH))
+    p_run.add_argument("--qwen-baseline", default=None)
     p_run.add_argument("--authorize-live-inference", action="store_true", default=False)
     p_run.add_argument("--use-local-qwen-adapter", action="store_true", default=False)
     p_run.add_argument("--workspace-dir", default=None)
@@ -751,7 +869,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_res = sub.add_parser("resume", help="Guarded live resume (requires --authorize-live-inference)")
     p_res.add_argument("--profile", required=True)
     p_res.add_argument("--ledger", required=True)
-    p_res.add_argument("--qwen-baseline", default=str(DEFAULT_QWEN_BASELINE_PATH))
+    p_res.add_argument("--qwen-baseline", default=None)
     p_res.add_argument("--authorize-live-inference", action="store_true", default=False)
     p_res.add_argument("--use-local-qwen-adapter", action="store_true", default=False)
     p_res.add_argument("--workspace-dir", default=None)
@@ -776,7 +894,10 @@ def _build_cli_qwen_adapter(
     subprocess_runner: SubprocessRunner | None = None,
     source_repo_root: Path | str | None = None,
 ) -> LocalQwenWorkerAdapter:
-    qwen_prof = load_qwen_baseline(Path(args.qwen_baseline))
+    resolved_qwen = _resolve_qwen_profile_path(
+        profile, args.qwen_baseline, source_repo_root=source_repo_root
+    )
+    qwen_prof = load_qwen_baseline(resolved_qwen)
     repo_root = (
         Path(source_repo_root).resolve()
         if source_repo_root is not None
@@ -798,7 +919,8 @@ def _build_cli_qwen_adapter(
         grace_cli_path=args.grace_cli,
         oracle_base_url=args.oracle_base_url,
         cloud_fallback_allowed=qwen_prof.cloud_fallback_allowed,
-        use_seatbelt=True,
+        use_seatbelt=bool(profile.isolation_policy.get("seatbelt_profile_required", True)),
+        context_limit=qwen_prof.context_length,
     )
     exec_path = str(profile.evaluator.get("executable_path", "")).strip()
     evaluator = (

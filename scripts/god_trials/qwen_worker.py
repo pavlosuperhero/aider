@@ -68,6 +68,7 @@ class LocalQwenWorkerConfig:
     python_executable: str = sys.executable
     cloud_fallback_allowed: bool = False
     use_seatbelt: bool = True
+    context_limit: int = 32768
 
     def __post_init__(self) -> None:
         parsed = urlparse(self.endpoint_base_url)
@@ -335,6 +336,65 @@ def strip_inherited_workspace_dotfiles(workspace_dir: Path) -> list[str]:
     return removed
 
 
+def prepare_model_config_files(
+    isolated_home: Path,
+    *,
+    model_id: str,
+    edit_format: str,
+    sampling: Mapping[str, Any],
+    seed: int,
+    context_limit: int,
+) -> tuple[Path, Path]:
+    """Write read-only Aider model settings YAML and model metadata JSON.
+
+    Applies sampling (temperature, top_p, max_tokens), seed, and context limits
+    through Aider's supported ``--model-settings-file`` and ``--model-metadata-file``
+    interfaces rather than unconsumed environment variables.
+    """
+    model_arg = model_id if model_id.startswith("openai/") else f"openai/{model_id}"
+    temperature = float(sampling.get("temperature", 0.0))
+    top_p = float(sampling.get("top_p", 1.0))
+    max_tokens = int(sampling.get("max_tokens", 4096))
+    ctx_limit = int(context_limit)
+
+    ms_path = Path(isolated_home).resolve() / "model_settings.yml"
+    mm_path = Path(isolated_home).resolve() / "model_metadata.json"
+
+    for fp in (ms_path, mm_path):
+        if fp.exists():
+            os.chmod(fp, 0o600)
+
+    ms_yaml = (
+        f"- name: {model_arg}\n"
+        f"  edit_format: {edit_format}\n"
+        f"  use_temperature: {temperature}\n"
+        f"  extra_params:\n"
+        f"    temperature: {temperature}\n"
+        f"    top_p: {top_p}\n"
+        f"    seed: {int(seed)}\n"
+        f"    max_tokens: {max_tokens}\n"
+    )
+    ms_path.write_text(ms_yaml, encoding="utf-8")
+
+    mm_json = json.dumps(
+        {
+            model_arg: {
+                "max_input_tokens": ctx_limit,
+                "max_output_tokens": max_tokens,
+                "litellm_provider": "openai",
+                "mode": "chat",
+            }
+        },
+        indent=2,
+        sort_keys=True,
+    ) + "\n"
+    mm_path.write_text(mm_json, encoding="utf-8")
+
+    os.chmod(ms_path, 0o444)
+    os.chmod(mm_path, 0o444)
+    return ms_path, mm_path
+
+
 def build_sanitized_worker_env(
     *,
     config: LocalQwenWorkerConfig,
@@ -347,6 +407,7 @@ def build_sanitized_worker_env(
     Drops all host AIDER_*, OPENAI_*, ANTHROPIC_*, GEMINI_*, ORACLE_*, GRACE_*,
     LITELLM_*, proxy, and XDG/HOME config variables so inherited shell settings
     and ~/.aider.conf.yml cannot contaminate experimental arms.
+    Enables Aider's existing ``AIDER_TRIAL_USAGE=1`` per-message usage telemetry.
     """
     src = os.environ if base_env is None else base_env
     env: dict[str, str] = {}
@@ -359,14 +420,7 @@ def build_sanitized_worker_env(
     env["PYTHONPATH"] = str(config.effective_runner_root)
     env["OPENAI_API_KEY"] = "local-qwen-placeholder"
     env["OPENAI_API_BASE"] = config.endpoint_base_url
-    env["AIDER_TRIAL_SEED"] = str(profile.seed)
-    env["AIDER_TRIAL_TEMPERATURE"] = str(profile.sampling.get("temperature", 0.0))
-    env["AIDER_TRIAL_TOP_P"] = str(profile.sampling.get("top_p", 1.0))
-    env["AIDER_TRIAL_MAX_TOKENS"] = str(profile.sampling.get("max_tokens", 4096))
-    rcfg = resolve_runtime_config(profile)
-    env["AIDER_TRIAL_MAX_REFLECTIONS"] = str(
-        profile.resource_budget.get("max_reflections_per_slot", rcfg["max_reflections"])
-    )
+    env["AIDER_TRIAL_USAGE"] = "1"
     return env
 
 
@@ -381,6 +435,8 @@ def build_aider_command(
     runtime_config: Mapping[str, Any] | None = None,
     empty_config_path: Path | None = None,
     empty_env_path: Path | None = None,
+    model_settings_path: Path | None = None,
+    model_metadata_path: Path | None = None,
 ) -> list[str]:
     """Build the exact argument-array command running the pinned integrated DAEDAL runtime."""
     rcfg = dict(DEFAULT_FROZEN_RUNTIME_CONFIG)
@@ -401,7 +457,15 @@ def build_aider_command(
     )
 
     cmd: list[str] = []
-    if config.use_seatbelt and seatbelt_path is not None and shutil.which("sandbox-exec"):
+    if config.use_seatbelt:
+        if seatbelt_path is None:
+            raise RuntimeError(
+                "SEATBELT_PROFILE_MISSING: use_seatbelt=True requires a generated Seatbelt profile."
+            )
+        if not shutil.which("sandbox-exec"):
+            raise RuntimeError(
+                "SEATBELT_UNAVAILABLE: sandbox-exec is required by isolation_policy but not found on PATH."
+            )
         cmd.extend(["sandbox-exec", "-f", str(seatbelt_path)])
 
     cmd.extend(
@@ -421,11 +485,15 @@ def build_aider_command(
         ]
     )
 
-    # Config and .env isolation
+    # Config, .env, and supported model settings/metadata files
     if empty_config_path is not None:
         cmd.extend(["--config", str(empty_config_path)])
     if empty_env_path is not None:
         cmd.extend(["--env-file", str(empty_env_path)])
+    if model_settings_path is not None:
+        cmd.extend(["--model-settings-file", str(model_settings_path)])
+    if model_metadata_path is not None:
+        cmd.extend(["--model-metadata-file", str(model_metadata_path)])
 
     # Frozen identical runtime controls across all arms
     cmd.extend(["--edit-format", str(rcfg["edit_format"])])
@@ -625,11 +693,51 @@ def verify_effective_runtime_config(
         if effective.get(k) != exp:
             mismatches.append(f"runtime_config.{k}: expected {exp!r}, got {effective.get(k)!r}")
 
+    # Verify effective completion parameters via aider.models registration when files are configured.
+    effective_completion_params: dict[str, Any] = {}
+    ms_file = getattr(parsed, "model_settings_file", None)
+    mm_file = getattr(parsed, "model_metadata_file", None)
+    if ms_file and Path(ms_file).is_file() and mm_file and Path(mm_file).is_file():
+        from aider import models as aider_models
+
+        aider_models.register_models([str(ms_file)])
+        aider_models.register_litellm_models([str(mm_file)])
+        resolved_model = aider_models.Model(parsed.model)
+        extra_params = dict(getattr(resolved_model, "extra_params", None) or {})
+        effective_completion_params = {
+            "model_name": resolved_model.name,
+            "use_temperature": resolved_model.use_temperature,
+            "extra_params": extra_params,
+            "max_input_tokens": resolved_model.info.get("max_input_tokens"),
+            "max_output_tokens": resolved_model.info.get("max_output_tokens"),
+        }
+        exp_temp = float(profile.sampling.get("temperature", 0.0))
+        exp_top_p = float(profile.sampling.get("top_p", 1.0))
+        exp_max_tokens = int(profile.sampling.get("max_tokens", 4096))
+        exp_seed = int(profile.seed)
+        if extra_params.get("temperature") != exp_temp:
+            mismatches.append(f"completion.temperature: expected {exp_temp!r}, got {extra_params.get('temperature')!r}")
+        if extra_params.get("top_p") != exp_top_p:
+            mismatches.append(f"completion.top_p: expected {exp_top_p!r}, got {extra_params.get('top_p')!r}")
+        if extra_params.get("seed") != exp_seed:
+            mismatches.append(f"completion.seed: expected {exp_seed!r}, got {extra_params.get('seed')!r}")
+        if extra_params.get("max_tokens") != exp_max_tokens:
+            mismatches.append(f"completion.max_tokens: expected {exp_max_tokens!r}, got {extra_params.get('max_tokens')!r}")
+        if resolved_model.use_temperature != exp_temp:
+            mismatches.append(f"completion.use_temperature: expected {exp_temp!r}, got {resolved_model.use_temperature!r}")
+        if resolved_model.info.get("max_output_tokens") != exp_max_tokens:
+            mismatches.append(
+                f"completion.max_output_tokens: expected {exp_max_tokens!r}, got {resolved_model.info.get('max_output_tokens')!r}"
+            )
+        if not resolved_model.info.get("max_input_tokens"):
+            mismatches.append("completion.max_input_tokens must be configured via model_metadata_file")
+
     if mismatches:
         raise ValueError(
             "EFFECTIVE_RUNTIME_CONFIG_MISMATCH: " + "; ".join(mismatches)
         )
 
+    effective["effective_completion_params"] = effective_completion_params
     digest = hashlib.sha256(
         json.dumps(effective, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -640,10 +748,31 @@ def verify_effective_runtime_config(
     }
 
 
-_TOKEN_SENT_RE = re.compile(r"Tokens:\s*([0-9,]+)\s+sent,\s*([0-9,]+)\s+received", re.IGNORECASE)
+_TRIAL_USAGE_LINE_RE = re.compile(
+    r"Trial usage:\s*(editor|audit)\s+prompt=(\d+|None)\s+completion=(\d+|None)\s+total=(\d+|None)",
+    re.IGNORECASE,
+)
+_TOKENS_CACHE_WRITE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?[kKmM]?)\s+cache\s+write", re.IGNORECASE)
+_TOKENS_CACHE_HIT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?[kKmM]?)\s+cache\s+hit", re.IGNORECASE)
 
 
-def _parse_delivery_and_usage(stdout: str, stderr: str) -> dict[str, Any]:
+def _parse_human_token_count(raw: str) -> int:
+    s = raw.strip().replace(",", "")
+    if s.lower().endswith("k"):
+        return int(round(float(s[:-1]) * 1000))
+    if s.lower().endswith("m"):
+        return int(round(float(s[:-1]) * 1_000_000))
+    return int(round(float(s)))
+
+
+def parse_trial_usage_and_delivery(stdout: str, stderr: str) -> dict[str, Any]:
+    """Aggregate exact per-message ``AIDER_TRIAL_USAGE=1`` telemetry without double-counting.
+
+    Aider resets ``message_tokens_sent`` / ``message_tokens_received`` immediately after
+    ``show_usage_report()``, so each ``Trial usage: editor ...`` and ``Trial usage: audit ...``
+    line represents one disjoint message or repair/audit call. Never uses the first or last
+    human-readable ``Tokens:`` line as session usage.
+    """
     combined = f"{stdout}\n{stderr}"
     grace_delivered = "GRACE: attached " in combined
     oracle_delivered = (
@@ -651,20 +780,84 @@ def _parse_delivery_and_usage(stdout: str, stderr: str) -> dict[str, Any]:
         or "<oracle_evidence>" in combined
         or "Oracle: continuing after intercepting" in combined
     )
-    match = _TOKEN_SENT_RE.search(combined)
-    if match:
-        input_tokens: int | str = int(match.group(1).replace(",", ""))
-        output_tokens: int | str = int(match.group(2).replace(",", ""))
+
+    per_message: list[dict[str, Any]] = []
+    editor_calls = 0
+    audit_calls = 0
+    total_prompt = 0
+    total_completion = 0
+    saw_numeric_prompt = False
+    saw_numeric_completion = False
+    saw_none_usage = False
+
+    for match in _TRIAL_USAGE_LINE_RE.finditer(combined):
+        role = match.group(1).lower()
+        p_raw, c_raw, t_raw = match.group(2), match.group(3), match.group(4)
+        p_val = None if p_raw == "None" else int(p_raw)
+        c_val = None if c_raw == "None" else int(c_raw)
+        t_val = None if t_raw == "None" else int(t_raw)
+        if role == "editor":
+            editor_calls += 1
+        else:
+            audit_calls += 1
+        if p_val is None or c_val is None:
+            saw_none_usage = True
+        else:
+            total_prompt += p_val
+            total_completion += c_val
+            saw_numeric_prompt = True
+            saw_numeric_completion = True
+        per_message.append(
+            {
+                "role": role,
+                "prompt_tokens": p_val if p_val is not None else UNKNOWN,
+                "completion_tokens": c_val if c_val is not None else UNKNOWN,
+                "total_tokens": t_val if t_val is not None else UNKNOWN,
+            }
+        )
+
+    if saw_numeric_prompt and saw_numeric_completion and not saw_none_usage:
+        input_tokens: int | str = total_prompt
+        output_tokens: int | str = total_completion
+        total_tokens: int | str = total_prompt + total_completion
+        usage_source = "server_reported_exact"
+    elif saw_numeric_prompt and saw_numeric_completion and saw_none_usage:
+        # Partial telemetry: some calls lacked server-reported usage -> do not claim exact session total.
+        input_tokens = UNKNOWN
+        output_tokens = UNKNOWN
+        total_tokens = UNKNOWN
+        usage_source = "partial_unknown"
     else:
         input_tokens = UNKNOWN
         output_tokens = UNKNOWN
+        total_tokens = UNKNOWN
+        usage_source = UNKNOWN
+
+    # Cache fields from Aider's Tokens: lines (explicitly labeled as human-summary estimate when present).
+    cache_writes = [_parse_human_token_count(m.group(1)) for m in _TOKENS_CACHE_WRITE_RE.finditer(combined)]
+    cache_hits = [_parse_human_token_count(m.group(1)) for m in _TOKENS_CACHE_HIT_RE.finditer(combined)]
+    cache_write_tokens: int | str = sum(cache_writes) if cache_writes else UNKNOWN
+    cache_hit_tokens: int | str = sum(cache_hits) if cache_hits else UNKNOWN
+    cache_usage_source = "human_summary_estimate" if (cache_writes or cache_hits) else UNKNOWN
+
     return {
         "grace_delivery_verified": grace_delivered,
         "oracle_delivery_verified": oracle_delivered,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
         "thinking_tokens": UNKNOWN,
+        "usage_source": usage_source,
+        "editor_message_count": editor_calls,
+        "audit_call_count": audit_calls,
+        "per_message_usage": per_message,
+        "cache_write_tokens": cache_write_tokens,
+        "cache_hit_tokens": cache_hit_tokens,
+        "cache_usage_source": cache_usage_source,
     }
+
+
+_parse_delivery_and_usage = parse_trial_usage_and_delivery
 
 
 def _capture_git_diff(workspace_dir: Path) -> str:
@@ -752,6 +945,14 @@ class LocalQwenWorkerAdapter:
             )
         )
         rcfg = resolve_runtime_config(profile)
+        model_settings_path, model_metadata_path = prepare_model_config_files(
+            isolated_home,
+            model_id=self.config.model_id,
+            edit_format=str(rcfg["edit_format"]),
+            sampling=profile.sampling,
+            seed=profile.seed,
+            context_limit=self.config.context_limit,
+        )
         cmd = build_aider_command(
             config=self.config,
             arm=arm,
@@ -762,6 +963,8 @@ class LocalQwenWorkerAdapter:
             runtime_config=rcfg,
             empty_config_path=empty_conf,
             empty_env_path=empty_env,
+            model_settings_path=model_settings_path,
+            model_metadata_path=model_metadata_path,
         )
 
         env = build_sanitized_worker_env(
@@ -771,7 +974,7 @@ class LocalQwenWorkerAdapter:
         )
 
         # Verify the TRUE effective runtime configuration via aider.args parser
-        # under the sanitized environment and workspace BEFORE dispatch.
+        # and aider.models registration under the sanitized env & workspace BEFORE dispatch.
         effective_cfg_receipt = verify_effective_runtime_config(
             cmd=cmd,
             env=env,
@@ -786,8 +989,23 @@ class LocalQwenWorkerAdapter:
         )
 
         t0 = time.monotonic()
-        completed = self.subprocess_runner(cmd, workspace_dir, env, timeout)
-        worker_wall = max(0.0, time.monotonic() - t0)
+        infra_error: str | None = None
+        try:
+            completed = self.subprocess_runner(cmd, workspace_dir, env, timeout)
+        except subprocess.TimeoutExpired as exc:
+            worker_wall = max(0.0, time.monotonic() - t0)
+            out_s = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err_s = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            completed = subprocess.CompletedProcess(list(cmd), 124, stdout=out_s, stderr=err_s)
+            infra_error = f"WORKER_TIMEOUT: exceeded {timeout}s"
+        except Exception as exc:
+            worker_wall = max(0.0, time.monotonic() - t0)
+            completed = subprocess.CompletedProcess(list(cmd), 1, stdout="", stderr=str(exc))
+            infra_error = f"WORKER_SUBPROCESS_ERROR: {exc}"
+        else:
+            worker_wall = max(0.0, time.monotonic() - t0)
+            if completed.returncode != 0:
+                infra_error = f"WORKER_NONZERO_EXIT: returncode={completed.returncode}"
 
         # Preserve full worker artifacts on disk.
         (slot_dir / "worker_stdout.txt").write_text(completed.stdout or "", encoding="utf-8")
@@ -795,7 +1013,7 @@ class LocalQwenWorkerAdapter:
         patch_text = _capture_git_diff(workspace_dir)
         (slot_dir / "candidate.patch").write_text(patch_text, encoding="utf-8")
 
-        delivery_info = _parse_delivery_and_usage(completed.stdout or "", completed.stderr or "")
+        delivery_info = parse_trial_usage_and_delivery(completed.stdout or "", completed.stderr or "")
         (slot_dir / "delivery_receipts.json").write_text(
             json.dumps(
                 {
@@ -809,6 +1027,8 @@ class LocalQwenWorkerAdapter:
                     "seed": profile.seed,
                     "resource_budget": profile.resource_budget,
                     "effective_runtime_config_digest": effective_cfg_receipt["config_digest"],
+                    "infra_failure": infra_error is not None,
+                    "infra_error": infra_error,
                     **delivery_info,
                 },
                 indent=2,
@@ -821,6 +1041,50 @@ class LocalQwenWorkerAdapter:
         candidate_digest = compute_candidate_digest(workspace_dir)
         evaluator_id = str(profile.evaluator.get("evaluator_id", "unknown-evaluator"))
         evaluator_version = str(profile.evaluator.get("version", "1.0"))
+
+        if infra_error is not None:
+            failed_metrics = SlotMetrics(
+                slot_id=slot.slot_id,
+                task_id=slot.task_id,
+                arm_id=slot.arm_id,
+                correctness=CorrectnessMetrics(
+                    accepted_at_1=False,
+                    accepted_within_budget=False,
+                    final_acceptance=False,
+                ),
+                knowledge_pipeline=KnowledgePipelineMetrics(
+                    knowledge_available=bool(arm.grace or arm.oracle),
+                    observed_utilization=bool(
+                        delivery_info["grace_delivery_verified"]
+                        or delivery_info["oracle_delivery_verified"]
+                    ),
+                ),
+                resource_efficiency=ResourceEfficiencyMetrics(
+                    input_tokens=delivery_info["input_tokens"],
+                    output_tokens=delivery_info["output_tokens"],
+                    thinking_tokens=delivery_info["thinking_tokens"],
+                    wall_seconds=worker_wall,
+                    verification_overhead_seconds=0.0,
+                    rendered_input_tokens=UNKNOWN,
+                    local_gpu_seconds=UNKNOWN,
+                    local_energy_joules=UNKNOWN,
+                    billed_cost_usd=UNKNOWN,
+                    tariff_estimate_usd=UNKNOWN,
+                ),
+            )
+            return {
+                "state": "FAILED",
+                "infra_failure": True,
+                "infra_error": infra_error,
+                "metrics": failed_metrics.to_dict(),
+                "candidate_digest": candidate_digest,
+                "workspace_dir": str(workspace_dir),
+                "delivery_receipts": delivery_info,
+                "grace_store_path": str(grace_store_path) if grace_store_path else None,
+                "seatbelt_path": str(seatbelt_path),
+                "command": cmd,
+                "notes": f"infra_failure: {infra_error}",
+            }
 
         t_eval0 = time.monotonic()
         if self.evaluator is not None:

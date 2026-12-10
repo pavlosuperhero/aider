@@ -430,10 +430,10 @@ def test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates(tmp_path, capsy
             stdout_lines.append("GRACE: attached 2 governed memory record(s) (412 chars).")
         if "--oracle" in cmd:
             stdout_lines.append("Oracle: required foundations loaded; source catalog ready.")
-        # Deliberately omit token counts on BASELINE to verify UNKNOWN (never 0),
-        # and include parsed token counts on GOD.
+        # Deliberately omit Trial usage on BASELINE to verify UNKNOWN (never 0),
+        # and include AIDER_TRIAL_USAGE=1 per-message telemetry on GOD.
         if "--oracle" in cmd and "--grace" in cmd:
-            stdout_lines.append("Tokens: 1,250 sent, 320 received.")
+            stdout_lines.append("Trial usage: editor prompt=1250 completion=320 total=1570")
         return subprocess.CompletedProcess(list(cmd), 0, stdout="\n".join(stdout_lines), stderr="")
 
     rc = god_cli.main(
@@ -762,3 +762,208 @@ def test_track_a_factor_isolation_effective_runtime_config_and_env_hygiene(tmp_p
     assert tg_arms["CALLER_AUDIT"].caller_audit is True and tg_arms["CALLER_AUDIT"].local_callers is True
     assert tg_arms["LEGACY_FACTS"].legacy_facts is True
     assert tg_arms["TDD"].tdd is True
+
+
+# ---------------------------------------------------------------------------
+# 9. Final Execution-Contract Corrections (Usage, Model Settings, Seatbelt, Infra Abort)
+# ---------------------------------------------------------------------------
+
+
+def test_execution_contract_usage_model_settings_seatbelt_profile_and_infra_abort(
+    tmp_path, monkeypatch, capsys
+):
+    """Verify: (1) AIDER_TRIAL_USAGE=1 multi-message/repair/cache aggregation without
+    double-counting or human-line fallback; (2) sampling/seed/max_tokens/context_limit
+    applied via --model-settings-file and --model-metadata-file and verified via aider.models.Model;
+    (3) fail-closed when sandbox-exec is unavailable; (4) observed local-Qwen profile enforced
+    over old template; (5) infrastructure failure aborts remaining slots and never reports COMPLETED."""
+    import shutil
+    from scripts.god_trials.qwen_worker import (
+        build_aider_command,
+        parse_trial_usage_and_delivery,
+    )
+
+    repo_root = Path(__file__).resolve().parents[2]
+    smoke_path = repo_root / "scripts" / "god_trials" / "profiles" / "track_a_smoke.json"
+    old_template = repo_root / "docs" / "grace-integration" / "QWEN_BASELINE.json"
+    qwen_obs = repo_root / "docs" / "issue-22" / "QWEN_PROVENANCE_OBSERVED.json"
+
+    # 1a. Multi-message repair + audit + cache telemetry
+    multi_stdout = "\n".join(
+        [
+            "Tokens: 1.0k sent, 400 cache write, 200 received. Cost: $0.00 message, $0.00 session.",
+            "Trial usage: editor prompt=1000 completion=200 total=1200",
+            "Tokens: 1.5k sent, 800 cache hit, 350 received. Cost: $0.00 message, $0.00 session.",
+            "Trial usage: editor prompt=1500 completion=350 total=1850",
+            "Trial usage: audit prompt=400 completion=50 total=450",
+        ]
+    )
+    parsed_multi = parse_trial_usage_and_delivery(multi_stdout, "")
+    assert parsed_multi["usage_source"] == "server_reported_exact"
+    assert parsed_multi["input_tokens"] == 2900
+    assert parsed_multi["output_tokens"] == 600
+    assert parsed_multi["total_tokens"] == 3500
+    assert parsed_multi["editor_message_count"] == 2
+    assert parsed_multi["audit_call_count"] == 1
+    assert len(parsed_multi["per_message_usage"]) == 3
+    assert parsed_multi["cache_write_tokens"] == 400
+    assert parsed_multi["cache_hit_tokens"] == 800
+    assert parsed_multi["cache_usage_source"] == "human_summary_estimate"
+
+    # 1b. Human-readable Tokens: line alone (without AIDER_TRIAL_USAGE) MUST remain UNKNOWN
+    human_only = parse_trial_usage_and_delivery("Tokens: 1,250 sent, 320 received.", "")
+    assert human_only["usage_source"] == "UNKNOWN"
+    assert human_only["input_tokens"] == "UNKNOWN"
+    assert human_only["output_tokens"] == "UNKNOWN"
+    assert human_only["total_tokens"] == "UNKNOWN"
+    assert human_only["cache_usage_source"] == "UNKNOWN"
+
+    # 1c. Partial None server usage -> partial_unknown (never falsely exact)
+    partial = parse_trial_usage_and_delivery(
+        "Trial usage: editor prompt=1000 completion=200 total=1200\n"
+        "Trial usage: audit prompt=None completion=None total=None\n",
+        "",
+    )
+    assert partial["usage_source"] == "partial_unknown"
+    assert partial["input_tokens"] == "UNKNOWN"
+
+    # 2. Supported model settings/metadata + AIDER_TRIAL_USAGE=1 (no dead AIDER_TRIAL_SEED/etc.)
+    src_repo = _init_git_repo(
+        tmp_path / "exec_contract_repo",
+        {"aider/commands.py": "def format_output(x):\n    return x\n"},
+    )
+    src_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src_repo, text=True).strip()
+    raw = json.loads(smoke_path.read_text(encoding="utf-8"))
+    raw["worker_task_snapshot_rev"] = src_head
+    prof_path = tmp_path / "exec_smoke.json"
+    prof_path.write_text(json.dumps(raw), encoding="utf-8")
+    test_profile = load_profile(prof_path)
+
+    captured_env: dict[str, str] = {}
+
+    def ok_runner(cmd, cwd, env, timeout):
+        captured_env.update(env)
+        return subprocess.CompletedProcess(
+            list(cmd),
+            0,
+            stdout="Trial usage: editor prompt=500 completion=100 total=600\n",
+            stderr="",
+        )
+
+    from scripts.god_trials.evaluators import EvaluationOutcome
+    from scripts.god_trials.ledger import SlotRecord
+
+    cfg = LocalQwenWorkerConfig(
+        endpoint_base_url="http://127.0.0.1:1234/v1",
+        model_id="qwen/qwen3.6-35b-a3b",
+        source_repo_root=str(src_repo),
+        runner_repo_root=str(repo_root),
+        workspace_base_dir=str(tmp_path / "ws_ec"),
+        use_seatbelt=False,
+        context_limit=32768,
+    )
+    adapter = LocalQwenWorkerAdapter(
+        cfg,
+        subprocess_runner=ok_runner,
+        evaluator=lambda s, ws, p: EvaluationOutcome(task_id=s.task_id, accepted=True, notes="ok"),
+    )
+    slot0 = SlotRecord(
+        experiment_id=test_profile.experiment_id,
+        slot_id="ec-slot-0",
+        task_id="track-a-smoke-task-01",
+        arm_id="BASELINE",
+        replicate_block=1,
+        source_snapshot_digest=src_head,
+        input_digest="sha256:in",
+        memory_packet_digest=test_profile.grace_bank_digest,
+        model_config_digest=test_profile.config_digest(),
+        expected_evaluator="track-a-smoke-deterministic-eval-v1",
+    )
+    adapter(slot0, test_profile)
+    assert captured_env["AIDER_TRIAL_USAGE"] == "1"
+    for dead_key in (
+        "AIDER_TRIAL_SEED",
+        "AIDER_TRIAL_TEMPERATURE",
+        "AIDER_TRIAL_TOP_P",
+        "AIDER_TRIAL_MAX_TOKENS",
+        "AIDER_TRIAL_MAX_REFLECTIONS",
+    ):
+        assert dead_key not in captured_env
+
+    eff_cfg = json.loads(
+        (tmp_path / "ws_ec" / "ec-slot-0" / "effective_runtime_config.json").read_text(encoding="utf-8")
+    )["effective_config"]
+    ecp = eff_cfg["effective_completion_params"]
+    assert ecp["extra_params"]["temperature"] == 0.0
+    assert ecp["extra_params"]["top_p"] == 1.0
+    assert ecp["extra_params"]["seed"] == 20260401
+    assert ecp["extra_params"]["max_tokens"] == 4096
+    assert ecp["max_input_tokens"] == 32768
+    assert ecp["max_output_tokens"] == 4096
+
+    # 3. Fail-closed when required sandbox-exec is unavailable
+    sb_cfg = LocalQwenWorkerConfig(
+        endpoint_base_url="http://127.0.0.1:1234/v1",
+        model_id="qwen/qwen3.6-35b-a3b",
+        source_repo_root=str(src_repo),
+        runner_repo_root=str(repo_root),
+        workspace_base_dir=str(tmp_path / "ws_sb"),
+        use_seatbelt=True,
+    )
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    with pytest.raises(RuntimeError, match="SEATBELT_UNAVAILABLE"):
+        build_aider_command(
+            config=sb_cfg,
+            arm=test_profile.arms[0],
+            task_prompt="test",
+            seatbelt_path=tmp_path / "dummy.sb",
+        )
+    monkeypatch.undo()
+
+    # 4. Observed local-Qwen profile automatically used; template fallback rejected
+    rc_auto = god_cli.main(["preflight", "--profile", str(smoke_path)])
+    assert rc_auto == 0
+    pre_auto = json.loads(capsys.readouterr().out)
+    assert Path(pre_auto["qwen_profile_path"]).name == "QWEN_PROVENANCE_OBSERVED.json"
+
+    rc_tpl = god_cli.main(
+        ["preflight", "--profile", str(smoke_path), "--qwen-baseline", str(old_template)]
+    )
+    assert rc_tpl != 0
+    pre_tpl = json.loads(capsys.readouterr().out)
+    assert pre_tpl["status"] == "OBSERVED_QWEN_PROFILE_REQUIRED"
+    assert pre_tpl["ready_for_authorized_run"] is False
+
+    # 5. Infrastructure failure aborts remaining slots and never reports COMPLETED
+    dispatched_count = 0
+
+    def failing_infra_runner(cmd, cwd, env, timeout):
+        nonlocal dispatched_count
+        dispatched_count += 1
+        return subprocess.CompletedProcess(list(cmd), 1, stdout="", stderr="Connection refused")
+
+    failing_adapter = LocalQwenWorkerAdapter(
+        cfg,
+        subprocess_runner=failing_infra_runner,
+        evaluator=lambda s, ws, p: EvaluationOutcome(task_id=s.task_id, accepted=True, notes="ok"),
+    )
+    qual_ok = run_track_a_smoke_qualification(snapshot_digest=src_head, source_repo_root=src_repo)
+    infra_ledger = tmp_path / "infra_abort_ledger.jsonl"
+    rc_inf, payload_inf = god_cli.run_experiment(
+        test_profile,
+        ledger_path=infra_ledger,
+        qwen_baseline_path=qwen_obs,
+        authorize_live_inference=True,
+        worker_adapter=failing_adapter,
+        qualification_report=qual_ok,
+        source_repo_root=src_repo,
+    )
+    assert rc_inf == 2
+    assert payload_inf["status"] == "ABORTED_INFRA_FAILURE"
+    assert payload_inf["dispatched_slots"] == 1
+    assert payload_inf["aborted_remaining_slots"] == 3
+    assert dispatched_count == 1
+    slots_after = SlotLedger(infra_ledger).all_slots()
+    assert slots_after[0].state == "FAILED"
+    assert slots_after[0].metrics["correctness"]["final_acceptance"] is False
+    assert all(s.state == "PENDING" for s in slots_after[1:])
