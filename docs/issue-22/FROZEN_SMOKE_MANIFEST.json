@@ -9,16 +9,16 @@
     "scripts/god_trials/fixtures/track_a_smoke_bank/memory/facts.jsonl": "efcb227d3172430348ec0d934d07dbacc7cd1a0d591a2358fe144dfafa951b0d",
     "scripts/god_trials/fixtures/track_a_smoke_bank/memory/store.jsonl": "84cb06eb2187ebb83e4d708c0eb0827c31792f69118e6adb849dbc700cf1021f",
     "scripts/god_trials/http_capture.py": "8e4dc5714cff9991e1d9f53db129c5963a9b4eeeefa674dd2986957cd38d3fe3",
-    "scripts/god_trials/isolation.py": "8e23c77f1c4b200696265cbbadc77108db37581bd245c17d4648b040db1e8ed1",
+    "scripts/god_trials/isolation.py": "97f5fcfba24569a3df74f7ac5778f5e72892a035eefde25ae651b285197b1274",
     "scripts/god_trials/metrics.py": "7b8157dfd1e706c702b0ac6ee684b0c3d3c937d06e86133751106732aa532d35",
     "scripts/god_trials/profiles/track_a_smoke.json": "9f76a67cfb06134e6dcbacd76656952c361d27adae9fb8c07a5367a0cf9574ea",
     "scripts/god_trials/profiles/track_g_local_context.json": "d42d554edc19cbda1928907ac156ccbcd4a08dd6df5ab36d1111afaeb42079cd",
-    "scripts/god_trials/qwen_worker.py": "93686a24b6cdd8b9341992a79dc778c0be26ccde9099d6520cc3a059fc3a19c9",
+    "scripts/god_trials/qwen_worker.py": "cc19c5cbe4e2edc0ec1893bf622bd07c1d559d7ed68e89dfca731ff9dad32397",
     "scripts/god_trials/schema.py": "6bed3ff908fd58f9152ad8e665acec7dd8632a9a949d7907aaea1f429e204905",
     "scripts/god_trials/verification.py": "7bd009f1822c019d35ef7ba3b0d338cbe622e0dd578ebf441a860ebbad29e71f"
   },
   "dispatched_experimental_worker_sessions": 0,
-  "issue": "https://github.com/pavlosuperhero/aider/issues/22",
+  "issue": "https://github.com/pavlosuperhero/aider/issues/24",
   "schema_version": "1.0",
-  "status": "READY_FOR_BOUNDED_SMOKE"
+  "status": "READY_FOR_REMEDIATION_SMOKE"
 }

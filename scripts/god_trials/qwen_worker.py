@@ -216,10 +216,16 @@ def provision_readonly_grace_bank(
     else:
         store_dst.write_text("", encoding="utf-8")
 
-    # Lock down read-only permissions so worker processes cannot mutate the bank.
-    for fn in dst_mem.iterdir():
-        if fn.is_file():
-            os.chmod(fn, 0o444)
+    # Pre-create per-slot lock file required by GRACE v0.2.0 (memory_core/store.py:435
+    # opens store.jsonl.lock in 'a+' mode during read-only query). Keep all three
+    # memory data files (facts.jsonl, episodes.jsonl, store.jsonl) and the directory
+    # strictly read-only so memory cannot be mutated.
+    lock_dst = dst_mem / "store.jsonl.lock"
+    lock_dst.write_text("", encoding="utf-8")
+
+    for name in ("facts.jsonl", "episodes.jsonl", "store.jsonl"):
+        os.chmod(dst_mem / name, 0o444)
+    os.chmod(lock_dst, 0o644)
     os.chmod(dst_mem, 0o555)
     return store_dst
 
@@ -981,10 +987,15 @@ class LocalQwenWorkerAdapter:
         if capture_proxy is not None and capture_proxy.port not in allowed_ports:
             allowed_ports.append(capture_proxy.port)
 
+        writable_files: list[Path] = []
+        if grace_store_path is not None:
+            writable_files.append(grace_store_path.parent / "store.jsonl.lock")
+
         seatbelt_text = generate_seatbelt_profile(
             workspace_dir,
             main_repo_root=self.config.source_repo_root,
             readonly_allowed_paths=readonly_allowed,
+            writable_allowed_files=writable_files,
             allow_localhost_ports=allowed_ports,
         )
         seatbelt_path.write_text(seatbelt_text, encoding="utf-8")
