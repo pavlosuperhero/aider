@@ -397,6 +397,9 @@ class ContextBudgetLedger:
     system_prompts: int = 0
     repo_map: int = 0
     chat_files: int = 0
+    readonly_files: int = 0
+    examples: int = 0
+    reminder: int = 0
     local_callers: int = 0
     legacy_facts: int = 0
     oracle_context: int = 0
@@ -406,6 +409,7 @@ class ContextBudgetLedger:
     test_output: int = 0
     conversation_history: int = 0
     total_tokens: int = 0
+    final_outbound_tokens: int = 0
     budget_limit_tokens: int = 0
     shed_blocks: tuple[str, ...] = ()
     removed_grace_ids: tuple[str, ...] = ()
@@ -1972,6 +1976,7 @@ def apply_combined_context_budget(
     budget_limit_tokens: int,
     grace_records: tuple[GraceRecord, ...] = (),
     oracle_present: bool = False,
+    oracle_mandatory: bool = False,
 ) -> tuple[tuple[GraceRecord, ...], tuple[str, ...]]:
     """Deterministically shed optional context blocks when over token budget.
 
@@ -2032,7 +2037,9 @@ def apply_combined_context_budget(
     for block_name in _OPTIONAL_SHED_ORDER:
         if total <= budget_limit_tokens:
             break
-        if block_name == "oracle_context" and not oracle_present and sections.get(block_name, 0) == 0:
+        if block_name == "oracle_context" and (
+            oracle_mandatory or (not oracle_present and sections.get(block_name, 0) == 0)
+        ):
             continue
         amount = sections.get(block_name, 0)
         if amount > 0:

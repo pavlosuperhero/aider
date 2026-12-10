@@ -490,6 +490,7 @@ def test_p0_3_combined_budget_sheds_outgoing_messages_updates_receipt_and_aborts
     # Set tight budget that forces shedding of GRACE and Oracle while keeping mandatory content + test output.
     tight_budget = (
         unconstrained_ledger.system_prompts
+        + unconstrained_ledger.examples
         + unconstrained_ledger.chat_files
         + unconstrained_ledger.local_callers
         + unconstrained_ledger.test_output

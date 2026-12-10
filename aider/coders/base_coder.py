@@ -2441,6 +2441,9 @@ class Coder:
                     "system_prompts": _measure_tokens(chunks.system),
                     "repo_map": _measure_tokens(cur_repo),
                     "chat_files": _measure_tokens(chunks.chat_files),
+                    "readonly_files": _measure_tokens(base_readonly_files),
+                    "examples": _measure_tokens(chunks.examples),
+                    "reminder": 0,
                     "local_callers": local_callers_tok,
                     "legacy_facts": legacy_facts_tok,
                     "oracle_context": _measure_tokens(cur_oracle_msgs),
@@ -2450,6 +2453,17 @@ class Coder:
                     "test_output": test_output_tok,
                     "conversation_history": history_tok,
                 }
+
+            oracle_cfg = getattr(provider, "config", None) if provider is not None else None
+            oracle_mandatory = bool(
+                oracle_msgs
+                and oracle_cfg is not None
+                and getattr(oracle_cfg, "enabled", False)
+                and (
+                    getattr(oracle_cfg, "require_search", False)
+                    or not getattr(oracle_cfg, "fail_open", False)
+                )
+            )
 
             max_input = int(self.main_model.info.get("max_input_tokens") or 0)
             grace_records = tuple(getattr(grace_provider, "active_records", ()))
@@ -2476,6 +2490,7 @@ class Coder:
                     budget_limit_tokens=max_input,
                     grace_records=grace_records,
                     oracle_present=bool(active_oracle_msgs),
+                    oracle_mandatory=oracle_mandatory,
                 )
                 if kept_records != grace_records:
                     kept_id_set = {r.id for r in kept_records}
@@ -2506,7 +2521,7 @@ class Coder:
                     active_done,
                     active_cur,
                 )
-                if sum(ledger_sections.values()) > max_input and active_oracle_msgs:
+                if sum(ledger_sections.values()) > max_input and active_oracle_msgs and not oracle_mandatory:
                     active_oracle_msgs = []
                     shed_blocks.append("oracle_context")
                     ledger_sections = _measure_sections(
@@ -2560,6 +2575,9 @@ class Coder:
                 system_prompts=ledger_sections["system_prompts"],
                 repo_map=ledger_sections["repo_map"],
                 chat_files=ledger_sections["chat_files"],
+                readonly_files=ledger_sections["readonly_files"],
+                examples=ledger_sections["examples"],
+                reminder=ledger_sections["reminder"],
                 local_callers=ledger_sections["local_callers"],
                 legacy_facts=ledger_sections["legacy_facts"],
                 oracle_context=ledger_sections["oracle_context"],
@@ -2569,6 +2587,7 @@ class Coder:
                 test_output=ledger_sections["test_output"],
                 conversation_history=ledger_sections["conversation_history"],
                 total_tokens=post_shed_total,
+                final_outbound_tokens=post_shed_total,
                 budget_limit_tokens=max_input,
                 shed_blocks=tuple(shed_blocks),
                 removed_grace_ids=removed_grace_ids,
@@ -2615,6 +2634,61 @@ class Coder:
         chunks = self.format_chat_chunks()
         if self.add_cache_headers:
             chunks.add_cache_control_headers()
+
+        if (
+            self.grace_provider is not None
+            and getattr(self.grace_provider, "config", None) is not None
+            and self.grace_provider.config.enabled
+            and self.last_context_budget_ledger is not None
+        ):
+            import math
+            from dataclasses import replace
+
+            def _measure_final(msgs):
+                if not msgs:
+                    return 0, "runtime_counter"
+                try:
+                    val = self.main_model.token_count(msgs)
+                except Exception:
+                    val = None
+                if isinstance(val, int) and val > 0:
+                    return val, "runtime_counter"
+                chars = sum(len(str(m.get("content", ""))) for m in msgs if isinstance(m, dict))
+                if chars > 0:
+                    return math.ceil(chars / 3), "char_estimate"
+                return 0, "unavailable"
+
+            final_messages = chunks.all_messages()
+            final_tokens, final_mode = _measure_final(final_messages)
+            reminder_tokens, _ = _measure_final(chunks.reminder)
+            max_input = int(self.main_model.info.get("max_input_tokens") or 0)
+            shed_blocks = list(self.last_context_budget_ledger.shed_blocks)
+
+            # If a trailing system reminder pushed the final outbound payload over budget, drop it.
+            if max_input > 0 and final_tokens > max_input and chunks.reminder:
+                chunks.reminder = []
+                shed_blocks.append("reminder")
+                final_messages = chunks.all_messages()
+                final_tokens, final_mode = _measure_final(final_messages)
+                reminder_tokens = 0
+
+            effective_mode = (
+                final_mode
+                if final_mode != "runtime_counter"
+                else self.last_context_budget_ledger.token_count_mode
+            )
+            exceeded = bool(
+                max_input > 0 and (final_tokens > max_input or effective_mode == "unavailable")
+            )
+            self.last_context_budget_ledger = replace(
+                self.last_context_budget_ledger,
+                reminder=reminder_tokens,
+                total_tokens=final_tokens,
+                final_outbound_tokens=final_tokens,
+                shed_blocks=tuple(shed_blocks),
+                token_count_mode=effective_mode,
+                budget_exceeded_by_mandatory=exceeded,
+            )
 
         return chunks
 
