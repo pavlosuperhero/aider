@@ -184,6 +184,7 @@ def generate_seatbelt_profile(
     sibling_worktree_roots: Iterable[Path | str] = (),
     extra_denied_paths: Iterable[Path | str] = (),
     readonly_allowed_paths: Iterable[Path | str] = (),
+    writable_allowed_files: Iterable[Path | str] = (),
     home_dir: Path | str | None = None,
     allow_localhost_port: int | None = None,
     allow_localhost_ports: Iterable[int] = (),
@@ -266,6 +267,13 @@ def generate_seatbelt_profile(
             ro_resolved = _sb_escape(str(Path(ro).resolve()))
             lines.append(f'(allow file-read* (subpath "{ro_resolved}"))')
             lines.append(f'(deny file-write* (subpath "{ro_resolved}"))')
+
+    if writable_allowed_files:
+        lines.append("")
+        lines.append(";; Explicit single-file write allowances (e.g., per-slot GRACE store.jsonl.lock)")
+        for wf in writable_allowed_files:
+            wf_resolved = _sb_escape(str(Path(wf).resolve()))
+            lines.append(f'(allow file-read* file-write* (literal "{wf_resolved}"))')
 
     lines.append("")
     lines.append(";; Explicit workspace allowance")

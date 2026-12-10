@@ -1354,3 +1354,143 @@ def test_seatbelt_real_sandbox_exec_enforces_local_external_and_private_boundari
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_grace_cli_under_real_worker_seatbelt_lock_allowed_and_data_immutable(tmp_path):
+    """Execute actual pinned GRACE v0.2.0 CLI under the exact worker Seatbelt profile:
+    - F-SMOKE-POS-01 is admitted on scrubbed snapshot 4e34b9c5.
+    - F-032 is withheld (digest_mismatch:aider/commands.py).
+    - Lock acquisition on store.jsonl.lock succeeds.
+    - Mutation attempts on facts.jsonl, episodes.jsonl, store.jsonl, and bank dir fail.
+    - All three memory data-file SHA-256 digests remain unchanged."""
+    import hashlib
+    import os
+    import shutil
+    import sys
+
+    from scripts.god_trials.isolation import build_scrubbed_snapshot, generate_seatbelt_profile
+    from scripts.god_trials.qwen_worker import (
+        compute_canonical_grace_bank_digest,
+        provision_readonly_grace_bank,
+    )
+
+    grace_repo = Path("/Users/Pavlo_Fabuliak/Documents/Personal/reasoning-bank-skill")
+    if not shutil.which("sandbox-exec") or not (grace_repo / "memory_core" / "cli.py").is_file():
+        pytest.skip("Requires macOS sandbox-exec and local pinned GRACE v0.2.0 repo")
+
+    repo_root = Path(__file__).resolve().parents[2]
+    bank_src = repo_root / "scripts" / "god_trials" / "fixtures" / "track_a_smoke_bank"
+    expected_digest = compute_canonical_grace_bank_digest(bank_src)
+
+    slot_dir = tmp_path / "slot_grace"
+    ws = slot_dir / "workspace"
+    bank_dir = slot_dir / "grace_bank"
+    slot_dir.mkdir(parents=True)
+
+    build_scrubbed_snapshot(repo_root, "4e34b9c53c6570446aaadcc0e233d8c7591ee3e1", ws)
+    store_path = provision_readonly_grace_bank(
+        source_repo_root=bank_src,
+        dest_bank_dir=bank_dir,
+        expected_bank_digest=expected_digest,
+    )
+    os.symlink(bank_dir / "memory", ws / "memory")
+    with (ws / ".git" / "info" / "exclude").open("a", encoding="utf-8") as fh:
+        fh.write("\nmemory\nmemory/\n")
+
+    lock_path = store_path.parent / "store.jsonl.lock"
+    assert lock_path.is_file()
+
+    # Record pre-query SHA-256 digests of all 3 memory data files
+    data_files = ("facts.jsonl", "episodes.jsonl", "store.jsonl")
+    before_digests = {
+        fn: hashlib.sha256((store_path.parent / fn).read_bytes()).hexdigest()
+        for fn in data_files
+    }
+
+    sb_text = generate_seatbelt_profile(
+        ws,
+        main_repo_root=repo_root,
+        readonly_allowed_paths=[repo_root, bank_dir],
+        writable_allowed_files=[lock_path],
+        allow_localhost_ports=[1234],
+    )
+    sb_path = slot_dir / "isolation.sb"
+    sb_path.write_text(sb_text, encoding="utf-8")
+
+    # Cross-arm check: BASELINE profile has NO lock-file allowance
+    baseline_sb = generate_seatbelt_profile(
+        ws,
+        main_repo_root=repo_root,
+        readonly_allowed_paths=[repo_root],
+        writable_allowed_files=[],
+        allow_localhost_ports=[1234],
+    )
+    assert "store.jsonl.lock" not in baseline_sb
+
+    # 1. Execute real pinned GRACE v0.2.0 CLI under exact Seatbelt profile
+    task = (
+        "In aider/commands.py, implement bound_command_output(output, limit=MAX_COMMAND_OUTPUT_CHARS) "
+        "with MAX_COMMAND_OUTPUT_CHARS = 8000 so that None and strings with len(output) <= limit "
+        "are returned unchanged, while oversized strings keep a head slice and tail slice separated "
+        "by an explicit omission marker reporting omitted characters. Do not modify unrelated files."
+    )
+    proc = subprocess.run(
+        [
+            "sandbox-exec",
+            "-f",
+            str(sb_path),
+            sys.executable,
+            "-m",
+            "memory_core.cli",
+            "query",
+            "--store",
+            str(store_path),
+            "--repo",
+            str(ws),
+            "--response-schema",
+            "3",
+            "--task",
+            task,
+        ],
+        cwd=str(ws),
+        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(grace_repo)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"GRACE CLI failed under Seatbelt: {proc.stderr}"
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "ok"
+    assert [r.get("id") for r in payload.get("selected", [])] == ["F-SMOKE-POS-01"]
+    assert [(r.get("record_id"), r.get("reason")) for r in payload.get("withheld", [])] == [
+        ("F-032", "digest_mismatch:aider/commands.py")
+    ]
+
+    # 2. Verify mutation attempts on all 3 data files AND creating a new file in bank dir FAIL
+    for target in (
+        store_path.parent / "facts.jsonl",
+        store_path.parent / "episodes.jsonl",
+        store_path.parent / "store.jsonl",
+        store_path.parent / "injected.jsonl",
+    ):
+        mut = subprocess.run(
+            [
+                "sandbox-exec",
+                "-f",
+                str(sb_path),
+                sys.executable,
+                "-c",
+                f"open({str(target)!r}, 'a').write('tamper\\n')",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert mut.returncode != 0, f"Seatbelt allowed mutation of {target}!"
+
+    # 3. Verify all three memory data-file digests remain unchanged
+    after_digests = {
+        fn: hashlib.sha256((store_path.parent / fn).read_bytes()).hexdigest()
+        for fn in data_files
+    }
+    assert after_digests == before_digests
