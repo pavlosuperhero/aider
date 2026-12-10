@@ -588,3 +588,210 @@ def test_p0_4_and_track_a_smoke_cli_expansion_and_truthful_blockers(tmp_path, ca
     run_payload = json.loads(capsys.readouterr().out)
     assert run_payload["status"] == "NO_WORKER_ADAPTER_CONFIGURED"
     assert run_payload["dispatched_slots"] == 0
+
+
+# ---------------------------------------------------------------------------
+# WP10 Qualification, WP12 Accounting, Candidate-Digest Receipts, Track F Oracle Plan
+# ---------------------------------------------------------------------------
+
+
+def test_wp10_evaluator_qualification_3x_ref_3x_starter_1x_mutant_and_blocked():
+    """WP10 (DAEDAL #19): 3 reference-accept, 3 unchanged-starter-reject, 1 mutant-reject;
+    any inconsistency marks the evaluator BLOCKED (never majority vote)."""
+    from scripts.god_trials.evaluators import EvaluationOutcome, qualify_evaluator
+
+    qualified = qualify_evaluator(
+        evaluator_id="eval-v1",
+        task_id="task-01",
+        snapshot_digest="sha256:snap1",
+        evaluator_digest="sha256:eval1",
+        run_reference_accept=lambda i: EvaluationOutcome("task-01", accepted=True),
+        run_starter_reject=lambda i: EvaluationOutcome("task-01", accepted=False),
+        run_mutant_reject=lambda i: EvaluationOutcome("task-01", accepted=False),
+    )
+    assert qualified.status == "QUALIFIED"
+    assert qualified.flaky_or_inconsistent is False
+    assert len(qualified.runs) == 7
+    assert qualified.snapshot_digest == "sha256:snap1"
+    assert qualified.evaluator_digest == "sha256:eval1"
+
+    # Flaky reference check (2/3 pass, 1/3 fail) MUST be BLOCKED, never majority-voted.
+    flaky_outcomes = [True, False, True]
+    blocked_flaky = qualify_evaluator(
+        evaluator_id="eval-v1",
+        task_id="task-01",
+        snapshot_digest="sha256:snap1",
+        evaluator_digest="sha256:eval1",
+        run_reference_accept=lambda i: flaky_outcomes[i],
+        run_starter_reject=lambda i: False,
+        run_mutant_reject=lambda i: False,
+    )
+    assert blocked_flaky.status == "BLOCKED"
+    assert blocked_flaky.flaky_or_inconsistent is True
+    assert len(blocked_flaky.runs) == 7
+
+    # Mutant accepted MUST be BLOCKED.
+    blocked_mutant = qualify_evaluator(
+        evaluator_id="eval-v1",
+        task_id="task-01",
+        snapshot_digest="sha256:snap1",
+        evaluator_digest="sha256:eval1",
+        run_reference_accept=lambda i: True,
+        run_starter_reject=lambda i: False,
+        run_mutant_reject=lambda i: True,
+    )
+    assert blocked_mutant.status == "BLOCKED"
+    assert any("mutant_reject" in r for r in blocked_mutant.reasons)
+
+
+def test_wp12_rendered_inputs_failures_repairs_verification_gpu_and_unknowns():
+    """WP12 (DAEDAL #19): Account for final rendered inputs, failed attempts, repairs,
+    verification overhead, and measured local GPU time; unavailable fields are UNKNOWN."""
+    from scripts.god_trials.metrics import (
+        UNKNOWN,
+        CorrectnessMetrics,
+        ResourceEfficiencyMetrics,
+        SlotMetrics,
+        aggregate_experiment_metrics,
+    )
+
+    slot_pass = SlotMetrics(
+        slot_id="s1",
+        task_id="t1",
+        arm_id="GRACE",
+        correctness=CorrectnessMetrics(final_acceptance=True, repair_cycles=1),
+        resource_efficiency=ResourceEfficiencyMetrics(
+            input_tokens=1000,
+            output_tokens=200,
+            thinking_tokens=150,
+            rendered_input_tokens=1120,
+            failed_attempt_tokens=300,
+            repair_tokens=250,
+            verification_overhead_seconds=4.5,
+            local_gpu_seconds=18.2,
+            local_energy_joules=UNKNOWN,
+            billed_cost_usd=UNKNOWN,
+        ),
+    )
+    slot_fail = SlotMetrics(
+        slot_id="s2",
+        task_id="t2",
+        arm_id="GRACE",
+        correctness=CorrectnessMetrics(final_acceptance=False, repair_cycles=2),
+        resource_efficiency=ResourceEfficiencyMetrics(
+            input_tokens=900,
+            output_tokens=180,
+            thinking_tokens=120,
+            rendered_input_tokens=980,
+            failed_attempt_tokens=600,
+            repair_tokens=400,
+            verification_overhead_seconds=3.0,
+            local_gpu_seconds=12.8,
+            local_energy_joules=UNKNOWN,
+            billed_cost_usd=UNKNOWN,
+        ),
+    )
+
+    agg = aggregate_experiment_metrics([slot_pass, slot_fail])
+    res = agg["arms"]["GRACE"]["resource_efficiency"]
+    assert res["total_rendered_input_tokens"] == 2100
+    assert res["total_failed_attempt_tokens"] == 900
+    assert res["total_repair_tokens"] == 650
+    assert res["total_verification_overhead_seconds"] == pytest.approx(7.5)
+    assert res["total_local_gpu_seconds"] == pytest.approx(31.0)
+    assert res["total_local_energy_joules"] == UNKNOWN
+    assert res["total_billed_cost_usd"] == UNKNOWN
+    assert res["total_tariff_estimate_usd"] == UNKNOWN
+
+
+def test_verification_candidate_digest_receipt_invalidates_on_late_edit_and_preserves_history(tmp_path):
+    """Verification (GRACE #13): Bind test receipt to candidate digest (including uncommitted edits);
+    later edit invalidates current verification while preserving earlier receipts."""
+    from scripts.god_trials.verification import (
+        CandidateVerificationLedger,
+        TestVerificationReceipt,
+        compute_candidate_digest,
+    )
+
+    repo_dir = _init_git_repo(tmp_path / "cand_repo", {"app.py": "x = 1\n"})
+    # Uncommitted edit produces a concrete candidate digest.
+    (repo_dir / "app.py").write_text("x = 2\n", encoding="utf-8")
+    digest_v1 = compute_candidate_digest(repo_dir)
+
+    ledger = CandidateVerificationLedger()
+    # Reported pass alone is NOT independent verification.
+    ledger.record_receipt(
+        TestVerificationReceipt(
+            receipt_id="rcpt-reported",
+            candidate_digest=digest_v1,
+            source_snapshot_digest="sha256:base",
+            evaluator_id="pytest-local",
+            evaluator_version="9.2.0",
+            command="pytest -q",
+            exit_status=0,
+            passed=True,
+            verification_kind="reported_pass",
+            artifact_pointer="logs/rcpt-reported.txt",
+        )
+    )
+    status_rep = ledger.current_status(repo_dir)
+    assert status_rep["status"] == "UNVERIFIED_REPORTED_PASS_ONLY"
+    assert status_rep["is_currently_verified"] is False
+
+    # Independent check binds and verifies digest_v1.
+    ledger.record_receipt(
+        TestVerificationReceipt(
+            receipt_id="rcpt-indep-1",
+            candidate_digest=digest_v1,
+            source_snapshot_digest="sha256:base",
+            evaluator_id="pytest-local",
+            evaluator_version="9.2.0",
+            command="pytest -q",
+            exit_status=0,
+            passed=True,
+            verification_kind="independent_check",
+            artifact_pointer="logs/rcpt-indep-1.txt",
+        )
+    )
+    status_ok = ledger.current_status(repo_dir)
+    assert status_ok["status"] == "VERIFIED_INDEPENDENT"
+    assert status_ok["is_currently_verified"] is True
+
+    # A later uncommitted edit immediately invalidates current verification AND preserves prior receipts!
+    (repo_dir / "app.py").write_text("x = 3\n", encoding="utf-8")
+    digest_v2 = compute_candidate_digest(repo_dir)
+    assert digest_v2 != digest_v1
+    status_stale = ledger.current_status(repo_dir)
+    assert status_stale["status"] == "UNVERIFIED_CANDIDATE_CHANGED"
+    assert status_stale["is_currently_verified"] is False
+    assert status_stale["history_count"] == 2
+    assert [r["receipt_id"] for r in status_stale["history"]] == ["rcpt-reported", "rcpt-indep-1"]
+
+
+def test_track_f_oracle_version_sensitive_doc_task_plan(capsys):
+    """Future Oracle plan (Oracle #9): Verify version-sensitive doc task with pinned passage
+    and independent downstream behavior check in track_f_oracle.json (0 LLM calls)."""
+    repo_root = Path(__file__).resolve().parents[2]
+    track_f_path = repo_root / "scripts" / "god_trials" / "profiles" / "track_f_oracle.json"
+    rc = god_cli.main(["validate", "--profile", str(track_f_path)])
+    assert rc == 0
+    val_payload = json.loads(capsys.readouterr().out)
+    assert val_payload["valid"] is True
+    assert val_payload["live_inference_calls"] == 0
+
+    profile = load_profile(track_f_path)
+    doc_tasks = profile.task_corpus.get("version_sensitive_doc_tasks", [])
+    assert len(doc_tasks) == 1
+    task = doc_tasks[0]
+    assert task["task_id"] == "track-f-httpx-timeout-v027"
+    assert task["pinned_library"] == "httpx"
+    assert task["pinned_version"] == "0.27.x"
+    assert task["pinned_oracle_source"] == "httpx-timeouts"
+    assert task["pinned_passage_locator"]
+    check = task["independent_downstream_behavior_check"]
+    assert check["deterministic"] is True and check["offline"] is True
+    assert set(check["records_separately"]) == {
+        "passage_and_citation_correctness",
+        "documented_semantics_applied",
+        "downstream_behavior_and_regressions",
+    }

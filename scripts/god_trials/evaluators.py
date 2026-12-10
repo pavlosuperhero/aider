@@ -250,3 +250,163 @@ def validate_evaluator_spec(spec: Mapping[str, Any]) -> EvaluatorSpecValidation:
         warnings=tuple(warnings),
         allowlist_assessment=allowlist_assessment,
     )
+
+
+@dataclass(frozen=True)
+class EvaluatorQualificationRun:
+    """Single isolated qualification run outcome (never dropped or majority-voted)."""
+
+    kind: str  # "reference_accept" | "starter_reject" | "mutant_reject"
+    run_index: int
+    expected_accept: bool
+    actual_accept: bool
+    passed_qualification: bool
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "run_index": self.run_index,
+            "expected_accept": self.expected_accept,
+            "actual_accept": self.actual_accept,
+            "passed_qualification": self.passed_qualification,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True)
+class EvaluatorQualificationReport:
+    """COSPA-style WP10 offline evaluator qualification report.
+
+    Requires 3/3 independent reference-accept passes, 3/3 unchanged-starter
+    rejections (via the task-specific check), and 1/1 historical mutant
+    rejection. Any inconsistent run marks the evaluator ``BLOCKED`` (never
+    resolved by majority vote or post-hoc rescoring).
+    """
+
+    evaluator_id: str
+    task_id: str
+    snapshot_digest: str
+    evaluator_digest: str
+    status: str  # "QUALIFIED" | "BLOCKED"
+    flaky_or_inconsistent: bool
+    runs: tuple[EvaluatorQualificationRun, ...]
+    reasons: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "evaluator_id": self.evaluator_id,
+            "task_id": self.task_id,
+            "snapshot_digest": self.snapshot_digest,
+            "evaluator_digest": self.evaluator_digest,
+            "status": self.status,
+            "flaky_or_inconsistent": self.flaky_or_inconsistent,
+            "runs": [r.to_dict() for r in self.runs],
+            "reasons": list(self.reasons),
+        }
+
+
+def qualify_evaluator(
+    *,
+    evaluator_id: str,
+    task_id: str,
+    snapshot_digest: str,
+    evaluator_digest: str,
+    run_reference_accept,
+    run_starter_reject,
+    run_mutant_reject,
+    reference_repeats: int = 3,
+    starter_repeats: int = 3,
+    mutant_repeats: int = 1,
+) -> EvaluatorQualificationReport:
+    """Qualify an offline evaluator with 3 reference-accept, 3 starter-reject, and 1 mutant-reject checks.
+
+    Each callable receives ``run_index`` (0-based) and returns either a
+    ``EvaluationOutcome`` or a ``bool`` indicating whether the evaluator
+    accepted the candidate. All individual outcomes are recorded; any
+    inconsistency marks the evaluator ``BLOCKED``.
+    """
+    if reference_repeats < 3 or starter_repeats < 3 or mutant_repeats < 1:
+        raise ValueError(
+            "WP10 qualification requires >= 3 reference_accept, >= 3 starter_reject, and >= 1 mutant_reject runs."
+        )
+
+    def _to_accept_and_notes(result: Any) -> tuple[bool, str]:
+        if isinstance(result, EvaluationOutcome):
+            return bool(result.accepted), result.notes
+        return bool(result), ""
+
+    runs: list[EvaluatorQualificationRun] = []
+    reasons: list[str] = []
+
+    ref_accepts: list[bool] = []
+    for idx in range(reference_repeats):
+        accepted, notes = _to_accept_and_notes(run_reference_accept(idx))
+        ref_accepts.append(accepted)
+        ok = accepted is True
+        runs.append(
+            EvaluatorQualificationRun(
+                kind="reference_accept",
+                run_index=idx,
+                expected_accept=True,
+                actual_accept=accepted,
+                passed_qualification=ok,
+                notes=notes,
+            )
+        )
+        if not ok:
+            reasons.append(f"reference_accept[{idx}] rejected valid reference solution")
+
+    starter_accepts: list[bool] = []
+    for idx in range(starter_repeats):
+        accepted, notes = _to_accept_and_notes(run_starter_reject(idx))
+        starter_accepts.append(accepted)
+        ok = accepted is False
+        runs.append(
+            EvaluatorQualificationRun(
+                kind="starter_reject",
+                run_index=idx,
+                expected_accept=False,
+                actual_accept=accepted,
+                passed_qualification=ok,
+                notes=notes,
+            )
+        )
+        if not ok:
+            reasons.append(f"starter_reject[{idx}] accepted unchanged starter")
+
+    mutant_accepts: list[bool] = []
+    for idx in range(mutant_repeats):
+        accepted, notes = _to_accept_and_notes(run_mutant_reject(idx))
+        mutant_accepts.append(accepted)
+        ok = accepted is False
+        runs.append(
+            EvaluatorQualificationRun(
+                kind="mutant_reject",
+                run_index=idx,
+                expected_accept=False,
+                actual_accept=accepted,
+                passed_qualification=ok,
+                notes=notes,
+            )
+        )
+        if not ok:
+            reasons.append(f"mutant_reject[{idx}] accepted historical failure mutant")
+
+    inconsistent = (
+        len(set(ref_accepts)) > 1
+        or len(set(starter_accepts)) > 1
+        or len(set(mutant_accepts)) > 1
+        or bool(reasons)
+    )
+    status = "BLOCKED" if inconsistent else "QUALIFIED"
+    return EvaluatorQualificationReport(
+        evaluator_id=evaluator_id,
+        task_id=task_id,
+        snapshot_digest=snapshot_digest,
+        evaluator_digest=evaluator_digest,
+        status=status,
+        flaky_or_inconsistent=inconsistent,
+        runs=tuple(runs),
+        reasons=tuple(reasons),
+    )

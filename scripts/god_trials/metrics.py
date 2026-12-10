@@ -18,6 +18,34 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping, Sequence
 
+UNKNOWN = "UNKNOWN"
+
+
+def _parse_int_or_unknown(value: Any) -> int | str:
+    if value is None or value == UNKNOWN or value == "":
+        return UNKNOWN
+    return int(value)
+
+
+def _parse_float_or_unknown(value: Any) -> float | str:
+    if value is None or value == UNKNOWN or value == "":
+        return UNKNOWN
+    return float(value)
+
+
+def _sum_numeric_or_unknown(values: Sequence[int | float | str | None]) -> int | float | str:
+    if not values:
+        return UNKNOWN
+    total = 0.0
+    all_int = True
+    for v in values:
+        if v is None or v == UNKNOWN or isinstance(v, bool) or not isinstance(v, (int, float)):
+            return UNKNOWN
+        if not isinstance(v, int):
+            all_int = False
+        total += v
+    return int(total) if all_int else total
+
 
 @dataclass(frozen=True)
 class CorrectnessMetrics:
@@ -118,6 +146,14 @@ class ResourceEfficiencyMetrics:
     grace_lookup_ms: float = 0.0
     continuation_overhead_calls: int = 0
     monetary_cost_usd: float | None = None
+    rendered_input_tokens: int | str = UNKNOWN
+    failed_attempt_tokens: int = 0
+    repair_tokens: int = 0
+    verification_overhead_seconds: float | str = UNKNOWN
+    local_gpu_seconds: float | str = UNKNOWN
+    local_energy_joules: float | str = UNKNOWN
+    billed_cost_usd: float | str = UNKNOWN
+    tariff_estimate_usd: float | str = UNKNOWN
 
     @property
     def total_tokens(self) -> int:
@@ -127,7 +163,7 @@ class ResourceEfficiencyMetrics:
     def from_dict(cls, data: Mapping[str, Any]) -> "ResourceEfficiencyMetrics":
         def _opt_float(key: str) -> float | None:
             val = data.get(key)
-            return None if val is None else float(val)
+            return None if val is None or val == UNKNOWN else float(val)
 
         return cls(
             input_tokens=int(data.get("input_tokens", 0)),
@@ -145,6 +181,16 @@ class ResourceEfficiencyMetrics:
             grace_lookup_ms=float(data.get("grace_lookup_ms", 0.0)),
             continuation_overhead_calls=int(data.get("continuation_overhead_calls", 0)),
             monetary_cost_usd=_opt_float("monetary_cost_usd"),
+            rendered_input_tokens=_parse_int_or_unknown(data.get("rendered_input_tokens")),
+            failed_attempt_tokens=int(data.get("failed_attempt_tokens", 0)),
+            repair_tokens=int(data.get("repair_tokens", 0)),
+            verification_overhead_seconds=_parse_float_or_unknown(
+                data.get("verification_overhead_seconds")
+            ),
+            local_gpu_seconds=_parse_float_or_unknown(data.get("local_gpu_seconds")),
+            local_energy_joules=_parse_float_or_unknown(data.get("local_energy_joules")),
+            billed_cost_usd=_parse_float_or_unknown(data.get("billed_cost_usd")),
+            tariff_estimate_usd=_parse_float_or_unknown(data.get("tariff_estimate_usd")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -341,6 +387,30 @@ def aggregate_experiment_metrics(slots: Sequence[SlotMetrics]) -> dict[str, Any]
                 ),
                 "total_continuation_overhead_calls": sum(
                     s.resource_efficiency.continuation_overhead_calls for s in arm_slots
+                ),
+                "total_rendered_input_tokens": _sum_numeric_or_unknown(
+                    [s.resource_efficiency.rendered_input_tokens for s in arm_slots]
+                ),
+                "total_failed_attempt_tokens": sum(
+                    s.resource_efficiency.failed_attempt_tokens for s in arm_slots
+                ),
+                "total_repair_tokens": sum(
+                    s.resource_efficiency.repair_tokens for s in arm_slots
+                ),
+                "total_verification_overhead_seconds": _sum_numeric_or_unknown(
+                    [s.resource_efficiency.verification_overhead_seconds for s in arm_slots]
+                ),
+                "total_local_gpu_seconds": _sum_numeric_or_unknown(
+                    [s.resource_efficiency.local_gpu_seconds for s in arm_slots]
+                ),
+                "total_local_energy_joules": _sum_numeric_or_unknown(
+                    [s.resource_efficiency.local_energy_joules for s in arm_slots]
+                ),
+                "total_billed_cost_usd": _sum_numeric_or_unknown(
+                    [s.resource_efficiency.billed_cost_usd for s in arm_slots]
+                ),
+                "total_tariff_estimate_usd": _sum_numeric_or_unknown(
+                    [s.resource_efficiency.tariff_estimate_usd for s in arm_slots]
                 ),
                 "cost_per_accepted_task": (
                     cost_per_accepted if cost_per_accepted is not None else "undefined"
