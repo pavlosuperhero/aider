@@ -1,0 +1,7 @@
+{
+  "status": "FAILED_BEFORE_INFERENCE",
+  "observation": "worker could read evaluator source despite shared helper private_evaluator_dirs rule",
+  "cause": "Later broad runner read allowance overrides earlier denial for evaluator file",
+  "correction": "Append final literal evaluator source and bytecode directory denials in diagnostic worker profile; rerun denial probes before dispatch. Shared harness unchanged.",
+  "generation_calls": 0
+}

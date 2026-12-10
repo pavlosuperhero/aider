@@ -1,0 +1,23 @@
+{
+  "verdict": "ORIGINAL_FAILURE_NOT_REPRODUCED",
+  "experimental_generation_calls": 2,
+  "repairs": 0,
+  "retries": 0,
+  "cloud_generation_calls": 0,
+  "identical_generated_message": true,
+  "identical_candidate_patch": true,
+  "only_request_difference": [
+    "max_tokens"
+  ],
+  "both_prompt_tokens": 22188,
+  "runtime_selected": false,
+  "track_g_dispatched": false,
+  "total_server_input_tokens": 44376,
+  "total_server_completion_tokens": 8032,
+  "total_server_reasoning_tokens_included_in_completion": 7142,
+  "total_server_input_plus_completion_tokens": 52408,
+  "sum_request_wall_seconds": 151.1128624999983,
+  "cached_tokens": "UNKNOWN",
+  "historical_response_finish_reason": "length",
+  "historical_response_content_chars": 0
+}

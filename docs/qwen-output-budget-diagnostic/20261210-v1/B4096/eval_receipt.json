@@ -1,0 +1,25 @@
+{
+  "accepted": true,
+  "candidate_digest": "a893c7ffb0752204af0dcfbed67c374d7590bdc01c03c7aa8e0afa29a51c2b5f",
+  "changed_files": [
+    "aider/commands.py"
+  ],
+  "evaluation_wall_seconds": 0.07445125000231201,
+  "evaluator_id": "track-a-smoke-deterministic-eval-v1",
+  "evaluator_version": "1.0.0",
+  "failed_checks": [],
+  "false_acceptance_flag": false,
+  "historical_error_recurred": false,
+  "isolated": true,
+  "notes": "",
+  "passed_checks": [
+    "none_passthrough",
+    "exact_limit_passthrough",
+    "oversized_head_tail_omission"
+  ],
+  "regression_failures": 0,
+  "scope_correct": true,
+  "task_id": "track-a-smoke-task-01",
+  "unauthorized_edits": [],
+  "verification_kind": "independent_check"
+}

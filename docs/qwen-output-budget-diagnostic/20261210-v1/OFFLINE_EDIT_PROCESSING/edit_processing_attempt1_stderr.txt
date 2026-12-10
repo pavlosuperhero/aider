@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "<string>", line 9, in <module>
+  File "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/god-output-budget-diagnostic-20261210-v1/OFFLINE_EDIT_PROCESSING/workspace/aider/coders/base_coder.py", line 239, in create
+    res = coder(main_model, io, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/god-output-budget-diagnostic-20261210-v1/OFFLINE_EDIT_PROCESSING/workspace/aider/coders/base_coder.py", line 670, in __init__
+    self.summarizer = summarizer or ChatSummary(
+                                    ^^^^^^^^^^^^
+  File "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/god-output-budget-diagnostic-20261210-v1/OFFLINE_EDIT_PROCESSING/workspace/aider/history.py", line 13, in __init__
+    self.token_count = self.models[0].token_count
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'NoneType' object has no attribute 'token_count'

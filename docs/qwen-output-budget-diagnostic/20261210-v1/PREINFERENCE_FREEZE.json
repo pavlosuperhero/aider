@@ -1,0 +1,42 @@
+{
+  "files": {
+    "DIAGNOSTIC_CONTROLLER.py": "6a8a67752062768103fcf63f15ddb674078eafc472476c8c8c47f0f8489a7aeb",
+    "scripts/god_trials/http_capture.py": "f5ad1354fe06c88ac942c69771c63b74145f3f7ed39f944ffdb8ed4723e7cfb9",
+    "scripts/god_trials/evaluators_track_a_smoke.py": "cada799c9cf610c265b5c357cc742ae3104f998b374875b7b6cc3a793fa20f56",
+    "aider/coders/base_coder.py": "0705462e3c36e02aa0d8bce61678b37367f936db90e4bd59589e95332498fe64",
+    "aider/coders/editblock_coder.py": "244df08f5ccd19928bcdac1901ae591a7a786d12a6f70d31400baaefb5a136a3"
+  },
+  "only_request_difference": [
+    "max_tokens"
+  ],
+  "original_payload_reconstructed_exactly": true,
+  "exact_parameters": {
+    "max_tokens": 4096,
+    "model": "qwen/qwen3.6-35b-a3b",
+    "seed": 20260401,
+    "temperature": 0.0,
+    "top_p": 1.0
+  },
+  "max_generation_calls_total": 2,
+  "repairs": 0,
+  "evaluator_unchanged": true,
+  "both_starters_commands_sha256": "3db071f1cd0cc8ac6a02dcf04e9a754849e863a375b3d1b6a5c26a0b0b364830",
+  "offline_tests": "14 passed",
+  "edit_mechanism_preflight": "PASS",
+  "proposed_order": [
+    "B4096",
+    "B8192"
+  ],
+  "limitations": [
+    "Single case, one request per cap",
+    "Best-effort seed on local GPU",
+    "Fresh stateless requests but server KV flushing not forced",
+    "No runtime selection or general GOD utility inference"
+  ],
+  "oracle_grounding": {
+    "source": "Google Prompt Engineering",
+    "location": "page 65",
+    "passage_id": "90595d98465d965c36f7c6b0",
+    "application": "Preserve exact request parameters/prompt and evaluation artifacts."
+  }
+}

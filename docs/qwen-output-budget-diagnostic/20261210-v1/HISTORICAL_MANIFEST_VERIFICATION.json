@@ -1,0 +1,12 @@
+[
+  {
+    "manifest": "trial-results/god-track-a-smoke-v1-live-309baa7f/SHA256_MANIFEST.json",
+    "verified_artifacts": 39,
+    "mismatches": []
+  },
+  {
+    "manifest": "trial-results/god-track-a-smoke-v1-remediation-d2563d4d/SHA256_MANIFEST.json",
+    "verified_artifacts": 22,
+    "mismatches": []
+  }
+]

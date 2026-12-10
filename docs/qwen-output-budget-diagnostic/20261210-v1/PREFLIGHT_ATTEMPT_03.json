@@ -1,0 +1,6 @@
+{
+  "status": "FAILED_BEFORE_INFERENCE",
+  "observation": "All worker privacy and evaluator candidate-write probes passed; qualifier Git could not open /dev/null read/write under global write deny",
+  "correction": "Permit writes only to literal /dev/null in all diagnostic profiles. Candidate/source write boundaries retained.",
+  "generation_calls": 0
+}

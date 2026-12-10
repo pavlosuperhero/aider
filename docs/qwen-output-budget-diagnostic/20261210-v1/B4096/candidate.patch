@@ -1,0 +1,30 @@
+diff --git a/aider/commands.py b/aider/commands.py
+index fafe7ce..1db4663 100644
+--- a/aider/commands.py
++++ b/aider/commands.py
+@@ -28,6 +28,25 @@ from aider.utils import is_image_file
+ 
+ from .dump import dump  # noqa: F401
+ 
++MAX_COMMAND_OUTPUT_CHARS = 8000
++
++
++def bound_command_output(output, limit=MAX_COMMAND_OUTPUT_CHARS):
++    """Bound the length of command output to `limit` characters, preserving head and tail."""
++    if output is None:
++        return None
++    if not isinstance(output, str):
++        return output
++    if len(output) <= limit:
++        return output
++
++    head_size = limit // 2
++    tail_size = limit - head_size - 40
++    omitted = len(output) - head_size - tail_size
++    marker = f"\n\n... [omitted {omitted} characters] ...\n\n"
++
++    return f"{output[:head_size]}{marker}{output[-tail_size:]}"
++
+ 
+ class SwitchCoder(Exception):
+     def __init__(self, placeholder=None, **kwargs):

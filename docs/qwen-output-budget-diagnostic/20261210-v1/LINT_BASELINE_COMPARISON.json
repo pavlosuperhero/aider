@@ -1,0 +1,24 @@
+{
+  "new_findings": 0,
+  "note": "Existing E501/unused-import findings in baseline files remain; no unrelated lint cleanup. New test file is clean.",
+  "files": [
+    {
+      "path": "scripts/god_trials/http_capture.py",
+      "baseline_distinct_findings": 5,
+      "current_distinct_findings": 5,
+      "introduced_findings": []
+    },
+    {
+      "path": "tests/basic/test_issue22_live_qwen_readiness.py",
+      "baseline_distinct_findings": 54,
+      "current_distinct_findings": 54,
+      "introduced_findings": []
+    },
+    {
+      "path": "tests/basic/test_qwen_output_budget_diagnostic.py",
+      "baseline_distinct_findings": 0,
+      "current_distinct_findings": 0,
+      "introduced_findings": []
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "cache_limit": "Fresh stateless requests/processes; server slot KV reuse is not forcibly flushed; cached_tokens UNKNOWN unless reported.",
+  "combined_totals": {
+    "B4096": 26284,
+    "B8192": 30380
+  },
+  "context_cap": 32768,
+  "generation_calls": 0,
+  "isolation": [
+    {
+      "arm": "B4096",
+      "evaluator_candidate_write_denied": true,
+      "worker_direct_qwen_network_denied": true,
+      "worker_private_sibling_canonical_evaluator_reads_denied": true
+    },
+    {
+      "arm": "B8192",
+      "evaluator_candidate_write_denied": true,
+      "worker_direct_qwen_network_denied": true,
+      "worker_private_sibling_canonical_evaluator_reads_denied": true
+    }
+  ],
+  "messages": 16,
+  "original_request_sha256": "sha256:e20caf62615a2e54e29e6ea8d18a2c1e216a1f5c26a4127464981ee2d1548d64",
+  "prompt_tokens": 22188,
+  "qualification": "QUALIFIED",
+  "remaining_calls": 2,
+  "status": "PASS",
+  "thinking": "Implicit original configuration; exact request has no thinking override, loaded template ends <think>, same loaded local Qwen instance. No thinking settings changed."
+}

@@ -1,0 +1,27 @@
+{
+  "model": {
+    "type": "llm",
+    "modelKey": "qwen/qwen3.6-35b-a3b",
+    "format": "gguf",
+    "displayName": "Qwen3.6 35B A3B",
+    "path": "qwen/qwen3.6-35b-a3b",
+    "sizeBytes": 22069769172,
+    "paramsString": "35B-A3B",
+    "architecture": "qwen35moe",
+    "quantization": {
+      "name": "Q4_K_M",
+      "bits": 4
+    },
+    "identifier": "qwen/qwen3.6-35b-a3b",
+    "instanceReference": "r+31kKKTmmJRxsfjs5ZCc41h",
+    "vision": true,
+    "trainedForToolUse": true,
+    "maxContextLength": 262144,
+    "contextLength": 262144
+  },
+  "context_length": 262144,
+  "prompt_tokens": 22188,
+  "formatted_prompt_suffix": "applied, they probably want proper SEARCH/REPLACE blocks.\n\nONLY EVER RETURN CODE IN A *SEARCH/REPLACE BLOCK*!<|im_end|>\n<|im_start|>assistant\n<think>\n",
+  "formatted_prompt_sha256": "2be06d563da83b065d659fd79f449b896e322a6ac5197cd1ab3a3235c5e0a1d7",
+  "generation_calls": 0
+}

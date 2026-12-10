@@ -1,0 +1,9 @@
+{
+  "candidate_scope": "aider/commands.py",
+  "existing_evaluator_under_seatbelt": "ACCEPTED",
+  "generation_calls": 0,
+  "no_starter_runtime_import": true,
+  "runtime_source": "/Users/Pavlo_Fabuliak/.codex/worktrees/god-output-budget-diagnostic/aider/aider",
+  "same_daedal_apply_updates": "PASS",
+  "synthetic_response": true
+}

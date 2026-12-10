@@ -1,0 +1,67 @@
+{
+  "evaluator_digest": "sha256:cada799c9cf610c265b5c357cc742ae3104f998b374875b7b6cc3a793fa20f56",
+  "evaluator_id": "track-a-smoke-deterministic-eval-v1",
+  "flaky_or_inconsistent": false,
+  "reasons": [],
+  "runs": [
+    {
+      "actual_accept": true,
+      "expected_accept": true,
+      "kind": "reference_accept",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 0
+    },
+    {
+      "actual_accept": true,
+      "expected_accept": true,
+      "kind": "reference_accept",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 1
+    },
+    {
+      "actual_accept": true,
+      "expected_accept": true,
+      "kind": "reference_accept",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 2
+    },
+    {
+      "actual_accept": false,
+      "expected_accept": false,
+      "kind": "starter_reject",
+      "notes": "bound_command_output is not defined",
+      "passed_qualification": true,
+      "run_index": 0
+    },
+    {
+      "actual_accept": false,
+      "expected_accept": false,
+      "kind": "starter_reject",
+      "notes": "bound_command_output is not defined",
+      "passed_qualification": true,
+      "run_index": 1
+    },
+    {
+      "actual_accept": false,
+      "expected_accept": false,
+      "kind": "starter_reject",
+      "notes": "bound_command_output is not defined",
+      "passed_qualification": true,
+      "run_index": 2
+    },
+    {
+      "actual_accept": false,
+      "expected_accept": false,
+      "kind": "mutant_reject",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 0
+    }
+  ],
+  "snapshot_digest": "4e34b9c53c6570446aaadcc0e233d8c7591ee3e1",
+  "status": "QUALIFIED",
+  "task_id": "track-a-smoke-task-01"
+}

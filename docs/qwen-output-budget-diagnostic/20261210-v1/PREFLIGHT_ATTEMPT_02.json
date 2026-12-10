@@ -1,0 +1,6 @@
+{
+  "status": "FAILED_BEFORE_INFERENCE",
+  "observation": "Evaluator write denial global rule did not override specific workspace allowance; probe wrote b\"bad\" into disposable B4096 starter commands.py",
+  "correction": "Append final explicit evaluator slot-subpath write denial; preserve probe bytes and restore only disposable starter file from its scrubbed snapshot HEAD.",
+  "generation_calls": 0
+}

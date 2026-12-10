@@ -1,0 +1,10 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "message": {
+        "content": "aider/commands.py\n```python\n<<<<<<< SEARCH\nfrom .dump import dump  # noqa: F401\n=======\nfrom .dump import dump  # noqa: F401\n\nMAX_COMMAND_OUTPUT_CHARS = 8000\n_OUTPUT_HEAD_CHARS = 1000\n\n\ndef bound_command_output(output, limit=MAX_COMMAND_OUTPUT_CHARS):\n    if output is None or len(output) <= limit:\n        return output\n    head = output[:_OUTPUT_HEAD_CHARS]\n    tail = output[-(limit - _OUTPUT_HEAD_CHARS):]\n    omitted = len(output) - len(head) - len(tail)\n    return f\"{head}\\n... [{omitted} characters omitted; full output was shown in the terminal] ...\\n{tail}\"\n>>>>>>> REPLACE\n```\n"
+      }
+    }
+  ]
+}

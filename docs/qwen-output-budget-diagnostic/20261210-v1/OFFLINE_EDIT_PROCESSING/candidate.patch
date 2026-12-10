@@ -1,0 +1,23 @@
+diff --git a/aider/commands.py b/aider/commands.py
+index fafe7ce..5509129 100644
+--- a/aider/commands.py
++++ b/aider/commands.py
+@@ -28,6 +28,18 @@ from aider.utils import is_image_file
+ 
+ from .dump import dump  # noqa: F401
+ 
++MAX_COMMAND_OUTPUT_CHARS = 8000
++_OUTPUT_HEAD_CHARS = 1000
++
++
++def bound_command_output(output, limit=MAX_COMMAND_OUTPUT_CHARS):
++    if output is None or len(output) <= limit:
++        return output
++    head = output[:_OUTPUT_HEAD_CHARS]
++    tail = output[-(limit - _OUTPUT_HEAD_CHARS):]
++    omitted = len(output) - len(head) - len(tail)
++    return f"{head}\n... [{omitted} characters omitted; full output was shown in the terminal] ...\n{tail}"
++
+ 
+ class SwitchCoder(Exception):
+     def __init__(self, placeholder=None, **kwargs):

@@ -1,0 +1,20 @@
+{
+  "arm": "B8192",
+  "cached_tokens": "UNKNOWN",
+  "candidate_digest": "a893c7ffb0752204af0dcfbed67c374d7590bdc01c03c7aa8e0afa29a51c2b5f",
+  "changed_files": [
+    "aider/commands.py"
+  ],
+  "complete_edit_block": true,
+  "completion_tokens": 4016,
+  "finish_reason": "stop",
+  "generation_calls": 1,
+  "input_tokens": 22188,
+  "max_tokens": 8192,
+  "non_reasoning_completion_tokens": 445,
+  "patch_accepted": true,
+  "reasoning_tokens": 3571,
+  "repairs": 0,
+  "request_sha256": "sha256:1f7ce68926dcaba6d37b6b54917150d572e5ff4c196beb637365739dfba8a57b",
+  "wall_seconds": 77.20215341699804
+}
