@@ -21,6 +21,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import threading
 from typing import Any, Mapping, Sequence
 from urllib.error import HTTPError
@@ -329,6 +330,12 @@ def aggregate_server_http_usage(
     }
 
 
+_GRACE_BLOCK_RE = re.compile(r"<grace_memory\b[^>]*>.*?</grace_memory>", re.DOTALL)
+_ORACLE_BLOCK_RE = re.compile(
+    r"<oracle_(?:evidence|catalog)\b[^>]*>.*?</oracle_(?:evidence|catalog)>", re.DOTALL
+)
+
+
 def verify_captured_http_requests(
     captured_requests: Sequence[Mapping[str, Any]],
     *,
@@ -337,13 +344,21 @@ def verify_captured_http_requests(
 ) -> dict[str, Any]:
     """Verify actual model-bound HTTP requests against pre-registered treatment expectations.
 
-    Returns ``treatment_delivery = "VERIFIED"`` ONLY when at least one HTTP request was
-    captured and all presence, absence, non-duplication, and unintended-context checks pass.
-    Otherwise returns ``treatment_delivery = "NOT_VERIFIED"`` regardless of patch acceptance.
+    Verifies GRACE record IDs and content markers INSIDE ``<grace_memory>...</grace_memory>``
+    envelopes, verifies negative-control withheld GRACE IDs remain absent from those envelopes,
+    and verifies Oracle source/passage markers INSIDE ``<oracle_evidence>`` or ``<oracle_catalog>``
+    envelopes. Returns ``treatment_delivery = "VERIFIED"`` ONLY when at least one HTTP request
+    was captured and all presence, absence, non-duplication, and unintended-context checks pass.
     """
     ev = expected_evidence or {}
     grace_envelope = str(ev.get("expected_grace_envelope", "<grace_memory"))
     expected_grace_ids = [str(x) for x in (ev.get("expected_grace_record_ids") or ()) if str(x)]
+    expected_grace_content = [
+        str(x) for x in (ev.get("expected_grace_content_markers") or ()) if str(x)
+    ]
+    expected_withheld_grace_ids = [
+        str(x) for x in (ev.get("expected_withheld_grace_record_ids") or ()) if str(x)
+    ]
     expected_oracle_markers = [str(x) for x in (ev.get("expected_oracle_markers") or ()) if str(x)]
     forbidden_markers = [
         str(x)
@@ -362,8 +377,13 @@ def verify_captured_http_requests(
         violations.append("NO_HTTP_REQUESTS_CAPTURED")
 
     found_grace_envelope = False
-    found_grace_ids: set[str] = set()
-    found_oracle_markers: set[str] = set()
+    found_grace_ids_in_envelope: set[str] = set()
+    found_grace_content_in_envelope: set[str] = set()
+    leaked_withheld_grace_ids: set[str] = set()
+    found_grace_ids_anywhere: set[str] = set()
+    found_oracle_envelope = False
+    found_oracle_markers_in_envelope: set[str] = set()
+    found_oracle_markers_anywhere: set[str] = set()
 
     for rec in captured_requests:
         req_idx = int(rec.get("request_index", 0))
@@ -379,7 +399,7 @@ def verify_captured_http_requests(
             role = str(msg.get("role", ""))
             text = str(msg.get("content", ""))
 
-            # GRACE presence & packet count
+            # GRACE envelope & in-envelope content verification
             env_count = text.count(grace_envelope)
             if env_count > 0:
                 found_grace_envelope = True
@@ -393,30 +413,60 @@ def verify_captured_http_requests(
                         "count": env_count,
                     }
                 )
+            grace_blocks = _GRACE_BLOCK_RE.findall(text)
+            for block in grace_blocks:
+                for gid in expected_grace_ids:
+                    if gid in block:
+                        found_grace_ids_in_envelope.add(gid)
+                        grace_positions.append(
+                            {
+                                "request_index": req_idx,
+                                "message_index": msg_idx,
+                                "role": role,
+                                "matched": gid,
+                                "inside_envelope": True,
+                            }
+                        )
+                for snippet in expected_grace_content:
+                    if snippet in block:
+                        found_grace_content_in_envelope.add(snippet)
+                        grace_positions.append(
+                            {
+                                "request_index": req_idx,
+                                "message_index": msg_idx,
+                                "role": role,
+                                "matched": snippet,
+                                "inside_envelope": True,
+                            }
+                        )
+                for withheld_id in expected_withheld_grace_ids:
+                    if withheld_id in block:
+                        leaked_withheld_grace_ids.add(withheld_id)
+
             for gid in expected_grace_ids:
                 if gid in text:
-                    found_grace_ids.add(gid)
-                    grace_positions.append(
-                        {
-                            "request_index": req_idx,
-                            "message_index": msg_idx,
-                            "role": role,
-                            "matched": gid,
-                        }
-                    )
+                    found_grace_ids_anywhere.add(gid)
 
-            # Oracle presence
+            # Oracle envelope & in-envelope source/passage verification
+            oracle_blocks = _ORACLE_BLOCK_RE.findall(text)
+            if oracle_blocks:
+                found_oracle_envelope = True
+                for oblock in oracle_blocks:
+                    for omarker in expected_oracle_markers:
+                        if omarker in oblock:
+                            found_oracle_markers_in_envelope.add(omarker)
+                            oracle_positions.append(
+                                {
+                                    "request_index": req_idx,
+                                    "message_index": msg_idx,
+                                    "role": role,
+                                    "matched": omarker,
+                                    "inside_envelope": True,
+                                }
+                            )
             for omarker in expected_oracle_markers:
                 if omarker in text:
-                    found_oracle_markers.add(omarker)
-                    oracle_positions.append(
-                        {
-                            "request_index": req_idx,
-                            "message_index": msg_idx,
-                            "role": role,
-                            "matched": omarker,
-                        }
-                    )
+                    found_oracle_markers_anywhere.add(omarker)
 
             # Unintended context injection check across all arms
             for fmarker in forbidden_markers:
@@ -445,24 +495,33 @@ def verify_captured_http_requests(
     if arm.grace:
         if not found_grace_envelope:
             violations.append(f"MISSING_EXPECTED_GRACE_ENVELOPE:{grace_envelope}")
-        missing_gids = [gid for gid in expected_grace_ids if gid not in found_grace_ids]
+        missing_gids = [gid for gid in expected_grace_ids if gid not in found_grace_ids_in_envelope]
         if missing_gids:
-            violations.append(f"MISSING_EXPECTED_GRACE_RECORDS:{missing_gids}")
-    else:
-        if found_grace_envelope or found_grace_ids:
+            violations.append(f"MISSING_EXPECTED_GRACE_RECORDS_IN_ENVELOPE:{missing_gids}")
+        missing_content = [
+            s for s in expected_grace_content if s not in found_grace_content_in_envelope
+        ]
+        if missing_content:
+            violations.append(f"MISSING_EXPECTED_GRACE_CONTENT_IN_ENVELOPE:{missing_content}")
+        if leaked_withheld_grace_ids:
             violations.append(
-                f"UNEXPECTED_GRACE_IN_CONTROL_ARM:{arm.arm_id}"
+                f"WITHHELD_GRACE_RECORD_ADMITTED:{sorted(leaked_withheld_grace_ids)}"
             )
+    else:
+        if found_grace_envelope or found_grace_ids_anywhere:
+            violations.append(f"UNEXPECTED_GRACE_IN_CONTROL_ARM:{arm.arm_id}")
 
     if arm.oracle:
-        missing_oracle = [m for m in expected_oracle_markers if m not in found_oracle_markers]
+        if not found_oracle_envelope:
+            violations.append("MISSING_EXPECTED_ORACLE_ENVELOPE")
+        missing_oracle = [
+            m for m in expected_oracle_markers if m not in found_oracle_markers_in_envelope
+        ]
         if missing_oracle:
-            violations.append(f"MISSING_EXPECTED_ORACLE_EVIDENCE:{missing_oracle}")
+            violations.append(f"MISSING_EXPECTED_ORACLE_EVIDENCE_IN_ENVELOPE:{missing_oracle}")
     else:
-        if found_oracle_markers:
-            violations.append(
-                f"UNEXPECTED_ORACLE_IN_CONTROL_ARM:{arm.arm_id}"
-            )
+        if found_oracle_envelope or found_oracle_markers_anywhere:
+            violations.append(f"UNEXPECTED_ORACLE_IN_CONTROL_ARM:{arm.arm_id}")
 
     server_usage = aggregate_server_http_usage(captured_requests)
     return {

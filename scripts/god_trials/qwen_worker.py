@@ -927,11 +927,38 @@ class LocalQwenWorkerAdapter:
         readonly_allowed: list[Path] = [self.config.effective_runner_root, isolated_home]
         if arm.grace:
             bank_dir = slot_dir / "grace_bank"
+            configured_bank_src = str(
+                profile.task_corpus.get("grace_bank_source_dir", "")
+            ).strip()
+            if configured_bank_src:
+                bank_source_root = Path(configured_bank_src)
+                if not bank_source_root.is_absolute():
+                    bank_source_root = self.config.effective_runner_root / bank_source_root
+            else:
+                bank_source_root = self.config.effective_runner_root
             grace_store_path = provision_readonly_grace_bank(
-                source_repo_root=self.config.effective_runner_root,
+                source_repo_root=bank_source_root,
                 dest_bank_dir=bank_dir,
                 expected_bank_digest=profile.grace_bank_digest,
             )
+            # Symlink read-only bank into workspace/memory (ignored by git) so GRACE v0.2.0
+            # verifies canonical source hashes cleanly on the scrubbed snapshot without
+            # modifying canonical engineering memory or polluting candidate_digest.
+            ws_memory_link = workspace_dir / "memory"
+            if ws_memory_link.is_symlink() or ws_memory_link.exists():
+                if ws_memory_link.is_symlink() or ws_memory_link.is_file():
+                    ws_memory_link.unlink()
+                else:
+                    shutil.rmtree(ws_memory_link)
+            os.symlink(bank_dir / "memory", ws_memory_link)
+            exclude_file = workspace_dir / ".git" / "info" / "exclude"
+            if exclude_file.is_file():
+                existing_excl = exclude_file.read_text(encoding="utf-8")
+                if "memory/" not in existing_excl:
+                    exclude_file.write_text(
+                        existing_excl.rstrip("\n") + "\nmemory\nmemory/\n",
+                        encoding="utf-8",
+                    )
             readonly_allowed.append(bank_dir)
 
         qwen_port = urlparse(self.config.endpoint_base_url).port or 1234
@@ -1080,11 +1107,14 @@ class LocalQwenWorkerAdapter:
 
         delivery_info = parse_trial_usage_and_delivery(completed.stdout or "", completed.stderr or "")
         server_http_usage = treatment_verification["server_http_usage"]
-        # Prefer exact server-reported HTTP usage when present; keep missing server usage UNKNOWN
-        # and keep Aider telemetry / human estimates cleanly separated.
+        # Keep aggregate server usage UNKNOWN when HTTP capture is active and server HTTP
+        # usage is missing; preserve Aider telemetry / estimates separately.
         if server_http_usage["server_usage_source"] == "server_http_exact":
             reported_input_tokens = server_http_usage["input_tokens"]
             reported_output_tokens = server_http_usage["output_tokens"]
+        elif self.config.capture_http_requests and treatment_verification["captured_request_count"] > 0:
+            reported_input_tokens = UNKNOWN
+            reported_output_tokens = UNKNOWN
         else:
             reported_input_tokens = delivery_info["input_tokens"]
             reported_output_tokens = delivery_info["output_tokens"]

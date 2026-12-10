@@ -2,20 +2,23 @@
   "algorithm": "sha256",
   "artifacts": {
     "docs/issue-22/QWEN_PROVENANCE_OBSERVED.json": "1261a091bea23bbf390b4f0dc33dfb1298fe725a821db649c518aaf57ad90b69",
-    "docs/issue-22/READINESS_REPORT.md": "49300445cdb7f58c9f0cea71013330b37dc32eb46279b52932346b04f2309c6e",
+    "docs/issue-22/READINESS_REPORT.md": "98c5bb3499c203a953eecbd30c702ad9e4195d3e62ab9c6337e235e3ebbc72fc",
     "scripts/god_trials/cli.py": "fbc2c04aa7e9f4e062e3af03e1acfc4629f02583b99e183c606871c87fdf6867",
     "scripts/god_trials/evaluators_track_a_smoke.py": "cada799c9cf610c265b5c357cc742ae3104f998b374875b7b6cc3a793fa20f56",
-    "scripts/god_trials/http_capture.py": "2f671ed450ab31358956c06635251a20ff0f137415690c7a5aed6e6ba3ef9109",
+    "scripts/god_trials/fixtures/track_a_smoke_bank/memory/episodes.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "scripts/god_trials/fixtures/track_a_smoke_bank/memory/facts.jsonl": "efcb227d3172430348ec0d934d07dbacc7cd1a0d591a2358fe144dfafa951b0d",
+    "scripts/god_trials/fixtures/track_a_smoke_bank/memory/store.jsonl": "84cb06eb2187ebb83e4d708c0eb0827c31792f69118e6adb849dbc700cf1021f",
+    "scripts/god_trials/http_capture.py": "8e4dc5714cff9991e1d9f53db129c5963a9b4eeeefa674dd2986957cd38d3fe3",
     "scripts/god_trials/isolation.py": "432f84764c170c578c01bd44d83dcca455f89808c60e188a8d36804f766b1b58",
     "scripts/god_trials/metrics.py": "7b8157dfd1e706c702b0ac6ee684b0c3d3c937d06e86133751106732aa532d35",
-    "scripts/god_trials/profiles/track_a_smoke.json": "f417d02eba150d6a8d14e43d29d0166e74f6d28c8fcc323ea548d5fd1e3d3397",
+    "scripts/god_trials/profiles/track_a_smoke.json": "9f76a67cfb06134e6dcbacd76656952c361d27adae9fb8c07a5367a0cf9574ea",
     "scripts/god_trials/profiles/track_g_local_context.json": "d42d554edc19cbda1928907ac156ccbcd4a08dd6df5ab36d1111afaeb42079cd",
-    "scripts/god_trials/qwen_worker.py": "58ba94120a90d7eecc728b3a02c49ff621fdabce084332c997ec631ad2b066e1",
+    "scripts/god_trials/qwen_worker.py": "93686a24b6cdd8b9341992a79dc778c0be26ccde9099d6520cc3a059fc3a19c9",
     "scripts/god_trials/schema.py": "6bed3ff908fd58f9152ad8e665acec7dd8632a9a949d7907aaea1f429e204905",
     "scripts/god_trials/verification.py": "7bd009f1822c019d35ef7ba3b0d338cbe622e0dd578ebf441a860ebbad29e71f"
   },
   "dispatched_experimental_worker_sessions": 0,
   "issue": "https://github.com/pavlosuperhero/aider/issues/22",
   "schema_version": "1.0",
-  "status": "DEFERRED_OWNER_APPROVAL"
+  "status": "READY_FOR_BOUNDED_SMOKE"
 }

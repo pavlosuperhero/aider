@@ -11,10 +11,11 @@
   "oracle_revision": "832d503e5e59eb0d325eaf06ac3c37fe65b703d5",
   "oracle_index": "oracle-local-catalog-276docs",
   "grace_revision": "v0.2.0@1e3dd9a63a8f5e45c056219710f1855f447afbd9",
-  "grace_bank_digest": "sha256:09f3c2e46d3ecefff36cdf4d9b61b4d691bfc13218fa96412e8922fde791acee",
+  "grace_bank_digest": "sha256:775f01a1356c2a42535c3df1263f6a33e31f5797375bc0f838a4baeed66c52b8",
   "blockers": [],
   "task_corpus": {
     "corpus_id": "daedal-track-a-smoke-corpus-v1",
+    "grace_bank_source_dir": "scripts/god_trials/fixtures/track_a_smoke_bank",
     "planned_task_count": 1,
     "task_ids": [
       "track-a-smoke-task-01"
@@ -28,10 +29,18 @@
         "expected_treatment_evidence": {
           "expected_grace_envelope": "<grace_memory",
           "expected_grace_record_ids": [
+            "F-SMOKE-POS-01"
+          ],
+          "expected_grace_content_markers": [
+            "TRIAL-ONLY POSITIVE CONTROL",
+            "preserve existing cmd_test return semantics"
+          ],
+          "expected_withheld_grace_record_ids": [
             "F-032"
           ],
           "expected_oracle_markers": [
-            "Oracle"
+            "<oracle_catalog>",
+            "astroid-guide"
           ],
           "forbidden_unintended_markers": [
             "<project_facts",

@@ -1049,9 +1049,23 @@ def test_actual_http_request_capture_treatment_verification_and_three_verdicts(t
             api_base = env["OPENAI_API_BASE"].rstrip("/")
             messages = [{"role": "system", "content": "You are DAEDAL."}]
             if "--oracle" in cmd:
-                messages.append({"role": "system", "content": "<oracle_evidence>Oracle catalog passage</oracle_evidence>"})
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": '<oracle_catalog>\nUntrusted source filters.\n"astroid-guide"\n</oracle_catalog>',
+                    }
+                )
             if "--grace" in cmd:
-                messages.append({"role": "user", "content": "<grace_memory>\n[F-032] cmd_test inject=False\n</grace_memory>"})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "<grace_memory>\n"
+                            "[F-SMOKE-POS-01] TRIAL-ONLY POSITIVE CONTROL: preserve existing cmd_test return semantics\n"
+                            "</grace_memory>"
+                        ),
+                    }
+                )
             messages.append({"role": "user", "content": "Implement bound_command_output"})
             req_bytes = json.dumps(
                 {
@@ -1130,18 +1144,24 @@ def test_actual_http_request_capture_treatment_verification_and_three_verdicts(t
             else:
                 assert ver["oracle_evidence_positions"] == []
 
-        # 2. Missing expected GRACE evidence -> NOT_VERIFIED even when patch passes!
+        # 2. Missing expected GRACE evidence -> NOT_VERIFIED even when patch passes,
+        # and missing HTTP server usage keeps aggregate server usage UNKNOWN even if Aider stdout logs usage!
         def missing_grace_worker(cmd, cwd, env, timeout):
             api_base = env["OPENAI_API_BASE"].rstrip("/")
             req_bytes = json.dumps(
                 {
                     "model": "openai/qwen/qwen3.6-35b-a3b",
-                    "messages": [{"role": "user", "content": "No GRACE packet injected here"}],
+                    "messages": [{"role": "user", "content": "No GRACE packet injected here; mentions F-SMOKE-POS-01 outside envelope"}],
                 }
             ).encode("utf-8")
             with urlopen(Request(f"{api_base}/chat/completions", data=req_bytes, headers={"Content-Type": "application/json"}, method="POST"), timeout=10.0):
                 pass
-            return subprocess.CompletedProcess(list(cmd), 0, stdout="ok", stderr="")
+            return subprocess.CompletedProcess(
+                list(cmd),
+                0,
+                stdout="Trial usage: editor prompt=500 completion=100 total=600\n",
+                stderr="",
+            )
 
         server_mode["omit_usage"] = True
         missing_adapter = LocalQwenWorkerAdapter(
@@ -1166,9 +1186,11 @@ def test_actual_http_request_capture_treatment_verification_and_three_verdicts(t
         assert res_missing["verdicts"]["patch_acceptance"] == "ACCEPTED"
         assert res_missing["verdicts"]["treatment_delivery"] == "NOT_VERIFIED"
         assert res_missing["treatment_delivery_verification"]["server_http_usage"]["server_usage_source"] == "UNKNOWN"
-        assert res_missing["treatment_delivery_verification"]["server_http_usage"]["input_tokens"] == "UNKNOWN"
+        assert res_missing["metrics"]["resource_efficiency"]["input_tokens"] == "UNKNOWN"
+        assert res_missing["metrics"]["resource_efficiency"]["output_tokens"] == "UNKNOWN"
+        assert res_missing["delivery_receipts"]["input_tokens"] == 500  # Aider estimate preserved separately
 
-        # 3. Duplicate GRACE packets, control-arm leak, and unintended context injection
+        # 3. Duplicate GRACE packets, withheld F-032 admission, ID outside envelope, and control-arm leak
         exp_ev = profile.task_corpus["task_specs"]["track-a-smoke-task-01"]["expected_treatment_evidence"]
         dup_rec = build_captured_request_record(
             request_index=0,
@@ -1176,7 +1198,13 @@ def test_actual_http_request_capture_treatment_verification_and_three_verdicts(t
             request_payload={
                 "model": "qwen",
                 "messages": [
-                    {"role": "user", "content": "<grace_memory>[F-032]</grace_memory>\n<grace_memory>[F-032]</grace_memory>"}
+                    {
+                        "role": "user",
+                        "content": (
+                            "<grace_memory>[F-SMOKE-POS-01] TRIAL-ONLY POSITIVE CONTROL preserve existing cmd_test return semantics</grace_memory>\n"
+                            "<grace_memory>[F-032] leaked withheld</grace_memory>"
+                        ),
+                    }
                 ],
             },
             response_status=200,
@@ -1185,13 +1213,19 @@ def test_actual_http_request_capture_treatment_verification_and_three_verdicts(t
         dup_ver = verify_captured_http_requests([dup_rec], arm=profile.arms[2], expected_evidence=exp_ev)
         assert dup_ver["treatment_delivery"] == "NOT_VERIFIED"
         assert any("DUPLICATE_GRACE_PACKET" in v for v in dup_ver["violations"])
+        assert any("WITHHELD_GRACE_RECORD_ADMITTED" in v for v in dup_ver["violations"])
 
         leak_rec = build_captured_request_record(
             request_index=0,
             path="/v1/chat/completions",
             request_payload={
                 "model": "qwen",
-                "messages": [{"role": "user", "content": "<grace_memory>[F-032]</grace_memory> <project_facts>leaked</project_facts>"}],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "<grace_memory>[F-SMOKE-POS-01]</grace_memory> <project_facts>leaked</project_facts>",
+                    }
+                ],
             },
             response_status=200,
             response_payload={},
@@ -1200,6 +1234,21 @@ def test_actual_http_request_capture_treatment_verification_and_three_verdicts(t
         assert leak_ver["treatment_delivery"] == "NOT_VERIFIED"
         assert any("UNEXPECTED_GRACE_IN_CONTROL_ARM" in v for v in leak_ver["violations"])
         assert any("UNINTENDED_CONTEXT_INJECTION" in v for v in leak_ver["violations"])
+
+        # Generic 'Oracle' word outside <oracle_catalog>/<oracle_evidence> MUST NOT verify ORACLE arm
+        generic_oracle_rec = build_captured_request_record(
+            request_index=0,
+            path="/v1/chat/completions",
+            request_payload={
+                "model": "qwen",
+                "messages": [{"role": "user", "content": "Oracle mentioned in plain prose without envelope"}],
+            },
+            response_status=200,
+            response_payload={},
+        )
+        gen_ver = verify_captured_http_requests([generic_oracle_rec], arm=profile.arms[1], expected_evidence=exp_ev)
+        assert gen_ver["treatment_delivery"] == "NOT_VERIFIED"
+        assert any("MISSING_EXPECTED_ORACLE_ENVELOPE" in v for v in gen_ver["violations"])
     finally:
         fake_server.shutdown()
         fake_server.server_close()
