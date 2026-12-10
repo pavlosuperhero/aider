@@ -2,10 +2,30 @@
   "schema_version": "1.0",
   "status": "DEFERRED_OWNER_APPROVAL",
   "daedal_baseline_sha": "12b2218e8f1c4f0ecb5448a503416135a64dbc61",
-  "grace_pinned_revision": "v0.2.0@1e3dd9a",
+  "daedal_runner_revision": "feat/grace-context-provider@d87e5dafcee56bf4c0f45f3895172d3965513302",
+  "grace_pinned_revision": "v0.2.0@1e3dd9a63a8f5e45c056219710f1855f447afbd9",
   "model_profile": "docs/grace-integration/QWEN_BASELINE.json",
+  "live_worker_adapter_wired": false,
   "dispatched_experimental_worker_sessions": 0,
   "tracks": [
+    {
+      "track": "A-SMOKE",
+      "experiment_id": "god-track-a-smoke-v1",
+      "profile_path": "scripts/god_trials/profiles/track_a_smoke.json",
+      "status": "BLOCKED_UNFROZEN_PINS",
+      "planned_slots": 4,
+      "max_wall_seconds_per_slot": 300,
+      "grace_mode": "early",
+      "arms": ["BASELINE", "ORACLE", "GRACE", "GOD"],
+      "unfrozen_pins": ["worker_task_snapshot_rev", "grace_bank_digest", "evaluator.executable_path"],
+      "blockers": [
+        "local_qwen_worker_adapter_unimplemented",
+        "worker_task_snapshot_rev_unfrozen",
+        "grace_bank_digest_unfrozen",
+        "independent_evaluator_executable_unfrozen"
+      ],
+      "summary": "Stage 1 smoke plan (1 task x 4 component arms = 4 slots, 300s/slot, conservative early GRACE mode) matching STAGED_TRIAL_PROPOSAL.md."
+    },
     {
       "track": "A",
       "experiment_id": "god-track-a-factorial-v1",

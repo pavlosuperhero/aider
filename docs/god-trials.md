@@ -25,13 +25,18 @@ All commands are invoked via `scripts/god_trials/`:
 | `score` | **0 LLM calls (offline)** | Run deterministic dual-interface evaluators on recorded diffs and compute three-tier metrics. |
 | `report` | **0 LLM calls (offline)** | Render human-readable tables, failure breakdowns, and SHA-256 artifact manifests from scored slot ledgers. |
 
-### `--authorize-live-inference` guard
+### `--authorize-live-inference` guard and offline platform boundary
 
 `run` and `resume` fail closed unless `--authorize-live-inference` is supplied
-explicitly and local-Qwen preflight passes. During Phase 1–3 of the GRACE
-integration, live trial execution is **`DEFERRED_OWNER_APPROVAL`** with
-`dispatched_experimental_worker_sessions == 0`. Passing unit tests or having a
-local GPU available does not authorize live experimental dispatch.
+explicitly and preflight passes (with zero `UNFROZEN` pins or profile blockers).
+In PR #21, `scripts/god_trials/` is strictly an **offline** evaluation platform:
+no live local-Qwen worker adapter is wired into the CLI. Invoking `run` or
+`resume` with `--authorize-live-inference` on a profile with frozen pins returns
+`NO_WORKER_ADAPTER_CONFIGURED` (exit code 2, `0` dispatched slots) unless an
+in-memory test double is injected programmatically via `worker_adapter`. Live
+local-Qwen worker wiring is tracked as a separate prerequisite; passing unit
+tests or having a local GPU available does not authorize live experimental
+dispatch (`dispatched_experimental_worker_sessions == 0`).
 
 ## Experimental tracks A–H (`TRIAL_MATRIX.json`)
 
