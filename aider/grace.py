@@ -408,6 +408,9 @@ class ContextBudgetLedger:
     total_tokens: int = 0
     budget_limit_tokens: int = 0
     shed_blocks: tuple[str, ...] = ()
+    removed_grace_ids: tuple[str, ...] = ()
+    token_count_mode: str = "runtime_counter"
+    budget_exceeded_by_mandatory: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -718,7 +721,7 @@ class SubprocessGraceClient:
             raise GraceSchemaError(
                 f"GRACE cache rebuild failed with exit code {completed.returncode}."
             )
-        return completed.stdout.decode("utf-8", errors="replace").strip()
+        return completed.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
 
 
 # ---------------------------------------------------------------------------
@@ -750,13 +753,68 @@ def _run_git_readonly(repo_root: str, args: list[str]) -> str:
         return ""
     if completed.returncode != 0:
         return ""
-    return completed.stdout.decode("utf-8", errors="replace").strip()
+    return completed.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
 
 
-def compute_worktree_fingerprint(repo_root: str) -> str:
-    """Compute a deterministic fingerprint of Git state and canonical memory files.
+def _extract_porcelain_paths(dirty_output: str) -> tuple[str, ...]:
+    """Extract repo-relative tracked paths from ``git status --porcelain=v1``."""
+    paths: list[str] = []
+    for line in (dirty_output or "").splitlines():
+        if len(line) < 4:
+            continue
+        raw_path = line[3:].strip()
+        if " -> " in raw_path:
+            raw_path = raw_path.split(" -> ", 1)[1].strip()
+        if raw_path.startswith('"') and raw_path.endswith('"') and len(raw_path) >= 2:
+            raw_path = raw_path[1:-1]
+        if raw_path and raw_path not in paths:
+            paths.append(raw_path)
+    return tuple(paths)
 
-    Changes to Git HEAD, branch, dirty tracked files, or canonical
+
+def _extract_record_source_paths(records: tuple[GraceRecord, ...]) -> tuple[str, ...]:
+    """Return unique repo-relative source paths cited by admitted GRACE records."""
+    paths: list[str] = []
+    for rec in records:
+        raw_sources = rec.raw.get("sources") if isinstance(rec.raw, Mapping) else None
+        if not isinstance(raw_sources, (list, tuple)):
+            continue
+        for src in raw_sources:
+            if not isinstance(src, Mapping):
+                continue
+            rel = src.get("path")
+            if not isinstance(rel, str):
+                continue
+            cleaned = rel.strip().lstrip("./")
+            if not cleaned or os.path.isabs(cleaned):
+                continue
+            norm = os.path.normpath(cleaned)
+            if norm == ".." or norm.startswith(".." + os.sep):
+                continue
+            if norm not in paths:
+                paths.append(norm)
+    return tuple(paths)
+
+
+def _safe_repo_child(repo_root: str, rel_path: str) -> Path | None:
+    root = Path(repo_root).resolve()
+    candidate = (root / rel_path).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    return candidate
+
+
+def compute_worktree_fingerprint(
+    repo_root: str,
+    *,
+    watched_paths: tuple[str, ...] = (),
+) -> str:
+    """Compute a deterministic fingerprint of Git state, canonical memory, and watched file bytes.
+
+    Changes to Git HEAD, branch, dirty tracked file bytes, cited evidence file bytes
+    (even when already dirty in Git porcelain), missing cited files, or canonical
     ``memory/facts.jsonl`` / ``memory/episodes.jsonl`` produce a new digest.
     """
     hasher = hashlib.sha256()
@@ -780,6 +838,23 @@ def compute_worktree_fingerprint(repo_root: str) -> str:
                 hasher.update(f"file:{canonical_path.name}:unreadable\n".encode("utf-8"))
         else:
             hasher.update(f"file:{canonical_path.name}:missing\n".encode("utf-8"))
+
+    all_watched = sorted(set(_extract_porcelain_paths(dirty)) | set(watched_paths))
+    for rel in all_watched:
+        target = _safe_repo_child(repo_root, rel)
+        if target is None:
+            hasher.update(f"watched:{rel}:outside_repo\n".encode("utf-8"))
+            continue
+        if target.is_file():
+            try:
+                data = target.read_bytes()
+                digest = hashlib.sha256(data).hexdigest()
+                hasher.update(f"watched:{rel}:{len(data)}:{digest}\n".encode("utf-8"))
+            except OSError:
+                hasher.update(f"watched:{rel}:unreadable\n".encode("utf-8"))
+        else:
+            hasher.update(f"watched:{rel}:missing\n".encode("utf-8"))
+
     return hasher.hexdigest()
 
 
@@ -1177,6 +1252,10 @@ class GraceSession:
         self._receipts: list[GraceDeliveryReceipt] = []
         self._last_task: str = ""
         self._last_repo_root: str = ""
+        self._watched_source_paths: tuple[str, ...] = ()
+        self._active_fingerprint: str = ""
+        self._last_query_kwargs: dict[str, Any] | None = None
+        self._revalidating: bool = False
 
     @property
     def active_context(self) -> str:
@@ -1251,7 +1330,8 @@ class GraceSession:
             self._last_receipt = receipt
             return receipt
 
-        fingerprint = compute_worktree_fingerprint(repo_root)
+        watched = self._watched_source_paths if os.path.abspath(repo_root) == os.path.abspath(self._last_repo_root or repo_root) else ()
+        fingerprint = compute_worktree_fingerprint(repo_root, watched_paths=watched)
         store_path = self._resolve_store_path(repo_root)
         has_canonical = _has_canonical_memory_bank(repo_root)
         has_store = os.path.isfile(store_path)
@@ -1369,6 +1449,20 @@ class GraceSession:
             wrapper_chars = 0
             packet_sha256 = ""
 
+        watched_sources = _extract_record_source_paths(admitted_records)
+        final_fingerprint = compute_worktree_fingerprint(repo_root, watched_paths=watched_sources)
+        final_cache_key = (
+            os.path.abspath(repo_root),
+            task,
+            final_fingerprint,
+            tuple(paths),
+            tuple(symbols),
+            tuple(versions),
+            tuple(changed_paths),
+            claims_json,
+            tuple(confirm_triggers),
+        )
+
         withheld_reasons = tuple(
             [(w.record_id, w.reason) for w in result.withheld] + budget_dropped
         )
@@ -1377,7 +1471,7 @@ class GraceSession:
             mode=self.config.mode,
             event_type=event_type,
             repo_root=repo_root,
-            worktree_fingerprint=fingerprint,
+            worktree_fingerprint=final_fingerprint,
             packet_sha256=packet_sha256,
             admitted_ids=tuple(r.id for r in admitted_records),
             fact_ids=tuple(r.id for r in admitted_records if r.record_type == "fact"),
@@ -1398,17 +1492,193 @@ class GraceSession:
 
         self._active_context = rendered
         self._active_records = admitted_records
+        self._watched_source_paths = watched_sources
+        self._active_fingerprint = final_fingerprint
+        self._last_query_kwargs = {
+            "task": task,
+            "repo_root": repo_root,
+            "paths": tuple(paths),
+            "symbols": tuple(symbols),
+            "versions": tuple(versions),
+            "changed_paths": tuple(changed_paths),
+            "claims_json": claims_json,
+            "confirm_triggers": tuple(confirm_triggers),
+            "event_type": event_type,
+            "delivery_position": delivery_position,
+        }
         self._last_result = result
         self._last_receipt = receipt
-        self._cache_key = cache_key
+        self._cache_key = final_cache_key
         self._intervening_turns = 0
         self._intervening_tokens = 0
         self._receipts.append(receipt)
         return receipt
 
+    def _sources_missing_or_unreadable(self) -> tuple[str, ...]:
+        if not self._last_repo_root or not self._watched_source_paths:
+            return ()
+        missing: list[str] = []
+        for rel in self._watched_source_paths:
+            target = _safe_repo_child(self._last_repo_root, rel)
+            if target is None or not target.is_file():
+                missing.append(rel)
+                continue
+            try:
+                target.read_bytes()
+            except OSError:
+                missing.append(rel)
+        return tuple(missing)
+
+    def revalidate_before_delivery(self) -> GraceDeliveryReceipt | None:
+        """Re-check evidence freshness at the last point before delivering context.
+
+        If any dirty tracked file or cited source file changed bytes or went
+        missing since admission, invalidate prior admission and reconsult GRACE
+        (or abstain cleanly if GRACE withholds or fails).
+        """
+        if not self.config.enabled or not self._active_context or self._revalidating:
+            return self._last_receipt
+        if not self._last_repo_root:
+            return self._last_receipt
+
+        missing_sources = self._sources_missing_or_unreadable()
+        current_fp = compute_worktree_fingerprint(
+            self._last_repo_root, watched_paths=self._watched_source_paths
+        )
+        if not missing_sources and current_fp == self._active_fingerprint:
+            return self._last_receipt
+
+        query_kwargs = dict(self._last_query_kwargs) if self._last_query_kwargs else None
+        prior_repo_root = self._last_repo_root
+        prior_event_type = (query_kwargs or {}).get("event_type", "initial_turn")
+        prior_delivery_pos = (query_kwargs or {}).get("delivery_position", "readonly_files")
+        prior_ids = tuple(r.id for r in self._active_records)
+
+        self.invalidate()
+        if query_kwargs is None:
+            receipt = GraceDeliveryReceipt(
+                delivered=False,
+                mode=self.config.mode,
+                event_type=prior_event_type,
+                repo_root=prior_repo_root,
+                worktree_fingerprint=current_fp,
+                packet_sha256="",
+                admitted_ids=(),
+                fact_ids=(),
+                episode_ids=(),
+                withheld_reasons=tuple((rid, "stale_evidence_invalidated") for rid in prior_ids),
+                candidate_preview_ids=(),
+                governed_chars=0,
+                wrapper_chars=0,
+                total_chars=0,
+                delivery_position=prior_delivery_pos,
+                error="stale_evidence_invalidated",
+            )
+            self._last_receipt = receipt
+            self._receipts.append(receipt)
+            return receipt
+
+        self._revalidating = True
+        try:
+            try:
+                refreshed = self.prepare_turn(**query_kwargs)
+            except GraceError:
+                self.invalidate()
+                if not self.config.fail_open:
+                    raise
+                refreshed = self._last_receipt
+            if refreshed is not None and missing_sources and self._active_records:
+                # If GRACE re-admitted records whose cited sources are still missing/unreadable on disk, abstain.
+                still_missing = self._sources_missing_or_unreadable()
+                if still_missing:
+                    self.invalidate()
+                    abstain = GraceDeliveryReceipt(
+                        delivered=False,
+                        mode=self.config.mode,
+                        event_type=prior_event_type,
+                        repo_root=prior_repo_root,
+                        worktree_fingerprint=current_fp,
+                        packet_sha256="",
+                        admitted_ids=(),
+                        fact_ids=(),
+                        episode_ids=(),
+                        withheld_reasons=tuple(
+                            (rid, f"missing_source_evidence:{','.join(still_missing)}")
+                            for rid in prior_ids
+                        ),
+                        candidate_preview_ids=refreshed.candidate_preview_ids,
+                        governed_chars=0,
+                        wrapper_chars=0,
+                        total_chars=0,
+                        delivery_position=prior_delivery_pos,
+                        error=f"missing_source_evidence:{','.join(still_missing)}",
+                    )
+                    self._last_receipt = abstain
+                    self._receipts.append(abstain)
+                    return abstain
+            return refreshed
+        finally:
+            self._revalidating = False
+
+    def apply_budget_shedding(
+        self,
+        kept_records: tuple[GraceRecord, ...],
+        *,
+        shed_reason: str = "combined_context_budget",
+    ) -> GraceDeliveryReceipt | None:
+        """Update active context and delivery receipt after combined-budget shedding."""
+        if not self.config.enabled:
+            return self._last_receipt
+        prior_records = self._active_records
+        kept_ids = {r.id for r in kept_records}
+        removed_ids = tuple(r.id for r in prior_records if r.id not in kept_ids)
+        if not removed_ids:
+            return self._last_receipt
+
+        if kept_records:
+            rendered, governed_chars, wrapper_chars = format_grace_context(
+                kept_records,
+                max_chars=self.config.max_context_chars,
+                max_records=self.config.max_records,
+            )
+            packet_sha256 = hashlib.sha256(rendered.encode("utf-8")).hexdigest() if rendered else ""
+        else:
+            rendered = ""
+            governed_chars = 0
+            wrapper_chars = 0
+            packet_sha256 = ""
+
+        self._active_context = rendered
+        self._active_records = tuple(kept_records)
+        self._watched_source_paths = _extract_record_source_paths(self._active_records)
+
+        if self._last_receipt is not None:
+            updated_withheld = self._last_receipt.withheld_reasons + tuple(
+                (rid, shed_reason) for rid in removed_ids
+            )
+            updated = replace(
+                self._last_receipt,
+                delivered=bool(rendered),
+                packet_sha256=packet_sha256,
+                admitted_ids=tuple(r.id for r in self._active_records),
+                fact_ids=tuple(r.id for r in self._active_records if r.record_type == "fact"),
+                episode_ids=tuple(r.id for r in self._active_records if r.record_type == "episode"),
+                withheld_reasons=updated_withheld,
+                governed_chars=governed_chars,
+                wrapper_chars=wrapper_chars,
+                total_chars=governed_chars + wrapper_chars,
+            )
+            self._last_receipt = updated
+            self._receipts.append(updated)
+            return updated
+        return None
+
     def context_messages(self) -> list[dict[str, str]]:
-        """Return pinned GRACE memory messages when active context is available."""
+        """Return pinned GRACE memory messages after delivery-time freshness revalidation."""
         if not self.config.enabled or not self._active_context:
+            return []
+        self.revalidate_before_delivery()
+        if not self._active_context:
             return []
         return [
             {"role": "user", "content": self._active_context},
@@ -1426,13 +1696,20 @@ class GraceSession:
                 intervening_tokens=self._intervening_tokens,
             )
 
-    def invalidate(self) -> None:
-        """Clear cached GRACE context and worktree key."""
+    def clear_turn_context(self) -> None:
+        """Clear turn-scoped active context at a new user turn boundary."""
         self._active_context = ""
         self._active_records = ()
         self._cache_key = None
+        self._watched_source_paths = ()
+        self._active_fingerprint = ""
+        self._last_query_kwargs = None
         self._intervening_turns = 0
         self._intervening_tokens = 0
+
+    def invalidate(self) -> None:
+        """Clear cached GRACE context and worktree key."""
+        self.clear_turn_context()
 
 
 def _extract_paths_from_text(text: str, limit: int = 8) -> tuple[str, ...]:
@@ -1530,7 +1807,7 @@ class GraceActivationAdapter:
             paths=paths,
             changed_paths=paths,
             event_type="edit_proposal",
-            delivery_position="continuation_hook",
+            delivery_position="readonly_files",
         )
         candidate_ids = receipt.admitted_ids + receipt.candidate_preview_ids
         continuation_added = False
@@ -1539,10 +1816,22 @@ class GraceActivationAdapter:
         if receipt.delivered and self._continuations_used < self.max_continuations_per_turn:
             self._continuations_used += 1
             continuation_added = True
+            if self.session._last_receipt is not None:
+                updated_receipt = replace(
+                    self.session._last_receipt,
+                    decision_preceded_delivery=decision_already_made,
+                    continuation_turns_added=1,
+                )
+                self.session._last_receipt = updated_receipt
+                if self.session._receipts:
+                    self.session._receipts[-1] = updated_receipt
+            # Single-owner rendering: GraceSession.context_messages() renders the
+            # governed <grace_memory> packet once into readonly_files; the
+            # continuation prompt does NOT duplicate the packet bytes.
             continuation = (
-                f"{self.session.active_context}\n\n"
-                "Review the proposed edits against the verified GRACE repository memory above "
-                "before applying changes, then respond with your verified edits."
+                "Verified GRACE repository memory has been attached in the read-only context "
+                "above. Review your proposed edits against it before applying changes, then "
+                "respond with your verified edits."
             )
             if io is not None and hasattr(io, "tool_output"):
                 io.tool_output("GRACE: continuing after delivering event-scoped repository memory.")
@@ -1623,7 +1912,7 @@ class GraceActivationAdapter:
             repo_root=repo_root,
             paths=extracted_paths,
             event_type="test_failure",
-            delivery_position="continuation_hook",
+            delivery_position="readonly_files",
         )
         candidate_ids = receipt.admitted_ids + receipt.candidate_preview_ids
         continuation_added = False
@@ -1632,10 +1921,21 @@ class GraceActivationAdapter:
         if receipt.delivered and self._continuations_used < self.max_continuations_per_turn:
             self._continuations_used += 1
             continuation_added = True
+            if self.session._last_receipt is not None:
+                updated_receipt = replace(
+                    self.session._last_receipt,
+                    decision_preceded_delivery=True,
+                    continuation_turns_added=1,
+                )
+                self.session._last_receipt = updated_receipt
+                if self.session._receipts:
+                    self.session._receipts[-1] = updated_receipt
+            # Single-owner rendering: GraceSession.context_messages() renders the
+            # governed <grace_memory> packet once into readonly_files.
             continuation = (
-                f"{self.session.active_context}\n\n"
-                "Tests failed. Use the verified GRACE repository memory above alongside the "
-                "current test output to diagnose and fix the failure."
+                "Tests failed. Verified GRACE repository memory has been attached in the "
+                "read-only context above. Use it alongside the current test output to diagnose "
+                "and fix the failure."
             )
             if io is not None and hasattr(io, "tool_output"):
                 io.tool_output("GRACE: continuing after delivering test-failure memory.")

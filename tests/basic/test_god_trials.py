@@ -62,6 +62,7 @@ REGISTRY_PATH = DOCS_DIR / "EXPERIMENT_REGISTRY.jsonl"
 
 EXPECTED_TRACK_PROFILES = (
     "track_a_factorial.json",
+    "track_a_smoke.json",
     "track_b_gold_vs_grace.json",
     "track_c_facts.json",
     "track_d_episodes_timing.json",
@@ -144,7 +145,7 @@ def test_offline_cli_commands_zero_worker_calls(
     assert rc == 0
     inv = json.loads(capsys.readouterr().out)
     assert inv["live_inference_calls"] == 0
-    assert inv["profiles_count"] == 8
+    assert inv["profiles_count"] == 9
 
     # validate
     rc = cli_main(

@@ -112,6 +112,9 @@ class ExperimentProfile:
     research_question: str = ""
     strata: tuple[str, ...] = ()
     notes: str = ""
+    daedal_runner_revision: str = ""
+    worker_task_snapshot_rev: str = ""
+    blockers: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "ExperimentProfile":
@@ -145,10 +148,13 @@ class ExperimentProfile:
             research_question=str(data.get("research_question", "")).strip(),
             strata=tuple(str(s) for s in data.get("strata", ())),
             notes=str(data.get("notes", "")).strip(),
+            daedal_runner_revision=str(data.get("daedal_runner_revision", "")).strip(),
+            worker_task_snapshot_rev=str(data.get("worker_task_snapshot_rev", "")).strip(),
+            blockers=tuple(str(b).strip() for b in data.get("blockers", ()) if str(b).strip()),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "experiment_id": self.experiment_id,
             "track": self.track,
             "status": self.status,
@@ -173,6 +179,13 @@ class ExperimentProfile:
             "output_dir": self.output_dir,
             "notes": self.notes,
         }
+        if self.daedal_runner_revision:
+            out["daedal_runner_revision"] = self.daedal_runner_revision
+        if self.worker_task_snapshot_rev:
+            out["worker_task_snapshot_rev"] = self.worker_task_snapshot_rev
+        if self.blockers:
+            out["blockers"] = list(self.blockers)
+        return out
 
     def config_digest(self) -> str:
         payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
@@ -400,3 +413,22 @@ def list_profile_paths(profiles_dir: Path | str | None = None) -> list[Path]:
     if not base.is_dir():
         return []
     return sorted(p for p in base.glob("*.json") if p.is_file())
+
+
+def find_unfrozen_pins(profile: ExperimentProfile) -> tuple[str, ...]:
+    """Return field names whose values are explicitly marked UNFROZEN."""
+    unfrozen: list[str] = []
+    checks = (
+        ("daedal_revision", profile.daedal_revision),
+        ("daedal_runner_revision", profile.daedal_runner_revision),
+        ("worker_task_snapshot_rev", profile.worker_task_snapshot_rev),
+        ("oracle_revision", profile.oracle_revision),
+        ("oracle_index", profile.oracle_index),
+        ("grace_revision", profile.grace_revision),
+        ("grace_bank_digest", profile.grace_bank_digest),
+        ("evaluator.executable_path", str(profile.evaluator.get("executable_path", ""))),
+    )
+    for field_name, value in checks:
+        if value and value.strip().upper().startswith("UNFROZEN"):
+            unfrozen.append(field_name)
+    return tuple(unfrozen)

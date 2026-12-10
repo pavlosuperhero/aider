@@ -1685,6 +1685,14 @@ class Coder:
         self._grace_task = task
         if self._grace_activation_adapter is not None:
             self._grace_activation_adapter.reset_turn()
+        if (
+            self.grace_provider is not None
+            and getattr(self.grace_provider, "config", None) is not None
+            and self.grace_provider.config.enabled
+            and self.grace_provider.config.mode == "event"
+            and callable(getattr(type(self.grace_provider), "clear_turn_context", None))
+        ):
+            self.grace_provider.clear_turn_context()
         if self.oracle_provider is not None:
             from aider.oracle import add_oracle_context
 
@@ -2341,85 +2349,213 @@ class Coder:
         chunks.done = self.done_messages
 
         chunks.repo = self.get_repo_messages()
-        chunks.readonly_files = self.get_readonly_files_messages()
+        base_readonly_files = self.get_readonly_files_messages()
+        chunks.readonly_files = list(base_readonly_files)
         oracle_msgs = []
         provider = self.oracle_provider
         if provider is not None and callable(getattr(type(provider), "context_messages", None)):
-            oracle_msgs = provider.context_messages()
+            oracle_msgs = list(provider.context_messages())
         grace_msgs = []
         grace_provider = self.grace_provider
         if grace_provider is not None and callable(
             getattr(type(grace_provider), "context_messages", None)
         ):
-            grace_msgs = grace_provider.context_messages()
+            grace_msgs = list(grace_provider.context_messages())
         if oracle_msgs or grace_msgs:
-            chunks.readonly_files = oracle_msgs + grace_msgs + chunks.readonly_files
+            chunks.readonly_files = oracle_msgs + grace_msgs + base_readonly_files
         chunks.chat_files = self.get_chat_files_messages()
+        chunks.cur = list(self.cur_messages)
 
-        if grace_provider is not None and getattr(grace_provider, "config", None) is not None and grace_provider.config.enabled:
+        if (
+            grace_provider is not None
+            and getattr(grace_provider, "config", None) is not None
+            and grace_provider.config.enabled
+        ):
+            import math
             from aider.grace import (
                 ContextBudgetLedger,
                 GRACE_ACKNOWLEDGEMENT,
                 apply_combined_context_budget,
-                format_grace_context,
             )
 
-            def _safe_tokens(msgs):
-                if not msgs:
+            token_count_mode = "runtime_counter"
+
+            def _measure_tokens(obj):
+                nonlocal token_count_mode
+                if not obj:
                     return 0
-                val = self.main_model.token_count(msgs)
-                return int(val) if isinstance(val, int) and val > 0 else 0
+                try:
+                    val = self.main_model.token_count(obj)
+                except Exception:
+                    val = None
+                if isinstance(val, int) and val > 0:
+                    return val
+                token_count_mode = "char_estimate"
+                if isinstance(obj, str):
+                    chars = len(obj)
+                elif isinstance(obj, list):
+                    chars = sum(len(str(m.get("content", ""))) for m in obj if isinstance(m, dict))
+                else:
+                    chars = len(str(obj))
+                # Conservative upper-bound estimate when runtime token counter is unavailable.
+                return math.ceil(chars / 3) if chars > 0 else 0
+
+            def _is_test_output_msg(msg):
+                if not isinstance(msg, dict):
+                    return False
+                text = str(msg.get("content", ""))
+                return (
+                    "I ran this command:" in text
+                    or "characters omitted; full output was shown in the terminal" in text
+                )
+
+            def _measure_sections(cur_oracle_msgs, cur_grace_msgs, cur_grace_records, cur_repo, cur_done, cur_cur):
+                g_facts_text = "".join(
+                    r.content for r in cur_grace_records if r.record_type == "fact"
+                )
+                g_ep_text = "".join(
+                    r.content for r in cur_grace_records if r.record_type == "episode"
+                )
+                g_total_tok = _measure_tokens(cur_grace_msgs)
+                g_facts_tok = _measure_tokens(g_facts_text) if g_facts_text else 0
+                g_ep_tok = _measure_tokens(g_ep_text) if g_ep_text else 0
+                g_wrapper_tok = max(0, g_total_tok - g_facts_tok - g_ep_tok) if cur_grace_msgs else 0
+
+                callers_text = "\n".join(
+                    getattr(ex, "text", str(ex)) for ex in (self._local_caller_excerpts or ())
+                )
+                local_callers_tok = _measure_tokens(callers_text) if callers_text else 0
+                legacy_facts_tok = (
+                    _measure_tokens(self._turn_facts_context) if self._turn_facts_context else 0
+                )
+
+                test_msgs = [m for m in cur_done + cur_cur if _is_test_output_msg(m)]
+                non_test_done = [m for m in cur_done if not _is_test_output_msg(m)]
+                non_test_cur = [m for m in cur_cur if not _is_test_output_msg(m)]
+                test_output_tok = _measure_tokens(test_msgs)
+                history_tok = _measure_tokens(non_test_done) + _measure_tokens(non_test_cur)
+                # Avoid double-counting embedded caller/facts snippets that live inside cur_cur.
+                history_tok = max(0, history_tok - local_callers_tok - legacy_facts_tok)
+
+                return {
+                    "system_prompts": _measure_tokens(chunks.system),
+                    "repo_map": _measure_tokens(cur_repo),
+                    "chat_files": _measure_tokens(chunks.chat_files),
+                    "local_callers": local_callers_tok,
+                    "legacy_facts": legacy_facts_tok,
+                    "oracle_context": _measure_tokens(cur_oracle_msgs),
+                    "grace_facts": g_facts_tok,
+                    "grace_episodes": g_ep_tok,
+                    "grace_wrapper": g_wrapper_tok,
+                    "test_output": test_output_tok,
+                    "conversation_history": history_tok,
+                }
 
             max_input = int(self.main_model.info.get("max_input_tokens") or 0)
-            receipt = getattr(grace_provider, "last_receipt", None)
-            grace_records = getattr(grace_provider, "active_records", ())
-            grace_fact_chars = sum(len(r.content) for r in grace_records if r.record_type == "fact")
-            grace_ep_chars = sum(
-                len(r.content) for r in grace_records if r.record_type == "episode"
+            grace_records = tuple(getattr(grace_provider, "active_records", ()))
+            active_oracle_msgs = list(oracle_msgs)
+            active_grace_msgs = list(grace_msgs)
+            active_repo = list(chunks.repo)
+            active_done = list(chunks.done)
+            active_cur = list(chunks.cur)
+
+            ledger_sections = _measure_sections(
+                active_oracle_msgs,
+                active_grace_msgs,
+                grace_records,
+                active_repo,
+                active_done,
+                active_cur,
             )
-            grace_wrapper_chars = receipt.wrapper_chars if receipt is not None else 0
-            grace_fact_tokens = (grace_fact_chars + 3) // 4 if grace_fact_chars else 0
-            grace_ep_tokens = (grace_ep_chars + 3) // 4 if grace_ep_chars else 0
-            grace_wrapper_tokens = (grace_wrapper_chars + 3) // 4 if grace_wrapper_chars else 0
-            legacy_facts_tokens = (
-                _safe_tokens(self._turn_facts_context) if self._turn_facts_context else 0
-            )
-            ledger_sections = {
-                "system_prompts": _safe_tokens(chunks.system),
-                "repo_map": _safe_tokens(chunks.repo),
-                "chat_files": _safe_tokens(chunks.chat_files),
-                "local_callers": 0,
-                "legacy_facts": legacy_facts_tokens,
-                "oracle_context": _safe_tokens(oracle_msgs),
-                "grace_facts": grace_fact_tokens,
-                "grace_episodes": grace_ep_tokens,
-                "grace_wrapper": grace_wrapper_tokens,
-                "test_output": 0,
-                "conversation_history": _safe_tokens(chunks.done) + _safe_tokens(self.cur_messages),
-            }
-            shed_blocks = ()
+            shed_blocks: list[str] = []
+            removed_grace_ids: tuple[str, ...] = ()
+
             if max_input > 0 and sum(ledger_sections.values()) > max_input:
-                kept_records, shed_blocks = apply_combined_context_budget(
+                kept_records, planned_shed = apply_combined_context_budget(
                     ledger_sections,
                     budget_limit_tokens=max_input,
                     grace_records=grace_records,
-                    oracle_present=bool(oracle_msgs),
+                    oracle_present=bool(active_oracle_msgs),
                 )
                 if kept_records != grace_records:
-                    if kept_records:
-                        new_ctx, _, _ = format_grace_context(
-                            kept_records,
-                            max_chars=grace_provider.config.max_context_chars,
-                            max_records=grace_provider.config.max_records,
-                        )
-                        new_grace_msgs = [
-                            {"role": "user", "content": new_ctx},
+                    kept_id_set = {r.id for r in kept_records}
+                    removed_grace_ids = tuple(
+                        r.id for r in grace_records if r.id not in kept_id_set
+                    )
+                    if callable(getattr(type(grace_provider), "apply_budget_shedding", None)):
+                        grace_provider.apply_budget_shedding(kept_records)
+                    active_grace_msgs = (
+                        [
+                            {"role": "user", "content": grace_provider.active_context},
                             {"role": "assistant", "content": GRACE_ACKNOWLEDGEMENT},
                         ]
-                    else:
-                        new_grace_msgs = []
-                    base_readonly = self.get_readonly_files_messages()
-                    chunks.readonly_files = oracle_msgs + new_grace_msgs + base_readonly
+                        if getattr(grace_provider, "active_context", "")
+                        else []
+                    )
+                    grace_records = kept_records
+                    for tag in planned_shed:
+                        if tag.startswith("grace"):
+                            shed_blocks.append(tag)
+
+                # Recompute after GRACE shedding and apply remaining shedding to actual outgoing chunks.
+                ledger_sections = _measure_sections(
+                    active_oracle_msgs,
+                    active_grace_msgs,
+                    grace_records,
+                    active_repo,
+                    active_done,
+                    active_cur,
+                )
+                if sum(ledger_sections.values()) > max_input and active_oracle_msgs:
+                    active_oracle_msgs = []
+                    shed_blocks.append("oracle_context")
+                    ledger_sections = _measure_sections(
+                        active_oracle_msgs,
+                        active_grace_msgs,
+                        grace_records,
+                        active_repo,
+                        active_done,
+                        active_cur,
+                    )
+                if sum(ledger_sections.values()) > max_input and active_repo:
+                    active_repo = []
+                    shed_blocks.append("repo_map")
+                    ledger_sections = _measure_sections(
+                        active_oracle_msgs,
+                        active_grace_msgs,
+                        grace_records,
+                        active_repo,
+                        active_done,
+                        active_cur,
+                    )
+                if sum(ledger_sections.values()) > max_input and active_done:
+                    # Trim oldest non-test history turns first; preserve current task and decisive failure evidence.
+                    trimmed_done = []
+                    dropped_any = False
+                    for msg in active_done:
+                        if not _is_test_output_msg(msg):
+                            dropped_any = True
+                            continue
+                        trimmed_done.append(msg)
+                    if dropped_any:
+                        active_done = trimmed_done
+                        shed_blocks.append("conversation_history")
+                        ledger_sections = _measure_sections(
+                            active_oracle_msgs,
+                            active_grace_msgs,
+                            grace_records,
+                            active_repo,
+                            active_done,
+                            active_cur,
+                        )
+
+                chunks.readonly_files = active_oracle_msgs + active_grace_msgs + base_readonly_files
+                chunks.repo = active_repo
+                chunks.done = active_done
+                chunks.cur = active_cur
+
+            post_shed_total = sum(ledger_sections.values())
+            budget_exceeded_by_mandatory = bool(max_input > 0 and post_shed_total > max_input)
             self.last_context_budget_ledger = ContextBudgetLedger(
                 system_prompts=ledger_sections["system_prompts"],
                 repo_map=ledger_sections["repo_map"],
@@ -2432,9 +2568,12 @@ class Coder:
                 grace_wrapper=ledger_sections["grace_wrapper"],
                 test_output=ledger_sections["test_output"],
                 conversation_history=ledger_sections["conversation_history"],
-                total_tokens=sum(ledger_sections.values()),
+                total_tokens=post_shed_total,
                 budget_limit_tokens=max_input,
-                shed_blocks=shed_blocks,
+                shed_blocks=tuple(shed_blocks),
+                removed_grace_ids=removed_grace_ids,
+                token_count_mode=token_count_mode,
+                budget_exceeded_by_mandatory=budget_exceeded_by_mandatory,
             )
 
         if system_reminder:
@@ -2442,7 +2581,6 @@ class Coder:
         else:
             reminder_message = []
 
-        chunks.cur = list(self.cur_messages)
         chunks.reminder = []
 
         # TODO review impact of token count on image messages
@@ -2571,6 +2709,19 @@ class Coder:
 
         chunks = self.format_messages()
         messages = chunks.all_messages()
+        if (
+            self.last_context_budget_ledger is not None
+            and self.last_context_budget_ledger.budget_exceeded_by_mandatory
+        ):
+            self.io.tool_error(
+                "Combined context budget exceeded by mandatory content "
+                f"({self.last_context_budget_ledger.total_tokens:,} > "
+                f"{self.last_context_budget_ledger.budget_limit_tokens:,} tokens, "
+                f"mode={self.last_context_budget_ledger.token_count_mode}); "
+                "aborting before provider dispatch."
+            )
+            self.partial_response_content = None
+            return
         if not self.check_tokens(messages):
             return
         self.warm_cache(chunks)

@@ -1,0 +1,129 @@
+{
+  "experiment_id": "god-track-a-smoke-v1",
+  "track": "A",
+  "status": "DEFERRED_OWNER_APPROVAL",
+  "title": "Stage 1 Smoke: 1 Evidence-Grounded Task x 4 Track-A Component Arms",
+  "research_question": "Verify end-to-end plumbing, delivery receipts, and three-tier accounting across BASELINE, ORACLE, GRACE, and GOD on local Qwen (not statistical proof of utility).",
+  "model_profile": "docs/grace-integration/QWEN_BASELINE.json",
+  "daedal_revision": "feat/grace-context-provider@d87e5dafcee56bf4c0f45f3895172d3965513302",
+  "daedal_runner_revision": "feat/grace-context-provider@d87e5dafcee56bf4c0f45f3895172d3965513302",
+  "worker_task_snapshot_rev": "UNFROZEN",
+  "oracle_revision": "832d503e5e59eb0d325eaf06ac3c37fe65b703d5",
+  "oracle_index": "oracle-local-catalog-276docs",
+  "grace_revision": "v0.2.0@1e3dd9a63a8f5e45c056219710f1855f447afbd9",
+  "grace_bank_digest": "UNFROZEN",
+  "blockers": [
+    "local_qwen_worker_adapter_unimplemented",
+    "worker_task_snapshot_rev_unfrozen",
+    "grace_bank_digest_unfrozen",
+    "independent_evaluator_executable_unfrozen"
+  ],
+  "task_corpus": {
+    "corpus_id": "daedal-track-a-smoke-corpus-v1",
+    "planned_task_count": 1,
+    "task_ids": [
+      "track-a-smoke-task-01"
+    ]
+  },
+  "strata": [
+    "joint_oracle_grace"
+  ],
+  "arms": [
+    {
+      "arm_id": "BASELINE",
+      "description": "DAEDAL baseline (--no-oracle --no-grace --no-facts)",
+      "oracle": false,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false,
+      "is_baseline": true,
+      "is_factorial_combination": false,
+      "extra_flags": ["--no-oracle", "--no-grace", "--no-facts"]
+    },
+    {
+      "arm_id": "ORACLE",
+      "description": "Oracle-only (--oracle --no-grace --no-facts)",
+      "oracle": true,
+      "grace": false,
+      "grace_mode": "off",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false,
+      "is_baseline": false,
+      "is_factorial_combination": false,
+      "extra_flags": ["--oracle", "--no-grace", "--no-facts"]
+    },
+    {
+      "arm_id": "GRACE",
+      "description": "GRACE-only conservative early mode (--no-oracle --grace --grace-mode early --no-facts)",
+      "oracle": false,
+      "grace": true,
+      "grace_mode": "early",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false,
+      "is_baseline": false,
+      "is_factorial_combination": false,
+      "extra_flags": ["--no-oracle", "--grace", "--grace-mode", "early", "--no-facts"]
+    },
+    {
+      "arm_id": "GOD",
+      "description": "Full GOD composition conservative early mode (--oracle --grace --grace-mode early --no-facts)",
+      "oracle": true,
+      "grace": true,
+      "grace_mode": "early",
+      "legacy_facts": false,
+      "local_callers": false,
+      "local_callers_backend": "none",
+      "read_range": false,
+      "tdd": false,
+      "caller_audit": false,
+      "is_baseline": false,
+      "is_factorial_combination": true,
+      "extra_flags": ["--oracle", "--grace", "--grace-mode", "early", "--no-facts"]
+    }
+  ],
+  "evaluator": {
+    "evaluator_id": "track-a-smoke-deterministic-eval-v1",
+    "executable_path": "UNFROZEN",
+    "deterministic": true,
+    "offline": true,
+    "dual_interface_required": true
+  },
+  "seed": 20260401,
+  "sampling": {
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "max_tokens": 4096
+  },
+  "resource_budget": {
+    "max_wall_seconds_per_slot": 300,
+    "max_total_wall_seconds": 1200,
+    "max_model_calls_per_slot": 8,
+    "max_reflections_per_slot": 4,
+    "concurrency": 1
+  },
+  "isolation_policy": {
+    "scrubbed_single_commit_snapshot": true,
+    "seatbelt_profile_required": true,
+    "cloud_fallback_allowed": false
+  },
+  "replicate_blocks": 1,
+  "resume_policy": {
+    "durable_slot_ledger": true,
+    "forbid_redispatch_launched_or_completed": true
+  },
+  "output_dir": "trial-results/god-track-a-smoke-v1",
+  "notes": "Stage 1 smoke plan matching STAGED_TRIAL_PROPOSAL.md. Live execution requires a separately implemented local-Qwen worker adapter and freezing all UNFROZEN pins."
+}

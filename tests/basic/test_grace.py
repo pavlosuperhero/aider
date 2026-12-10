@@ -838,7 +838,8 @@ def test_wp7_25_event_deduplication_and_continuation_cap(tmp_path):
     proposal_a = EditProposal(paths=("aider/grace.py",))
     res1 = adapter.on_edit_proposal(proposal_a, task="Edit grace", repo_root=str(tmp_path))
     assert isinstance(res1, ResponseHookResult)
-    assert res1.continuation is not None and "<grace_memory>" in res1.continuation
+    assert res1.continuation is not None and "<grace_memory>" not in res1.continuation
+    assert "<grace_memory>" in session.active_context
     assert adapter.events[-1].deduplicated is False
     assert adapter.events[-1].continuation_added is True
 

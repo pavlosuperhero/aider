@@ -33,6 +33,7 @@ from .qwen_profile import (
 from .registry import load_registry, summarize_registry, validate_registry
 from .schema import (
     ExperimentProfile,
+    find_unfrozen_pins,
     list_profile_paths,
     load_profile,
     validate_profile,
@@ -99,7 +100,7 @@ def build_planned_slots(
                         arm_id=arm.arm_id,
                         replicate_block=block,
                         source_snapshot_digest=_sha256_text(
-                            f"{profile.daedal_revision}:{task_id}"
+                            f"{profile.worker_task_snapshot_rev or profile.daedal_revision}:{task_id}"
                         ),
                         input_digest=_sha256_text(input_payload),
                         memory_packet_digest=_sha256_text(memory_payload),
@@ -141,12 +142,24 @@ def _run_preflight_checks(
 
     qwen_profile = load_qwen_baseline(qwen_baseline_path)
     qwen_report = validate_qwen_provenance(qwen_profile)
-    passed = prof_validation.valid and qwen_report.valid
-    status = STATUS_DEFERRED_OWNER_APPROVAL if passed else STATUS_BLOCKED_LOCAL_QWEN
+    unfrozen_pins = find_unfrozen_pins(profile)
+    blockers = list(profile.blockers)
+    has_blockers = bool(unfrozen_pins or blockers)
+    passed = prof_validation.valid and qwen_report.valid and not has_blockers
+    if not prof_validation.valid or not qwen_report.valid:
+        status = STATUS_BLOCKED_LOCAL_QWEN
+    elif has_blockers:
+        status = "BLOCKED_UNFROZEN_PINS"
+    else:
+        status = STATUS_DEFERRED_OWNER_APPROVAL
     return {
         "status": status,
         "ready_for_authorized_run": passed,
         "live_inference_calls": 0,
+        "daedal_runner_revision": profile.daedal_runner_revision or profile.daedal_revision,
+        "worker_task_snapshot_rev": profile.worker_task_snapshot_rev or profile.daedal_revision,
+        "unfrozen_pins": list(unfrozen_pins),
+        "blockers": blockers,
         "profile_validation": prof_validation.to_dict(),
         "qwen_provenance": qwen_report.to_dict(),
     }

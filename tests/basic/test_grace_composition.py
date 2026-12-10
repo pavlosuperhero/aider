@@ -600,14 +600,16 @@ def test_wp7_30_tdd_and_caller_audit_compatibility_with_grace_hooks(project, mod
     vetoed = coder.handle_edit_hooks([("greeting.py", "new")], [])
     assert vetoed is True
     assert "tdd_edit_gate" in custom_calls
-    assert coder.reflected_message is not None and "<grace_memory>" in coder.reflected_message
+    assert coder.reflected_message is not None and "<grace_memory>" not in coder.reflected_message
+    assert "<grace_memory>" in grace.active_context
 
     # Dispatch test hooks on a failing observation and verify coexistence.
     coder._grace_activation_adapter.reset_turn()
     obs = TestRunObservation.create("pytest", str(project[0]), 1, "FAILED greeting.py::test_hi")
     coder.handle_test_result_hooks(obs)
     assert "tdd_test_observer" in custom_calls
-    assert coder.test_hook_continuation is not None and "<grace_memory>" in coder.test_hook_continuation
+    assert coder.test_hook_continuation is not None and "<grace_memory>" not in coder.test_hook_continuation
+    assert "<grace_memory>" in grace.active_context
 
 
 # ---------------------------------------------------------------------------
@@ -645,10 +647,12 @@ def test_wp7_31_bounded_deduplicated_test_output_with_grace_active(project, mode
     # 2. Deduplicated: inject=False does NOT also append test output to cur_messages.
     assert len(coder.cur_messages) == cur_len_before
 
-    # 3. GRACE test hook observed the bounded failure and produced a memory continuation.
+    # 3. GRACE test hook observed the bounded failure and produced a single-owner memory continuation.
     assert coder.test_hook_continuation is not None
-    assert "<grace_memory>" in coder.test_hook_continuation
-    assert "Check greeting.py fixture on failure" in coder.test_hook_continuation
+    assert "<grace_memory>" not in coder.test_hook_continuation
+    assert "<grace_memory>" in grace.active_context
+    assert any("<grace_memory>" in str(m.get("content", "")) for m in coder.format_messages().all_messages())
+    assert "Check greeting.py fixture on failure" in grace.active_context
     assert len(coder._grace_activation_adapter.events) == 1
     assert coder._grace_activation_adapter.events[0].event_type == "test_failure"
     assert coder._grace_activation_adapter.events[0].decision_preceded_delivery is True
