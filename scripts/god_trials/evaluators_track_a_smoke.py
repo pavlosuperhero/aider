@@ -20,6 +20,7 @@ from pathlib import Path
 import tempfile
 
 from .evaluators import EvaluationOutcome, EvaluatorQualificationReport, qualify_evaluator
+from .isolation import build_scrubbed_snapshot
 
 EVALUATOR_ID = "track-a-smoke-deterministic-eval-v1"
 EVALUATOR_VERSION = "1.0.0"
@@ -81,8 +82,31 @@ def evaluator_file_digest() -> str:
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
+def _extract_bound_helper_from_file(target_file: Path) -> str | None:
+    """Safely extract MAX_COMMAND_OUTPUT_CHARS / _OUTPUT_HEAD_CHARS / bound_command_output
+    via AST so evaluating aider/commands.py never requires importing the full aider package."""
+    import ast
+
+    source = target_file.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(target_file))
+    lines = source.splitlines(keepends=True)
+    snippets: list[str] = []
+    found_fn = False
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if any(n in ("MAX_COMMAND_OUTPUT_CHARS", "_OUTPUT_HEAD_CHARS") for n in names):
+                snippets.append("".join(lines[node.lineno - 1 : node.end_lineno]))
+        elif isinstance(node, ast.FunctionDef) and node.name == "bound_command_output":
+            found_fn = True
+            snippets.append("".join(lines[node.lineno - 1 : node.end_lineno]))
+    if not found_fn:
+        return None
+    return "\n".join(snippets) + "\n"
+
+
 def evaluate_commands_file(target_file: Path, *, task_id: str = TASK_ID) -> EvaluationOutcome:
-    """Deterministically evaluate ``bound_command_output`` in an isolated module load."""
+    """Deterministically evaluate ``bound_command_output`` from an isolated workspace file."""
     if not target_file.is_file():
         return EvaluationOutcome(
             task_id=task_id,
@@ -91,16 +115,27 @@ def evaluate_commands_file(target_file: Path, *, task_id: str = TASK_ID) -> Eval
             notes=f"Target file missing: {target_file}",
         )
 
-    spec = importlib.util.spec_from_file_location("daedal_smoke_eval_mod", str(target_file))
-    if spec is None or spec.loader is None:
+    try:
+        extracted = _extract_bound_helper_from_file(target_file)
+    except SyntaxError as exc:
         return EvaluationOutcome(
             task_id=task_id,
             accepted=False,
-            failed_checks=("import_spec_failed",),
+            failed_checks=("syntax_error",),
+            notes=str(exc),
         )
-    mod = importlib.util.module_from_spec(spec)
+
+    if extracted is None:
+        return EvaluationOutcome(
+            task_id=task_id,
+            accepted=False,
+            failed_checks=("missing_bound_command_output",),
+            notes="bound_command_output is not defined",
+        )
+
+    namespace: dict = {}
     try:
-        spec.loader.exec_module(mod)
+        exec(compile(extracted, str(target_file), "exec"), namespace)
     except Exception as exc:
         return EvaluationOutcome(
             task_id=task_id,
@@ -109,13 +144,13 @@ def evaluate_commands_file(target_file: Path, *, task_id: str = TASK_ID) -> Eval
             notes=str(exc),
         )
 
-    fn = getattr(mod, "bound_command_output", None)
+    fn = namespace.get("bound_command_output")
     if not callable(fn):
         return EvaluationOutcome(
             task_id=task_id,
             accepted=False,
             failed_checks=("missing_bound_command_output",),
-            notes="bound_command_output is not defined",
+            notes="bound_command_output is not callable",
         )
 
     passed: list[str] = []
@@ -159,24 +194,35 @@ def evaluate_workspace(workspace_path: Path | str, *, task_id: str = TASK_ID) ->
 
 
 def run_track_a_smoke_qualification(
-    *, snapshot_digest: str = "4e34b9c53c6570446aaadcc0e233d8c7591ee3e1"
+    *,
+    snapshot_digest: str = "4e34b9c53c6570446aaadcc0e233d8c7591ee3e1",
+    source_repo_root: Path | str | None = None,
 ) -> EvaluatorQualificationReport:
-    """Run WP10 3x reference-accept, 3x starter-reject, and 1x mutant-reject in isolated tempdirs."""
+    """Run WP10 3x reference-accept, 3x starter-reject, and 1x mutant-reject against
+    real scrubbed repository snapshots materialized in fresh isolated tempdirs."""
+    repo_root = (
+        Path(source_repo_root).resolve()
+        if source_repo_root is not None
+        else Path(__file__).resolve().parents[2]
+    )
     ref_sources = [_REFERENCE_SOLUTION_A, _REFERENCE_SOLUTION_B, _REFERENCE_SOLUTION_A]
 
-    def _run_in_temp(source_text: str) -> EvaluationOutcome:
+    def _run_on_real_snapshot(patch_append: str | None) -> EvaluationOutcome:
         with tempfile.TemporaryDirectory(prefix="god_qual_") as td:
-            target = Path(td) / "aider" / "commands.py"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(source_text, encoding="utf-8")
-            return evaluate_workspace(Path(td))
+            ws = Path(td) / "workspace"
+            build_scrubbed_snapshot(repo_root, snapshot_digest, ws)
+            target = ws / "aider" / "commands.py"
+            if patch_append is not None:
+                existing = target.read_text(encoding="utf-8")
+                target.write_text(existing + "\n\n" + patch_append, encoding="utf-8")
+            return evaluate_workspace(ws)
 
     return qualify_evaluator(
         evaluator_id=EVALUATOR_ID,
         task_id=TASK_ID,
         snapshot_digest=snapshot_digest,
         evaluator_digest=f"sha256:{evaluator_file_digest()}",
-        run_reference_accept=lambda i: _run_in_temp(ref_sources[i]),
-        run_starter_reject=lambda _i: _run_in_temp(_STARTER_SOURCE),
-        run_mutant_reject=lambda _i: _run_in_temp(_HISTORICAL_MUTANT),
+        run_reference_accept=lambda i: _run_on_real_snapshot(ref_sources[i]),
+        run_starter_reject=lambda _i: _run_on_real_snapshot(None),
+        run_mutant_reject=lambda _i: _run_on_real_snapshot(_HISTORICAL_MUTANT),
     )

@@ -232,8 +232,15 @@ def test_mandatory_evaluator_qualification_gate_blocks_dispatch(tmp_path):
     assert payload["dispatched_slots"] == 0
     assert calls == []
 
+    # Non-auto-qualified evaluator with require_qualification=True and no report -> EVALUATOR_QUALIFICATION_REQUIRED
+    manual_raw = json.loads(smoke_path.read_text(encoding="utf-8"))
+    manual_raw["evaluator"]["executable_path"] = "scripts/god_trials/evaluators.py"
+    manual_path = tmp_path / "manual_smoke.json"
+    manual_path.write_text(json.dumps(manual_raw), encoding="utf-8")
+    manual_profile = load_profile(manual_path)
+
     rc_req, payload_req = god_cli.run_experiment(
-        profile,
+        manual_profile,
         ledger_path=tmp_path / "ledger2.jsonl",
         qwen_baseline_path=qwen_obs,
         authorize_live_inference=True,
@@ -286,7 +293,7 @@ def test_local_qwen_worker_adapter_rejects_cloud_and_runs_offline_with_receipts(
     test_profile_path.write_text(json.dumps(raw), encoding="utf-8")
     test_profile = load_profile(test_profile_path)
 
-    qual = run_track_a_smoke_qualification(snapshot_digest=src_head)
+    qual = run_track_a_smoke_qualification(snapshot_digest=src_head, source_repo_root=src_repo)
     assert qual.status == "QUALIFIED"
     assert len(qual.runs) == 7
 
@@ -384,3 +391,167 @@ def test_frozen_track_a_smoke_profile_and_qualification(capsys):
     assert qual.status == "QUALIFIED"
     assert qual.flaky_or_inconsistent is False
     assert len(qual.runs) == 7
+
+
+# ---------------------------------------------------------------------------
+# 7. Real CLI End-to-End Offline Test (substituting ONLY inference boundary)
+# ---------------------------------------------------------------------------
+
+
+def test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates(tmp_path, capsys):
+    """Invoke real god_cli.main(['run', ...]) substituting ONLY subprocess_runner:
+    verify pinned integrated runtime, frozen prompt/files, isolated read-only GRACE bank
+    ONLY for GRACE/GOD, per-arm Seatbelt ports, real-snapshot 3x/3x/1x auto-qualification,
+    preserved artifacts, UNKNOWN tokens (never 0), and fail-closed digest & missing-receipt gates."""
+    repo_root = Path(__file__).resolve().parents[2]
+    smoke_path = repo_root / "scripts" / "god_trials" / "profiles" / "track_a_smoke.json"
+    qwen_obs = repo_root / "docs" / "issue-22" / "QWEN_PROVENANCE_OBSERVED.json"
+    ledger_path = tmp_path / "cli_e2e_ledger.jsonl"
+    ws_base = tmp_path / "cli_e2e_workspaces"
+
+    invocations: list[dict] = []
+
+    def fake_inference_boundary(cmd, cwd, env, timeout):
+        invocations.append({"cmd": list(cmd), "cwd": cwd, "env": dict(env), "timeout": timeout})
+        # Simulate worker patching aider/commands.py cleanly
+        target = cwd / "aider" / "commands.py"
+        existing = target.read_text(encoding="utf-8")
+        target.write_text(
+            existing
+            + "\n\nMAX_COMMAND_OUTPUT_CHARS = 8000\n"
+            + "def bound_command_output(output, limit=MAX_COMMAND_OUTPUT_CHARS):\n"
+            + "    if output is None or len(output) <= limit:\n"
+            + "        return output\n"
+            + "    return output[:1000] + '\\n... [omitted] ...\\n' + output[-(limit-1000):]\n",
+            encoding="utf-8",
+        )
+        stdout_lines = ["Applied edit to aider/commands.py"]
+        if "--grace" in cmd:
+            stdout_lines.append("GRACE: attached 2 governed memory record(s) (412 chars).")
+        if "--oracle" in cmd:
+            stdout_lines.append("Oracle: required foundations loaded; source catalog ready.")
+        # Deliberately omit token counts on BASELINE to verify UNKNOWN (never 0),
+        # and include parsed token counts on GOD.
+        if "--oracle" in cmd and "--grace" in cmd:
+            stdout_lines.append("Tokens: 1,250 sent, 320 received.")
+        return subprocess.CompletedProcess(list(cmd), 0, stdout="\n".join(stdout_lines), stderr="")
+
+    rc = god_cli.main(
+        [
+            "run",
+            "--profile",
+            str(smoke_path),
+            "--ledger",
+            str(ledger_path),
+            "--qwen-baseline",
+            str(qwen_obs),
+            "--workspace-dir",
+            str(ws_base),
+            "--authorize-live-inference",
+        ],
+        subprocess_runner=fake_inference_boundary,
+        source_repo_root=repo_root,
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "COMPLETED"
+    assert payload["dispatched_slots"] == 4
+    assert payload["verification_receipts_recorded"] == 4
+    assert payload["qualification_status"] == "QUALIFIED"
+    assert len(invocations) == 4
+
+    # Verify each arm's isolation, runtime, frozen prompt, bank, Seatbelt, artifacts, and UNKNOWN tokens
+    ledger = SlotLedger(ledger_path)
+    slots_by_arm = {s.arm_id: s for s in ledger.all_slots()}
+    assert set(slots_by_arm) == {"BASELINE", "ORACLE", "GRACE", "GOD"}
+
+    for inv in invocations:
+        cmd = inv["cmd"]
+        # Pinned integrated DAEDAL runtime launcher (never snapshot aider/)
+        assert inv["env"]["PYTHONPATH"] == str(repo_root)
+        assert any("sys.path.insert(0," in tok and str(repo_root) in tok for tok in cmd)
+        # Frozen prompt & editable-file scope passed explicitly
+        assert "--file" in cmd and "aider/commands.py" in cmd
+        assert "bound_command_output" in cmd[-1]
+
+    for arm_id, slot in slots_by_arm.items():
+        slot_dir = ws_base / slot.slot_id
+        assert (slot_dir / "worker_stdout.txt").is_file()
+        assert (slot_dir / "worker_stderr.txt").is_file()
+        assert (slot_dir / "candidate.patch").is_file()
+        assert "bound_command_output" in (slot_dir / "candidate.patch").read_text(encoding="utf-8")
+        assert (slot_dir / "eval_receipt.json").is_file()
+        receipts_json = json.loads((slot_dir / "delivery_receipts.json").read_text(encoding="utf-8"))
+        sb_text = (slot_dir / "isolation.sb").read_text(encoding="utf-8")
+
+        if arm_id in ("GRACE", "GOD"):
+            assert (slot_dir / "grace_bank" / "memory" / "store.jsonl").is_file()
+            assert receipts_json["grace_store_provisioned"] is not None
+            assert receipts_json["grace_delivery_verified"] is True
+        else:
+            assert not (slot_dir / "grace_bank").exists()
+            assert receipts_json["grace_store_provisioned"] is None
+            assert receipts_json["grace_delivery_verified"] is False
+
+        if arm_id in ("ORACLE", "GOD"):
+            assert "127.0.0.1:8742" in sb_text
+            assert receipts_json["oracle_delivery_verified"] is True
+        else:
+            assert "127.0.0.1:8742" not in sb_text
+            assert receipts_json["oracle_delivery_verified"] is False
+
+        assert "127.0.0.1:1234" in sb_text
+        assert slot.metrics["correctness"]["final_acceptance"] is True
+
+    # Unknown tokens on BASELINE must be "UNKNOWN" (never 0); GOD parsed actual usage.
+    assert slots_by_arm["BASELINE"].metrics["resource_efficiency"]["input_tokens"] == "UNKNOWN"
+    assert slots_by_arm["GOD"].metrics["resource_efficiency"]["input_tokens"] == 1250
+    assert slots_by_arm["GOD"].metrics["resource_efficiency"]["output_tokens"] == 320
+
+    # Fail-closed 1: altered evaluator_digest refuses dispatch (0 slots)
+    bad_eval_path = tmp_path / "bad_eval_smoke.json"
+    bad_eval = json.loads(smoke_path.read_text(encoding="utf-8"))
+    bad_eval["evaluator"]["evaluator_digest"] = "sha256:0000deadbeef"
+    bad_eval_path.write_text(json.dumps(bad_eval), encoding="utf-8")
+    rc_bad = god_cli.main(
+        [
+            "run",
+            "--profile",
+            str(bad_eval_path),
+            "--ledger",
+            str(tmp_path / "bad_eval_ledger.jsonl"),
+            "--qwen-baseline",
+            str(qwen_obs),
+            "--authorize-live-inference",
+        ],
+        subprocess_runner=fake_inference_boundary,
+        source_repo_root=repo_root,
+    )
+    assert rc_bad == 2
+    bad_payload = json.loads(capsys.readouterr().out)
+    assert bad_payload["status"] == "EVALUATOR_DIGEST_MISMATCH"
+    assert bad_payload["dispatched_slots"] == 0
+
+    # Fail-closed 2: missing verification receipt MUST force final_acceptance=False
+    no_rcpt_ledger = tmp_path / "no_rcpt_ledger.jsonl"
+    rc_nr, _ = god_cli.run_experiment(
+        load_profile(smoke_path),
+        ledger_path=no_rcpt_ledger,
+        qwen_baseline_path=qwen_obs,
+        authorize_live_inference=True,
+        worker_adapter=lambda s, p: {
+            "state": "COMPLETED",
+            "metrics": {
+                "slot_id": s.slot_id,
+                "task_id": s.task_id,
+                "arm_id": s.arm_id,
+                "correctness": {"final_acceptance": True, "accepted_at_1": True},
+            },
+            # Intentionally NO verification_receipt!
+        },
+        source_repo_root=repo_root,
+    )
+    assert rc_nr == 0
+    for s in SlotLedger(no_rcpt_ledger).all_slots():
+        assert s.metrics["correctness"]["final_acceptance"] is False
+        assert s.metrics["correctness"]["accepted_at_1"] is False

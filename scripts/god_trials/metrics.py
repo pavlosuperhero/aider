@@ -131,9 +131,9 @@ class ResourceEfficiencyMetrics:
     double counting.
     """
 
-    input_tokens: int = 0
-    output_tokens: int = 0
-    thinking_tokens: int = 0
+    input_tokens: int | str = 0
+    output_tokens: int | str = 0
+    thinking_tokens: int | str = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     model_calls: int = 0
@@ -156,8 +156,13 @@ class ResourceEfficiencyMetrics:
     tariff_estimate_usd: float | str = UNKNOWN
 
     @property
-    def total_tokens(self) -> int:
-        return self.input_tokens + self.output_tokens + self.thinking_tokens
+    def total_tokens(self) -> int | str:
+        if any(
+            v == UNKNOWN or not isinstance(v, int)
+            for v in (self.input_tokens, self.output_tokens, self.thinking_tokens)
+        ):
+            return UNKNOWN
+        return int(self.input_tokens) + int(self.output_tokens) + int(self.thinking_tokens)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "ResourceEfficiencyMetrics":
@@ -166,9 +171,9 @@ class ResourceEfficiencyMetrics:
             return None if val is None or val == UNKNOWN else float(val)
 
         return cls(
-            input_tokens=int(data.get("input_tokens", 0)),
-            output_tokens=int(data.get("output_tokens", 0)),
-            thinking_tokens=int(data.get("thinking_tokens", 0)),
+            input_tokens=_parse_int_or_unknown(data.get("input_tokens", 0)),
+            output_tokens=_parse_int_or_unknown(data.get("output_tokens", 0)),
+            thinking_tokens=_parse_int_or_unknown(data.get("thinking_tokens", 0)),
             cache_read_tokens=int(data.get("cache_read_tokens", 0)),
             cache_write_tokens=int(data.get("cache_write_tokens", 0)),
             model_calls=int(data.get("model_calls", 0)),
@@ -251,10 +256,10 @@ def aggregate_cost_per_accepted_task(
     if accepted_count == 0:
         return None
 
-    total_input = sum(s.resource_efficiency.input_tokens for s in slots)
-    total_output = sum(s.resource_efficiency.output_tokens for s in slots)
-    total_thinking = sum(s.resource_efficiency.thinking_tokens for s in slots)
-    total_tokens = sum(s.resource_efficiency.total_tokens for s in slots)
+    total_input = _sum_numeric_or_unknown([s.resource_efficiency.input_tokens for s in slots])
+    total_output = _sum_numeric_or_unknown([s.resource_efficiency.output_tokens for s in slots])
+    total_thinking = _sum_numeric_or_unknown([s.resource_efficiency.thinking_tokens for s in slots])
+    total_tokens = _sum_numeric_or_unknown([s.resource_efficiency.total_tokens for s in slots])
     total_model_calls = sum(s.resource_efficiency.model_calls for s in slots)
     total_tool_calls = sum(s.resource_efficiency.tool_calls for s in slots)
     total_wall_seconds = sum(s.resource_efficiency.wall_seconds for s in slots)
@@ -271,10 +276,10 @@ def aggregate_cost_per_accepted_task(
         "accepted_count": accepted_count,
         "total_slots": len(slots),
         "failed_slots": len(slots) - accepted_count,
-        "input_tokens_per_accepted": total_input / accepted_count,
-        "output_tokens_per_accepted": total_output / accepted_count,
-        "thinking_tokens_per_accepted": total_thinking / accepted_count,
-        "total_tokens_per_accepted": total_tokens / accepted_count,
+        "input_tokens_per_accepted": (total_input / accepted_count) if isinstance(total_input, (int, float)) else UNKNOWN,
+        "output_tokens_per_accepted": (total_output / accepted_count) if isinstance(total_output, (int, float)) else UNKNOWN,
+        "thinking_tokens_per_accepted": (total_thinking / accepted_count) if isinstance(total_thinking, (int, float)) else UNKNOWN,
+        "total_tokens_per_accepted": (total_tokens / accepted_count) if isinstance(total_tokens, (int, float)) else UNKNOWN,
         "model_calls_per_accepted": total_model_calls / accepted_count,
         "tool_calls_per_accepted": total_tool_calls / accepted_count,
         "wall_seconds_per_accepted": total_wall_seconds / accepted_count,
@@ -355,14 +360,14 @@ def aggregate_experiment_metrics(slots: Sequence[SlotMetrics]) -> dict[str, Any]
                 ),
             },
             "resource_efficiency": {
-                "total_input_tokens": sum(
-                    s.resource_efficiency.input_tokens for s in arm_slots
+                "total_input_tokens": _sum_numeric_or_unknown(
+                    [s.resource_efficiency.input_tokens for s in arm_slots]
                 ),
-                "total_output_tokens": sum(
-                    s.resource_efficiency.output_tokens for s in arm_slots
+                "total_output_tokens": _sum_numeric_or_unknown(
+                    [s.resource_efficiency.output_tokens for s in arm_slots]
                 ),
-                "total_thinking_tokens": sum(
-                    s.resource_efficiency.thinking_tokens for s in arm_slots
+                "total_thinking_tokens": _sum_numeric_or_unknown(
+                    [s.resource_efficiency.thinking_tokens for s in arm_slots]
                 ),
                 "total_cache_read_tokens": sum(
                     s.resource_efficiency.cache_read_tokens for s in arm_slots

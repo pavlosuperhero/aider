@@ -11,14 +11,22 @@
   "oracle_revision": "832d503e5e59eb0d325eaf06ac3c37fe65b703d5",
   "oracle_index": "oracle-local-catalog-276docs",
   "grace_revision": "v0.2.0@1e3dd9a63a8f5e45c056219710f1855f447afbd9",
-  "grace_bank_digest": "sha256:53bf93a9f0ab89e4cd2bae72982c8ebe2b0d0ef1f3feaeeca96221ceb9018ee6",
+  "grace_bank_digest": "sha256:09f3c2e46d3ecefff36cdf4d9b61b4d691bfc13218fa96412e8922fde791acee",
   "blockers": [],
   "task_corpus": {
     "corpus_id": "daedal-track-a-smoke-corpus-v1",
     "planned_task_count": 1,
     "task_ids": [
       "track-a-smoke-task-01"
-    ]
+    ],
+    "task_specs": {
+      "track-a-smoke-task-01": {
+        "prompt": "In aider/commands.py, implement bound_command_output(output, limit=MAX_COMMAND_OUTPUT_CHARS) with MAX_COMMAND_OUTPUT_CHARS = 8000 so that None and strings with len(output) <= limit are returned unchanged, while oversized strings keep a head slice and tail slice separated by an explicit omission marker reporting omitted characters. Do not modify unrelated files.",
+        "editable_files": [
+          "aider/commands.py"
+        ]
+      }
+    }
   },
   "strata": [
     "joint_oracle_grace"
@@ -113,7 +121,7 @@
     "evaluator_id": "track-a-smoke-deterministic-eval-v1",
     "version": "1.0.0",
     "executable_path": "scripts/god_trials/evaluators_track_a_smoke.py",
-    "evaluator_digest": "sha256:6ee341751d00bd588e238e6dd6840174f0476ae29d3f9f2d9e93831baf43485c",
+    "evaluator_digest": "sha256:cada799c9cf610c265b5c357cc742ae3104f998b374875b7b6cc3a793fa20f56",
     "deterministic": true,
     "offline": true,
     "dual_interface_required": true,

@@ -22,6 +22,11 @@ import sys
 from typing import Any, Callable, Mapping, Sequence
 
 from .evaluators import EvaluatorQualificationReport
+from .evaluators_track_a_smoke import (
+    evaluate_workspace as evaluate_track_a_smoke_workspace,
+    evaluator_file_digest as track_a_smoke_evaluator_digest,
+    run_track_a_smoke_qualification,
+)
 from .isolation import generate_seatbelt_profile
 from .ledger import SlotLedger, SlotRecord
 from .metrics import SlotMetrics, aggregate_experiment_metrics
@@ -34,6 +39,7 @@ from .qwen_profile import (
 from .qwen_worker import (
     LocalQwenWorkerAdapter,
     LocalQwenWorkerConfig,
+    SubprocessRunner,
     probe_local_qwen_environment,
 )
 from .registry import load_registry, summarize_registry, validate_registry
@@ -199,6 +205,76 @@ def _record_outcome_receipt(
     return False
 
 
+def _enforce_receipt_gate_on_metrics(
+    outcome: Mapping[str, Any],
+    v_ledger: CandidateVerificationLedger,
+    profile: ExperimentProfile,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Ensure no slot can be marked accepted without a matching independent PASS receipt."""
+    recorded = _record_outcome_receipt(v_ledger, outcome)
+    metrics_raw = outcome.get("metrics")
+    if not isinstance(metrics_raw, Mapping):
+        return None, recorded
+
+    metrics = json.loads(json.dumps(dict(metrics_raw)))
+    correctness = metrics.get("correctness")
+    if not isinstance(correctness, dict):
+        return metrics, recorded
+
+    evaluator_id = str(profile.evaluator.get("evaluator_id", ""))
+    workspace_dir = outcome.get("workspace_dir")
+    verified_ok = False
+    if workspace_dir and Path(str(workspace_dir)).is_dir():
+        st = v_ledger.current_status(str(workspace_dir), evaluator_id=evaluator_id or None)
+        verified_ok = bool(st.get("is_currently_verified", False))
+    elif recorded:
+        raw_rcpt = outcome.get("verification_receipt")
+        if isinstance(raw_rcpt, Mapping):
+            verified_ok = bool(
+                raw_rcpt.get("passed")
+                and raw_rcpt.get("verification_kind") == "independent_check"
+                and (not evaluator_id or raw_rcpt.get("evaluator_id") == evaluator_id)
+            )
+        elif isinstance(raw_rcpt, TestVerificationReceipt):
+            verified_ok = bool(
+                raw_rcpt.passed
+                and raw_rcpt.verification_kind == "independent_check"
+                and (not evaluator_id or raw_rcpt.evaluator_id == evaluator_id)
+            )
+
+    if not verified_ok:
+        correctness["final_acceptance"] = False
+        correctness["accepted_at_1"] = False
+        correctness["accepted_within_budget"] = False
+    return metrics, recorded
+
+
+def _auto_qualify_if_configured(
+    profile: ExperimentProfile,
+    *,
+    source_repo_root: Path | str | None = None,
+) -> tuple[EvaluatorQualificationReport | None, str | None]:
+    """Automatically qualify the configured offline evaluator against the frozen snapshot."""
+    exec_path = str(profile.evaluator.get("executable_path", "")).strip()
+    if exec_path != "scripts/god_trials/evaluators_track_a_smoke.py":
+        return None, None
+
+    expected_digest = str(profile.evaluator.get("evaluator_digest", "")).strip()
+    actual_digest = f"sha256:{track_a_smoke_evaluator_digest()}"
+    if expected_digest and expected_digest != actual_digest:
+        return (
+            None,
+            f"EVALUATOR_DIGEST_MISMATCH: expected {expected_digest}, observed {actual_digest}",
+        )
+
+    snap_rev = profile.worker_task_snapshot_rev or profile.daedal_revision or "HEAD"
+    report = run_track_a_smoke_qualification(
+        snapshot_digest=snap_rev,
+        source_repo_root=source_repo_root,
+    )
+    return report, None
+
+
 def run_experiment(
     profile: ExperimentProfile,
     *,
@@ -209,6 +285,7 @@ def run_experiment(
     qualification_report: EvaluatorQualificationReport | None = None,
     require_qualification: bool = False,
     verification_ledger: CandidateVerificationLedger | None = None,
+    source_repo_root: Path | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Execute a trial profile ONLY when live inference is explicitly authorized, preflight passes, and evaluator qualification succeeds."""
     preflight = _run_preflight_checks(profile, Path(qwen_baseline_path))
@@ -235,6 +312,21 @@ def run_experiment(
                 "preflight": preflight,
             },
         )
+    if qualification_report is None:
+        auto_report, digest_err = _auto_qualify_if_configured(
+            profile, source_repo_root=source_repo_root
+        )
+        if digest_err is not None:
+            return (
+                2,
+                {
+                    "status": "EVALUATOR_DIGEST_MISMATCH",
+                    "error": digest_err,
+                    "dispatched_slots": 0,
+                    "preflight": preflight,
+                },
+            )
+        qualification_report = auto_report
     if qualification_report is not None and qualification_report.status != "QUALIFIED":
         return (
             2,
@@ -246,7 +338,10 @@ def run_experiment(
                 "preflight": preflight,
             },
         )
-    if require_qualification and qualification_report is None:
+    if (
+        (require_qualification or profile.evaluator.get("require_qualification"))
+        and qualification_report is None
+    ):
         return (
             2,
             {
@@ -286,10 +381,10 @@ def run_experiment(
         try:
             outcome = worker_adapter(slot, profile)
             state = str(outcome.get("state", "COMPLETED"))
-            metrics = outcome.get("metrics")
-            notes = str(outcome.get("notes", ""))
-            if _record_outcome_receipt(v_ledger, outcome):
+            metrics, rec_ok = _enforce_receipt_gate_on_metrics(outcome, v_ledger, profile)
+            if rec_ok:
                 receipts_recorded += 1
+            notes = str(outcome.get("notes", ""))
             ledger.transition(slot.slot_id, state, notes=notes, metrics=metrics)
         except Exception as exc:
             ledger.transition(slot.slot_id, "FAILED", notes=f"worker_error: {exc}")
@@ -301,6 +396,9 @@ def run_experiment(
             "experiment_id": profile.experiment_id,
             "dispatched_slots": len(dispatched),
             "verification_receipts_recorded": receipts_recorded,
+            "qualification_status": (
+                qualification_report.status if qualification_report is not None else "NOT_RUN"
+            ),
             "reconciliation": ledger.reconcile_for_resume(),
         },
     )
@@ -316,6 +414,7 @@ def resume_experiment(
     qualification_report: EvaluatorQualificationReport | None = None,
     require_qualification: bool = False,
     verification_ledger: CandidateVerificationLedger | None = None,
+    source_repo_root: Path | str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Resume an existing SlotLedger without ever re-dispatching LAUNCHED or COMPLETED slots."""
     preflight = _run_preflight_checks(profile, Path(qwen_baseline_path))
@@ -341,6 +440,21 @@ def resume_experiment(
                 "preflight": preflight,
             },
         )
+    if qualification_report is None:
+        auto_report, digest_err = _auto_qualify_if_configured(
+            profile, source_repo_root=source_repo_root
+        )
+        if digest_err is not None:
+            return (
+                2,
+                {
+                    "status": "EVALUATOR_DIGEST_MISMATCH",
+                    "error": digest_err,
+                    "dispatched_slots": 0,
+                    "preflight": preflight,
+                },
+            )
+        qualification_report = auto_report
     if qualification_report is not None and qualification_report.status != "QUALIFIED":
         return (
             2,
@@ -352,7 +466,10 @@ def resume_experiment(
                 "preflight": preflight,
             },
         )
-    if require_qualification and qualification_report is None:
+    if (
+        (require_qualification or profile.evaluator.get("require_qualification"))
+        and qualification_report is None
+    ):
         return (
             2,
             {
@@ -389,10 +506,10 @@ def resume_experiment(
         try:
             outcome = worker_adapter(slot, profile)
             state = str(outcome.get("state", "COMPLETED"))
-            metrics = outcome.get("metrics")
-            notes = str(outcome.get("notes", ""))
-            if _record_outcome_receipt(v_ledger, outcome):
+            metrics, rec_ok = _enforce_receipt_gate_on_metrics(outcome, v_ledger, profile)
+            if rec_ok:
                 receipts_recorded += 1
+            notes = str(outcome.get("notes", ""))
             ledger.transition(slot_id, state, notes=notes, metrics=metrics)
         except Exception as exc:
             ledger.transition(slot_id, "FAILED", notes=f"worker_error: {exc}")
@@ -626,12 +743,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--ledger", required=True)
     p_run.add_argument("--qwen-baseline", default=str(DEFAULT_QWEN_BASELINE_PATH))
     p_run.add_argument("--authorize-live-inference", action="store_true", default=False)
+    p_run.add_argument("--use-local-qwen-adapter", action="store_true", default=False)
+    p_run.add_argument("--workspace-dir", default=None)
+    p_run.add_argument("--grace-cli", default=None)
+    p_run.add_argument("--oracle-base-url", default="http://127.0.0.1:8742")
 
     p_res = sub.add_parser("resume", help="Guarded live resume (requires --authorize-live-inference)")
     p_res.add_argument("--profile", required=True)
     p_res.add_argument("--ledger", required=True)
     p_res.add_argument("--qwen-baseline", default=str(DEFAULT_QWEN_BASELINE_PATH))
     p_res.add_argument("--authorize-live-inference", action="store_true", default=False)
+    p_res.add_argument("--use-local-qwen-adapter", action="store_true", default=False)
+    p_res.add_argument("--workspace-dir", default=None)
+    p_res.add_argument("--grace-cli", default=None)
+    p_res.add_argument("--oracle-base-url", default="http://127.0.0.1:8742")
 
     p_score = sub.add_parser("score", help="Deterministically score a SlotLedger (0 LLM calls)")
     p_score.add_argument("--ledger", required=True)
@@ -644,10 +769,56 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _build_cli_qwen_adapter(
+    profile: ExperimentProfile,
+    args: argparse.Namespace,
+    *,
+    subprocess_runner: SubprocessRunner | None = None,
+    source_repo_root: Path | str | None = None,
+) -> LocalQwenWorkerAdapter:
+    qwen_prof = load_qwen_baseline(Path(args.qwen_baseline))
+    repo_root = (
+        Path(source_repo_root).resolve()
+        if source_repo_root is not None
+        else Path(__file__).resolve().parents[2]
+    )
+    ws_dir = (
+        Path(args.workspace_dir).resolve()
+        if args.workspace_dir
+        else Path(args.ledger).resolve().parent / f"{profile.experiment_id}_workspaces"
+    )
+    cfg = LocalQwenWorkerConfig(
+        endpoint_base_url=qwen_prof.effective_endpoint,
+        model_id=qwen_prof.model_artifact,
+        source_repo_root=str(repo_root),
+        runner_repo_root=str(repo_root),
+        workspace_base_dir=str(ws_dir),
+        timeout_seconds=float(profile.resource_budget.get("max_wall_seconds_per_slot", 300.0)),
+        concurrency=qwen_prof.concurrency,
+        grace_cli_path=args.grace_cli,
+        oracle_base_url=args.oracle_base_url,
+        cloud_fallback_allowed=qwen_prof.cloud_fallback_allowed,
+        use_seatbelt=True,
+    )
+    exec_path = str(profile.evaluator.get("executable_path", "")).strip()
+    evaluator = (
+        (lambda slot, ws, prof: evaluate_track_a_smoke_workspace(ws, task_id=slot.task_id))
+        if exec_path == "scripts/god_trials/evaluators_track_a_smoke.py"
+        else None
+    )
+    return LocalQwenWorkerAdapter(
+        cfg,
+        subprocess_runner=subprocess_runner,
+        evaluator=evaluator,
+    )
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     worker_adapter: WorkerAdapter | None = None,
+    subprocess_runner: SubprocessRunner | None = None,
+    source_repo_root: Path | str | None = None,
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -662,23 +833,29 @@ def main(
         code, payload = _cmd_dry_run(args)
     elif args.command == "preflight":
         code, payload = _cmd_preflight(args)
-    elif args.command == "run":
+    elif args.command in ("run", "resume"):
         profile = load_profile(args.profile)
-        code, payload = run_experiment(
+        effective_adapter = worker_adapter
+        if effective_adapter is None and args.authorize_live_inference and (
+            args.use_local_qwen_adapter
+            or subprocess_runner is not None
+            or str(profile.evaluator.get("executable_path", "")).strip()
+            == "scripts/god_trials/evaluators_track_a_smoke.py"
+        ):
+            effective_adapter = _build_cli_qwen_adapter(
+                profile,
+                args,
+                subprocess_runner=subprocess_runner,
+                source_repo_root=source_repo_root,
+            )
+        fn = run_experiment if args.command == "run" else resume_experiment
+        code, payload = fn(
             profile,
             ledger_path=args.ledger,
             qwen_baseline_path=args.qwen_baseline,
             authorize_live_inference=args.authorize_live_inference,
-            worker_adapter=worker_adapter,
-        )
-    elif args.command == "resume":
-        profile = load_profile(args.profile)
-        code, payload = resume_experiment(
-            profile,
-            ledger_path=args.ledger,
-            qwen_baseline_path=args.qwen_baseline,
-            authorize_live_inference=args.authorize_live_inference,
-            worker_adapter=worker_adapter,
+            worker_adapter=effective_adapter,
+            source_repo_root=source_repo_root,
         )
     elif args.command == "score":
         code, payload = _cmd_score(args)

@@ -580,6 +580,7 @@ def test_p0_4_and_track_a_smoke_cli_expansion_and_truthful_blockers(tmp_path, ca
     frozen_data["worker_task_snapshot_rev"] = "4e34b9c53c6570446aaadcc0e233d8c7591ee3e1"
     frozen_data["grace_bank_digest"] = "sha256:0123456789abcdef"
     frozen_data["evaluator"]["executable_path"] = "scripts/god_trials/evaluators.py"
+    frozen_data["evaluator"]["require_qualification"] = False
     frozen_data["blockers"] = []
     frozen_profile_path.write_text(json.dumps(frozen_data), encoding="utf-8")
 

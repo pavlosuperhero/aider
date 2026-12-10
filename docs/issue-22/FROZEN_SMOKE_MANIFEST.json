@@ -2,11 +2,13 @@
   "algorithm": "sha256",
   "artifacts": {
     "docs/issue-22/QWEN_PROVENANCE_OBSERVED.json": "1261a091bea23bbf390b4f0dc33dfb1298fe725a821db649c518aaf57ad90b69",
-    "docs/issue-22/READINESS_REPORT.md": "24c32ff01d6e1fe555b0e26c96adc6a84295d33d3f1a2ebbccfb23ee25556164",
-    "scripts/god_trials/cli.py": "0854553f61b1519d400e6b230ca0cc9aa3e1c6ae64a4752290827b4ff48975c4",
-    "scripts/god_trials/evaluators_track_a_smoke.py": "6ee341751d00bd588e238e6dd6840174f0476ae29d3f9f2d9e93831baf43485c",
-    "scripts/god_trials/profiles/track_a_smoke.json": "f735bee8c4b47ea6e4ba8fb7b2433ba1a98345872975a2b57776af2cbde8039a",
-    "scripts/god_trials/qwen_worker.py": "652112f65c2a36472cacdaf8a8d600b652c9faee34d96a87c2084f27631425d2",
+    "docs/issue-22/READINESS_REPORT.md": "4bc8280063b4386e0d56edf3150c3c242e21491c1398245abe627d9ceac1caf3",
+    "scripts/god_trials/cli.py": "c7096f2060d2ce5b00729a6d5912c34f8746008025d3edea78c5171806c09ce2",
+    "scripts/god_trials/evaluators_track_a_smoke.py": "cada799c9cf610c265b5c357cc742ae3104f998b374875b7b6cc3a793fa20f56",
+    "scripts/god_trials/isolation.py": "432f84764c170c578c01bd44d83dcca455f89808c60e188a8d36804f766b1b58",
+    "scripts/god_trials/metrics.py": "7b8157dfd1e706c702b0ac6ee684b0c3d3c937d06e86133751106732aa532d35",
+    "scripts/god_trials/profiles/track_a_smoke.json": "c338c237aa2ba406b3727d115debab7a4b0969dc0f5b6436349c837e182f0b90",
+    "scripts/god_trials/qwen_worker.py": "ca689cd8d7c10c9a90550e0901b34095799415e4bccc501de13b653651f768cd",
     "scripts/god_trials/verification.py": "7bd009f1822c019d35ef7ba3b0d338cbe622e0dd578ebf441a860ebbad29e71f"
   },
   "dispatched_experimental_worker_sessions": 0,
