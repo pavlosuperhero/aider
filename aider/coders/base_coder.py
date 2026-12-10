@@ -496,7 +496,7 @@ class Coder:
             )
 
             self._grace_activation_adapter = GraceActivationAdapter(grace_provider)
-            grace_root = repo.root if repo is not None else None
+            grace_root = repo.root if repo is not None else getattr(self, "root", None)
             if not any(isinstance(h, GraceEditHook) for h in self.edit_hooks):
                 edit_hook = create_grace_edit_hook(
                     grace_provider,

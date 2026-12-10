@@ -120,9 +120,9 @@ def _validate_optional_nonempty_str(value: str | None, name: str) -> None:
         raise ValueError(f"GRACE {name} must be a nonempty string or None.")
 
 
-def _neutralize_envelope_text(text: str) -> str:
+def _neutralize_envelope_text(text: str, *, quote: bool = False) -> str:
     """Escape XML/HTML delimiters so record payloads cannot break <grace_memory>."""
-    return escape(str(text), quote=False)
+    return escape(str(text), quote=quote)
 
 
 # ---------------------------------------------------------------------------
@@ -827,7 +827,15 @@ def _parse_record(item: Any, record_type: str) -> GraceRecord:
     if not isinstance(record_id, str) or not record_id.strip():
         raise GraceSchemaError(f"GRACE {record_type} entry is missing a valid id.")
     lifecycle = str(item.get("lifecycle_status") or item.get("status") or "")
-    eligibility = str(item.get("eligibility_result") or item.get("eligibility") or "current")
+    raw_elig = item.get("eligibility_result")
+    if raw_elig is None:
+        raw_elig = item.get("eligibility")
+    if raw_elig is not None and str(raw_elig).strip():
+        eligibility = str(raw_elig).strip()
+    elif lifecycle.casefold() in ("superseded", "invalid", "blocked", "candidate", "unresolved"):
+        eligibility = lifecycle.casefold()
+    else:
+        eligibility = "current"
     scope = str(item.get("scope") or "")
     content = _extract_record_content(item, record_type)
     confirmation_basis_raw = item.get("confirmation_basis")
@@ -1055,13 +1063,15 @@ def _group_must_link_components(
 
 def _render_record_block(record: GraceRecord) -> str:
     attrs = [
-        f'id="{_neutralize_envelope_text(record.id)}"',
-        f'type="{_neutralize_envelope_text(record.record_type)}"',
-        f'status="{_neutralize_envelope_text(record.lifecycle_status)}"',
-        f'eligibility="{_neutralize_envelope_text(record.eligibility_result)}"',
+        f'id="{_neutralize_envelope_text(record.id, quote=True)}"',
+        f'type="{_neutralize_envelope_text(record.record_type, quote=True)}"',
+        f'status="{_neutralize_envelope_text(record.lifecycle_status, quote=True)}"',
+        f'eligibility="{_neutralize_envelope_text(record.eligibility_result, quote=True)}"',
     ]
     if record.confirmation_basis:
-        attrs.append(f'confirmation="{_neutralize_envelope_text(record.confirmation_basis)}"')
+        attrs.append(
+            f'confirmation="{_neutralize_envelope_text(record.confirmation_basis, quote=True)}"'
+        )
     lines = [f"<record {' '.join(attrs)}>"]
     if record.scope:
         lines.append(f"scope: {_neutralize_envelope_text(record.scope)}")
