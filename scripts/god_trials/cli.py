@@ -21,6 +21,7 @@ from pathlib import Path
 import sys
 from typing import Any, Callable, Mapping, Sequence
 
+from .evaluators import EvaluatorQualificationReport
 from .isolation import generate_seatbelt_profile
 from .ledger import SlotLedger, SlotRecord
 from .metrics import SlotMetrics, aggregate_experiment_metrics
@@ -30,6 +31,11 @@ from .qwen_profile import (
     load_qwen_baseline,
     validate_qwen_provenance,
 )
+from .qwen_worker import (
+    LocalQwenWorkerAdapter,
+    LocalQwenWorkerConfig,
+    probe_local_qwen_environment,
+)
 from .registry import load_registry, summarize_registry, validate_registry
 from .schema import (
     ExperimentProfile,
@@ -38,6 +44,7 @@ from .schema import (
     load_profile,
     validate_profile,
 )
+from .verification import CandidateVerificationLedger, TestVerificationReceipt
 
 WorkerAdapter = Callable[[SlotRecord, ExperimentProfile], Mapping[str, Any]]
 
@@ -165,6 +172,33 @@ def _run_preflight_checks(
     }
 
 
+def _record_outcome_receipt(
+    verification_ledger: CandidateVerificationLedger,
+    outcome: Mapping[str, Any],
+) -> bool:
+    raw = outcome.get("verification_receipt")
+    if isinstance(raw, TestVerificationReceipt):
+        verification_ledger.record_receipt(raw)
+        return True
+    if isinstance(raw, Mapping):
+        verification_ledger.record_receipt(
+            TestVerificationReceipt(
+                receipt_id=str(raw["receipt_id"]),
+                candidate_digest=str(raw["candidate_digest"]),
+                source_snapshot_digest=str(raw.get("source_snapshot_digest", "")),
+                evaluator_id=str(raw.get("evaluator_id", "")),
+                evaluator_version=str(raw.get("evaluator_version", "")),
+                command=str(raw.get("command", "")),
+                exit_status=int(raw.get("exit_status", 1)),
+                passed=bool(raw.get("passed", False)),
+                verification_kind=str(raw.get("verification_kind", "independent_check")),
+                artifact_pointer=str(raw.get("artifact_pointer", "")),
+            )
+        )
+        return True
+    return False
+
+
 def run_experiment(
     profile: ExperimentProfile,
     *,
@@ -172,8 +206,11 @@ def run_experiment(
     qwen_baseline_path: Path | str = DEFAULT_QWEN_BASELINE_PATH,
     authorize_live_inference: bool = False,
     worker_adapter: WorkerAdapter | None = None,
+    qualification_report: EvaluatorQualificationReport | None = None,
+    require_qualification: bool = False,
+    verification_ledger: CandidateVerificationLedger | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Execute a trial profile ONLY when live inference is explicitly authorized and preflight passes."""
+    """Execute a trial profile ONLY when live inference is explicitly authorized, preflight passes, and evaluator qualification succeeds."""
     preflight = _run_preflight_checks(profile, Path(qwen_baseline_path))
     if not authorize_live_inference:
         return (
@@ -198,26 +235,49 @@ def run_experiment(
                 "preflight": preflight,
             },
         )
+    if qualification_report is not None and qualification_report.status != "QUALIFIED":
+        return (
+            2,
+            {
+                "status": "EVALUATOR_QUALIFICATION_BLOCKED",
+                "error": "Evaluator qualification is BLOCKED; refusing to dispatch any slots.",
+                "dispatched_slots": 0,
+                "qualification": qualification_report.to_dict(),
+                "preflight": preflight,
+            },
+        )
+    if require_qualification and qualification_report is None:
+        return (
+            2,
+            {
+                "status": "EVALUATOR_QUALIFICATION_REQUIRED",
+                "error": "Mandatory WP10 evaluator qualification report missing; refusing dispatch.",
+                "dispatched_slots": 0,
+                "preflight": preflight,
+            },
+        )
     if worker_adapter is None:
         return (
             2,
             {
                 "status": "NO_WORKER_ADAPTER_CONFIGURED",
                 "error": (
-                    "Live local-Qwen worker execution is intentionally not wired for autonomous runs. "
-                    "Pass an explicit worker_adapter for deterministic test doubles or await owner approval."
+                    "No worker_adapter configured. Pass --use-local-qwen-adapter for an authorized "
+                    "local-Qwen run or inject a test double via worker_adapter."
                 ),
                 "dispatched_slots": 0,
                 "preflight": preflight,
             },
         )
 
+    v_ledger = verification_ledger if verification_ledger is not None else CandidateVerificationLedger()
     qwen_digest = str(preflight["qwen_provenance"].get("config_digest", ""))
     ledger = SlotLedger(ledger_path)
     planned = build_planned_slots(profile, model_config_digest=qwen_digest)
     ledger.preassign(planned)
 
     dispatched: list[str] = []
+    receipts_recorded = 0
     for slot in ledger.all_slots():
         if not ledger.can_dispatch(slot.slot_id):
             continue
@@ -228,6 +288,8 @@ def run_experiment(
             state = str(outcome.get("state", "COMPLETED"))
             metrics = outcome.get("metrics")
             notes = str(outcome.get("notes", ""))
+            if _record_outcome_receipt(v_ledger, outcome):
+                receipts_recorded += 1
             ledger.transition(slot.slot_id, state, notes=notes, metrics=metrics)
         except Exception as exc:
             ledger.transition(slot.slot_id, "FAILED", notes=f"worker_error: {exc}")
@@ -238,6 +300,7 @@ def run_experiment(
             "status": "COMPLETED",
             "experiment_id": profile.experiment_id,
             "dispatched_slots": len(dispatched),
+            "verification_receipts_recorded": receipts_recorded,
             "reconciliation": ledger.reconcile_for_resume(),
         },
     )
@@ -250,6 +313,9 @@ def resume_experiment(
     qwen_baseline_path: Path | str = DEFAULT_QWEN_BASELINE_PATH,
     authorize_live_inference: bool = False,
     worker_adapter: WorkerAdapter | None = None,
+    qualification_report: EvaluatorQualificationReport | None = None,
+    require_qualification: bool = False,
+    verification_ledger: CandidateVerificationLedger | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Resume an existing SlotLedger without ever re-dispatching LAUNCHED or COMPLETED slots."""
     preflight = _run_preflight_checks(profile, Path(qwen_baseline_path))
@@ -275,6 +341,27 @@ def resume_experiment(
                 "preflight": preflight,
             },
         )
+    if qualification_report is not None and qualification_report.status != "QUALIFIED":
+        return (
+            2,
+            {
+                "status": "EVALUATOR_QUALIFICATION_BLOCKED",
+                "error": "Evaluator qualification is BLOCKED; refusing to resume.",
+                "dispatched_slots": 0,
+                "qualification": qualification_report.to_dict(),
+                "preflight": preflight,
+            },
+        )
+    if require_qualification and qualification_report is None:
+        return (
+            2,
+            {
+                "status": "EVALUATOR_QUALIFICATION_REQUIRED",
+                "error": "Mandatory WP10 evaluator qualification report missing; refusing resume.",
+                "dispatched_slots": 0,
+                "preflight": preflight,
+            },
+        )
     if worker_adapter is None:
         return (
             2,
@@ -286,9 +373,11 @@ def resume_experiment(
             },
         )
 
+    v_ledger = verification_ledger if verification_ledger is not None else CandidateVerificationLedger()
     ledger = SlotLedger(ledger_path)
     before = ledger.reconcile_for_resume()
     dispatched: list[str] = []
+    receipts_recorded = 0
     for slot_id in before["dispatchable_pending"]:
         if not ledger.can_dispatch(slot_id):
             continue
@@ -302,6 +391,8 @@ def resume_experiment(
             state = str(outcome.get("state", "COMPLETED"))
             metrics = outcome.get("metrics")
             notes = str(outcome.get("notes", ""))
+            if _record_outcome_receipt(v_ledger, outcome):
+                receipts_recorded += 1
             ledger.transition(slot_id, state, notes=notes, metrics=metrics)
         except Exception as exc:
             ledger.transition(slot_id, "FAILED", notes=f"worker_error: {exc}")
@@ -312,6 +403,7 @@ def resume_experiment(
             "status": "RESUMED",
             "experiment_id": profile.experiment_id,
             "dispatched_slots": len(dispatched),
+            "verification_receipts_recorded": receipts_recorded,
             "skipped_launched_or_completed": (
                 len(before["blocked_launched_in_flight"]) + len(before["completed"])
             ),

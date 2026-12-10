@@ -88,6 +88,8 @@ def compute_candidate_digest(repo_root: Path | str) -> str:
 class TestVerificationReceipt:
     """Immutable receipt binding one test run to a concrete candidate digest."""
 
+    __test__ = False
+
     receipt_id: str
     candidate_digest: str
     source_snapshot_digest: str
@@ -124,26 +126,54 @@ class CandidateVerificationLedger:
     def record_receipt(self, receipt: TestVerificationReceipt) -> None:
         self._receipts.append(receipt)
 
-    def current_status(self, repo_root: Path | str) -> dict[str, Any]:
+    def current_status(
+        self,
+        repo_root: Path | str,
+        *,
+        evaluator_id: str | None = None,
+    ) -> dict[str, Any]:
         """Evaluate whether the live working tree has a matching independent PASS receipt.
 
-        A later edit (committed or uncommitted) changes ``current_candidate_digest``,
-        immediately invalidating current verification while preserving all prior
-        receipts in ``history``.
+        Enforces two strict invariants:
+        1. Evaluator identity scoping: when ``evaluator_id`` is provided, a PASS
+           from evaluator A can NEVER satisfy evaluator B.
+        2. Later independent FAIL supersession: a later independent FAIL receipt
+           supersedes an earlier PASS for the same ``(candidate_digest, evaluator_id)``
+           while preserving BOTH receipts verbatim in append-only ``history``.
         """
         current_digest = compute_candidate_digest(repo_root)
-        matching = [r for r in self._receipts if r.candidate_digest == current_digest]
-        independent_pass = [
-            r for r in matching if r.verification_kind == "independent_check" and r.passed
+        digest_matching = [r for r in self._receipts if r.candidate_digest == current_digest]
+        if evaluator_id is not None:
+            matching = [r for r in digest_matching if r.evaluator_id == evaluator_id]
+        else:
+            matching = digest_matching
+
+        independent_matching = [
+            r for r in matching if r.verification_kind == "independent_check"
         ]
-        reported_only = [
+        reported_pass = [
             r for r in matching if r.verification_kind == "reported_pass" and r.passed
         ]
-        if independent_pass:
-            status = "VERIFIED_INDEPENDENT"
-            verified = True
-        elif reported_only:
+        superseded_pass_ids: list[str] = []
+
+        if independent_matching:
+            latest_indep = independent_matching[-1]
+            if latest_indep.passed:
+                status = "VERIFIED_INDEPENDENT"
+                verified = True
+            else:
+                earlier_passes = [r.receipt_id for r in independent_matching[:-1] if r.passed]
+                if earlier_passes:
+                    superseded_pass_ids = earlier_passes
+                    status = "UNVERIFIED_SUPERSEDED_BY_FAIL"
+                else:
+                    status = "UNVERIFIED_INDEPENDENT_FAIL"
+                verified = False
+        elif reported_pass:
             status = "UNVERIFIED_REPORTED_PASS_ONLY"
+            verified = False
+        elif evaluator_id is not None and digest_matching:
+            status = "UNVERIFIED_EVALUATOR_MISMATCH"
             verified = False
         elif self._receipts:
             status = "UNVERIFIED_CANDIDATE_CHANGED"
@@ -155,8 +185,10 @@ class CandidateVerificationLedger:
         return {
             "status": status,
             "is_currently_verified": verified,
+            "evaluator_id": evaluator_id,
             "current_candidate_digest": current_digest,
             "matching_receipt_ids": [r.receipt_id for r in matching],
+            "superseded_pass_receipt_ids": superseded_pass_ids,
             "history_count": len(self._receipts),
             "history": [r.to_dict() for r in self._receipts],
         }
