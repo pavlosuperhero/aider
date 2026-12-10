@@ -252,7 +252,6 @@ def generate_seatbelt_profile(
             ports.append(ip)
     for port in ports:
         lines.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
-        lines.append(f'(allow network-outbound (remote ip "127.0.0.1:{port}"))')
 
     lines.append("")
     lines.append(";; Explicit read/write denials for contamination boundaries")

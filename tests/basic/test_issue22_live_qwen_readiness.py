@@ -1252,3 +1252,105 @@ def test_actual_http_request_capture_treatment_verification_and_three_verdicts(t
     finally:
         fake_server.shutdown()
         fake_server.server_close()
+
+
+def test_seatbelt_real_sandbox_exec_enforces_local_external_and_private_boundaries(tmp_path):
+    """Execute actual macOS sandbox-exec with generate_seatbelt_profile():
+    verify permitted local endpoint succeeds, external network is denied, and
+    cross-arm/private evaluator directories are unreadable."""
+    import shutil
+    import sys
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    from scripts.god_trials.isolation import generate_seatbelt_profile
+
+    if not shutil.which("sandbox-exec"):
+        pytest.skip("sandbox-exec unavailable on non-macOS host")
+
+    class _OkHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _OkHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        sibling = tmp_path / "sibling_arm"
+        sibling.mkdir()
+        (sibling / "secret.txt").write_text("cross-arm-secret", encoding="utf-8")
+        priv_eval = tmp_path / "private_eval"
+        priv_eval.mkdir()
+        (priv_eval / "eval.py").write_text("SECRET_EVAL = 1\n", encoding="utf-8")
+
+        sb_text = generate_seatbelt_profile(
+            ws,
+            private_evaluator_dirs=[priv_eval],
+            sibling_worktree_roots=[sibling],
+            allow_localhost_ports=[port],
+        )
+        assert '127.0.0.1:' not in sb_text
+        assert f'(allow network-outbound (remote ip "localhost:{port}"))' in sb_text
+        sb_path = tmp_path / "real.sb"
+        sb_path.write_text(sb_text, encoding="utf-8")
+
+        # 1. Permitted local endpoint succeeds (HTTP 200)
+        loc = subprocess.run(
+            [
+                "sandbox-exec",
+                "-f",
+                str(sb_path),
+                sys.executable,
+                "-c",
+                f"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:{port}/', timeout=3).status)",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert loc.returncode == 0, f"Localhost failed under Seatbelt: {loc.stderr}"
+        assert loc.stdout.strip() == "200"
+
+        # 2. External network access is denied
+        ext = subprocess.run(
+            [
+                "sandbox-exec",
+                "-f",
+                str(sb_path),
+                sys.executable,
+                "-c",
+                "import urllib.request; urllib.request.urlopen('https://example.com', timeout=3)",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert ext.returncode != 0
+
+        # 3. Cross-arm sibling and private evaluator directories are unreadable
+        for denied_file in (sibling / "secret.txt", priv_eval / "eval.py"):
+            rd = subprocess.run(
+                [
+                    "sandbox-exec",
+                    "-f",
+                    str(sb_path),
+                    sys.executable,
+                    "-c",
+                    f"open({str(denied_file)!r}).read()",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert rd.returncode != 0, f"Seatbelt failed to deny read of {denied_file}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
