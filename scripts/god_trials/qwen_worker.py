@@ -30,6 +30,12 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from .evaluators import EvaluationOutcome
+from .http_capture import (
+    SMOKE_INTERPRETATION_GUARD,
+    LocalHttpCaptureProxy,
+    verify_captured_http_requests,
+    write_captured_requests_jsonl,
+)
 from .isolation import build_scrubbed_snapshot, generate_seatbelt_profile
 from .ledger import SlotRecord
 from .metrics import (
@@ -69,6 +75,7 @@ class LocalQwenWorkerConfig:
     cloud_fallback_allowed: bool = False
     use_seatbelt: bool = True
     context_limit: int = 32768
+    capture_http_requests: bool = True
 
     def __post_init__(self) -> None:
         parsed = urlparse(self.endpoint_base_url)
@@ -929,7 +936,23 @@ class LocalQwenWorkerAdapter:
 
         qwen_port = urlparse(self.config.endpoint_base_url).port or 1234
         oracle_port = urlparse(self.config.oracle_base_url).port or 8742
+        timeout = float(
+            profile.resource_budget.get(
+                "max_wall_seconds_per_slot", self.config.timeout_seconds
+            )
+        )
+
+        capture_proxy: LocalHttpCaptureProxy | None = None
+        effective_endpoint = self.config.endpoint_base_url
+        if self.config.capture_http_requests:
+            capture_proxy = LocalHttpCaptureProxy(
+                self.config.endpoint_base_url, timeout_seconds=timeout
+            ).start()
+            effective_endpoint = capture_proxy.base_url
+
         allowed_ports = [qwen_port] + ([oracle_port] if arm.oracle else [])
+        if capture_proxy is not None and capture_proxy.port not in allowed_ports:
+            allowed_ports.append(capture_proxy.port)
 
         seatbelt_text = generate_seatbelt_profile(
             workspace_dir,
@@ -939,22 +962,38 @@ class LocalQwenWorkerAdapter:
         )
         seatbelt_path.write_text(seatbelt_text, encoding="utf-8")
 
-        timeout = float(
-            profile.resource_budget.get(
-                "max_wall_seconds_per_slot", self.config.timeout_seconds
+        effective_worker_cfg = (
+            LocalQwenWorkerConfig(
+                endpoint_base_url=effective_endpoint,
+                model_id=self.config.model_id,
+                source_repo_root=self.config.source_repo_root,
+                workspace_base_dir=self.config.workspace_base_dir,
+                runner_repo_root=self.config.runner_repo_root,
+                timeout_seconds=self.config.timeout_seconds,
+                concurrency=self.config.concurrency,
+                grace_cli_path=self.config.grace_cli_path,
+                oracle_base_url=self.config.oracle_base_url,
+                python_executable=self.config.python_executable,
+                cloud_fallback_allowed=self.config.cloud_fallback_allowed,
+                use_seatbelt=self.config.use_seatbelt,
+                context_limit=self.config.context_limit,
+                capture_http_requests=self.config.capture_http_requests,
             )
+            if capture_proxy is not None
+            else self.config
         )
+
         rcfg = resolve_runtime_config(profile)
         model_settings_path, model_metadata_path = prepare_model_config_files(
             isolated_home,
-            model_id=self.config.model_id,
+            model_id=effective_worker_cfg.model_id,
             edit_format=str(rcfg["edit_format"]),
             sampling=profile.sampling,
             seed=profile.seed,
-            context_limit=self.config.context_limit,
+            context_limit=effective_worker_cfg.context_limit,
         )
         cmd = build_aider_command(
-            config=self.config,
+            config=effective_worker_cfg,
             arm=arm,
             task_prompt=task_prompt,
             editable_files=editable_files,
@@ -968,44 +1007,70 @@ class LocalQwenWorkerAdapter:
         )
 
         env = build_sanitized_worker_env(
-            config=self.config,
+            config=effective_worker_cfg,
             profile=profile,
             isolated_home=isolated_home,
         )
 
-        # Verify the TRUE effective runtime configuration via aider.args parser
-        # and aider.models registration under the sanitized env & workspace BEFORE dispatch.
-        effective_cfg_receipt = verify_effective_runtime_config(
-            cmd=cmd,
-            env=env,
-            workspace_dir=workspace_dir,
-            arm=arm,
-            profile=profile,
-            grace_store_path=grace_store_path,
+        try:
+            # Verify the TRUE effective runtime configuration via aider.args parser
+            # and aider.models registration under the sanitized env & workspace BEFORE dispatch.
+            effective_cfg_receipt = verify_effective_runtime_config(
+                cmd=cmd,
+                env=env,
+                workspace_dir=workspace_dir,
+                arm=arm,
+                profile=profile,
+                grace_store_path=grace_store_path,
+            )
+            (slot_dir / "effective_runtime_config.json").write_text(
+                json.dumps(effective_cfg_receipt, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+            t0 = time.monotonic()
+            infra_error: str | None = None
+            try:
+                completed = self.subprocess_runner(cmd, workspace_dir, env, timeout)
+            except subprocess.TimeoutExpired as exc:
+                worker_wall = max(0.0, time.monotonic() - t0)
+                out_s = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+                err_s = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+                completed = subprocess.CompletedProcess(list(cmd), 124, stdout=out_s, stderr=err_s)
+                infra_error = f"WORKER_TIMEOUT: exceeded {timeout}s"
+            except Exception as exc:
+                worker_wall = max(0.0, time.monotonic() - t0)
+                completed = subprocess.CompletedProcess(list(cmd), 1, stdout="", stderr=str(exc))
+                infra_error = f"WORKER_SUBPROCESS_ERROR: {exc}"
+            else:
+                worker_wall = max(0.0, time.monotonic() - t0)
+                if completed.returncode != 0:
+                    infra_error = f"WORKER_NONZERO_EXIT: returncode={completed.returncode}"
+        finally:
+            captured_requests = (
+                capture_proxy.captured_requests if capture_proxy is not None else []
+            )
+            if capture_proxy is not None:
+                capture_proxy.stop()
+
+        # Persist captured HTTP requests and verify actual model-bound treatment delivery.
+        write_captured_requests_jsonl(slot_dir / "captured_http_requests.jsonl", captured_requests)
+        task_spec_map = profile.task_corpus.get("task_specs") or {}
+        task_spec = task_spec_map.get(slot.task_id) if isinstance(task_spec_map, Mapping) else {}
+        expected_evidence = (
+            task_spec.get("expected_treatment_evidence")
+            if isinstance(task_spec, Mapping)
+            else None
         )
-        (slot_dir / "effective_runtime_config.json").write_text(
-            json.dumps(effective_cfg_receipt, indent=2, sort_keys=True) + "\n",
+        treatment_verification = verify_captured_http_requests(
+            captured_requests,
+            arm=arm,
+            expected_evidence=expected_evidence,
+        )
+        (slot_dir / "treatment_delivery_verification.json").write_text(
+            json.dumps(treatment_verification, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-
-        t0 = time.monotonic()
-        infra_error: str | None = None
-        try:
-            completed = self.subprocess_runner(cmd, workspace_dir, env, timeout)
-        except subprocess.TimeoutExpired as exc:
-            worker_wall = max(0.0, time.monotonic() - t0)
-            out_s = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            err_s = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            completed = subprocess.CompletedProcess(list(cmd), 124, stdout=out_s, stderr=err_s)
-            infra_error = f"WORKER_TIMEOUT: exceeded {timeout}s"
-        except Exception as exc:
-            worker_wall = max(0.0, time.monotonic() - t0)
-            completed = subprocess.CompletedProcess(list(cmd), 1, stdout="", stderr=str(exc))
-            infra_error = f"WORKER_SUBPROCESS_ERROR: {exc}"
-        else:
-            worker_wall = max(0.0, time.monotonic() - t0)
-            if completed.returncode != 0:
-                infra_error = f"WORKER_NONZERO_EXIT: returncode={completed.returncode}"
 
         # Preserve full worker artifacts on disk.
         (slot_dir / "worker_stdout.txt").write_text(completed.stdout or "", encoding="utf-8")
@@ -1014,6 +1079,19 @@ class LocalQwenWorkerAdapter:
         (slot_dir / "candidate.patch").write_text(patch_text, encoding="utf-8")
 
         delivery_info = parse_trial_usage_and_delivery(completed.stdout or "", completed.stderr or "")
+        server_http_usage = treatment_verification["server_http_usage"]
+        # Prefer exact server-reported HTTP usage when present; keep missing server usage UNKNOWN
+        # and keep Aider telemetry / human estimates cleanly separated.
+        if server_http_usage["server_usage_source"] == "server_http_exact":
+            reported_input_tokens = server_http_usage["input_tokens"]
+            reported_output_tokens = server_http_usage["output_tokens"]
+        else:
+            reported_input_tokens = delivery_info["input_tokens"]
+            reported_output_tokens = delivery_info["output_tokens"]
+
+        infra_verdict = "PASS" if infra_error is None else "FAIL"
+        treatment_verdict = str(treatment_verification["treatment_delivery"])
+
         (slot_dir / "delivery_receipts.json").write_text(
             json.dumps(
                 {
@@ -1027,8 +1105,16 @@ class LocalQwenWorkerAdapter:
                     "seed": profile.seed,
                     "resource_budget": profile.resource_budget,
                     "effective_runtime_config_digest": effective_cfg_receipt["config_digest"],
+                    "infrastructure_correctness": infra_verdict,
+                    "treatment_delivery": treatment_verdict,
+                    "treatment_delivery_violations": treatment_verification["violations"],
+                    "captured_request_count": treatment_verification["captured_request_count"],
+                    "captured_request_hashes": treatment_verification["request_hashes"],
+                    "server_http_usage": server_http_usage,
+                    "aider_trial_usage": delivery_info,
                     "infra_failure": infra_error is not None,
                     "infra_error": infra_error,
+                    "smoke_interpretation_guard": SMOKE_INTERPRETATION_GUARD,
                     **delivery_info,
                 },
                 indent=2,
@@ -1076,6 +1162,13 @@ class LocalQwenWorkerAdapter:
                 "state": "FAILED",
                 "infra_failure": True,
                 "infra_error": infra_error,
+                "verdicts": {
+                    "infrastructure_correctness": infra_verdict,
+                    "treatment_delivery": treatment_verdict,
+                    "patch_acceptance": "NOT_EVALUATED",
+                },
+                "treatment_delivery_verification": treatment_verification,
+                "smoke_interpretation_guard": SMOKE_INTERPRETATION_GUARD,
                 "metrics": failed_metrics.to_dict(),
                 "candidate_digest": candidate_digest,
                 "workspace_dir": str(workspace_dir),
@@ -1151,8 +1244,8 @@ class LocalQwenWorkerAdapter:
                 ),
             ),
             resource_efficiency=ResourceEfficiencyMetrics(
-                input_tokens=delivery_info["input_tokens"],
-                output_tokens=delivery_info["output_tokens"],
+                input_tokens=reported_input_tokens,
+                output_tokens=reported_output_tokens,
                 thinking_tokens=delivery_info["thinking_tokens"],
                 wall_seconds=worker_wall,
                 verification_overhead_seconds=eval_wall,
@@ -1163,8 +1256,16 @@ class LocalQwenWorkerAdapter:
                 tariff_estimate_usd=UNKNOWN,
             ),
         )
+        patch_verdict = "ACCEPTED" if outcome.accepted else "REJECTED"
         return {
             "state": "COMPLETED" if completed.returncode == 0 else "FAILED",
+            "verdicts": {
+                "infrastructure_correctness": infra_verdict,
+                "treatment_delivery": treatment_verdict,
+                "patch_acceptance": patch_verdict,
+            },
+            "treatment_delivery_verification": treatment_verification,
+            "smoke_interpretation_guard": SMOKE_INTERPRETATION_GUARD,
             "metrics": slot_metrics.to_dict(),
             "verification_receipt": receipt.to_dict(),
             "candidate_digest": candidate_digest,
@@ -1173,5 +1274,8 @@ class LocalQwenWorkerAdapter:
             "grace_store_path": str(grace_store_path) if grace_store_path else None,
             "seatbelt_path": str(seatbelt_path),
             "command": cmd,
-            "notes": f"worker_rc={completed.returncode}; accepted={outcome.accepted}",
+            "notes": (
+                f"worker_rc={completed.returncode}; infra={infra_verdict}; "
+                f"treatment_delivery={treatment_verdict}; patch={patch_verdict}"
+            ),
         }

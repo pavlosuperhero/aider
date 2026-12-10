@@ -967,3 +967,239 @@ def test_execution_contract_usage_model_settings_seatbelt_profile_and_infra_abor
     assert slots_after[0].state == "FAILED"
     assert slots_after[0].metrics["correctness"]["final_acceptance"] is False
     assert all(s.state == "PENDING" for s in slots_after[1:])
+
+
+# ---------------------------------------------------------------------------
+# 10. Mandatory Smoke Acceptance: Actual HTTP Request Capture & 3-Way Verdicts
+# ---------------------------------------------------------------------------
+
+
+def test_actual_http_request_capture_treatment_verification_and_three_verdicts(tmp_path):
+    """Verify real local HTTP request/response capture via LocalHttpCaptureProxy:
+    - Expected GRACE record IDs & Oracle evidence verified in treatment arms, absent in controls.
+    - Missing expected evidence -> treatment_delivery == NOT_VERIFIED even when patch passes.
+    - Duplicate GRACE packets and unintended context injection detected.
+    - Raw server HTTP usage separated from Aider estimates; missing server usage stays UNKNOWN.
+    - Infrastructure correctness, treatment delivery, and patch acceptance reported separately."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from urllib.request import Request, urlopen
+
+    from scripts.god_trials.evaluators import EvaluationOutcome
+    from scripts.god_trials.http_capture import (
+        SMOKE_INTERPRETATION_GUARD,
+        build_captured_request_record,
+        verify_captured_http_requests,
+    )
+    from scripts.god_trials.ledger import SlotRecord
+
+    # 1. Start a local fake OpenAI-compatible HTTP server (0 live inference)
+    server_mode = {"omit_usage": False}
+
+    class _FakeQwenHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            _ = self.rfile.read(length)
+            body: dict = {
+                "id": "chatcmpl-offline-test",
+                "object": "chat.completion",
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                ],
+            }
+            if not server_mode["omit_usage"]:
+                body["usage"] = {
+                    "prompt_tokens": 777,
+                    "completion_tokens": 111,
+                    "total_tokens": 888,
+                    "prompt_tokens_details": {"cached_tokens": 250},
+                }
+            raw_bytes = json.dumps(body).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.end_headers()
+            self.wfile.write(raw_bytes)
+
+    fake_server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeQwenHandler)
+    fake_port = fake_server.server_address[1]
+    fake_thread = threading.Thread(target=fake_server.serve_forever, daemon=True)
+    fake_thread.start()
+
+    try:
+        repo_root = Path(__file__).resolve().parents[2]
+        smoke_path = repo_root / "scripts" / "god_trials" / "profiles" / "track_a_smoke.json"
+        src_repo = _init_git_repo(
+            tmp_path / "http_cap_repo",
+            {"aider/commands.py": "def format_output(x):\n    return x\n"},
+        )
+        src_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src_repo, text=True).strip()
+
+        raw = json.loads(smoke_path.read_text(encoding="utf-8"))
+        raw["worker_task_snapshot_rev"] = src_head
+        prof_path = tmp_path / "http_cap_smoke.json"
+        prof_path.write_text(json.dumps(raw), encoding="utf-8")
+        profile = load_profile(prof_path)
+
+        # Fake worker sends an actual HTTP POST /v1/chat/completions to env["OPENAI_API_BASE"] (the capture proxy!)
+        def http_sending_worker(cmd, cwd, env, timeout):
+            api_base = env["OPENAI_API_BASE"].rstrip("/")
+            messages = [{"role": "system", "content": "You are DAEDAL."}]
+            if "--oracle" in cmd:
+                messages.append({"role": "system", "content": "<oracle_evidence>Oracle catalog passage</oracle_evidence>"})
+            if "--grace" in cmd:
+                messages.append({"role": "user", "content": "<grace_memory>\n[F-032] cmd_test inject=False\n</grace_memory>"})
+            messages.append({"role": "user", "content": "Implement bound_command_output"})
+            req_bytes = json.dumps(
+                {
+                    "model": "openai/qwen/qwen3.6-35b-a3b",
+                    "messages": messages,
+                    "temperature": 0.0,
+                    "top_p": 1.0,
+                    "seed": 20260401,
+                    "max_tokens": 4096,
+                }
+            ).encode("utf-8")
+            req = Request(
+                f"{api_base}/chat/completions",
+                data=req_bytes,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req, timeout=10.0) as resp:
+                assert resp.status == 200
+            return subprocess.CompletedProcess(list(cmd), 0, stdout="ok", stderr="")
+
+        cfg = LocalQwenWorkerConfig(
+            endpoint_base_url=f"http://127.0.0.1:{fake_port}/v1",
+            model_id="qwen/qwen3.6-35b-a3b",
+            source_repo_root=str(src_repo),
+            runner_repo_root=str(repo_root),
+            workspace_base_dir=str(tmp_path / "ws_http"),
+            use_seatbelt=False,
+            capture_http_requests=True,
+        )
+        adapter = LocalQwenWorkerAdapter(
+            cfg,
+            subprocess_runner=http_sending_worker,
+            evaluator=lambda s, ws, p: EvaluationOutcome(task_id=s.task_id, accepted=True, notes="ok"),
+        )
+
+        # Run all 4 arms through the real LocalHttpCaptureProxy
+        for idx, arm in enumerate(profile.arms):
+            slot = SlotRecord(
+                experiment_id=profile.experiment_id,
+                slot_id=f"http-slot-{idx}-{arm.arm_id}",
+                task_id="track-a-smoke-task-01",
+                arm_id=arm.arm_id,
+                replicate_block=1,
+                source_snapshot_digest=src_head,
+                input_digest="sha256:in",
+                memory_packet_digest=profile.grace_bank_digest,
+                model_config_digest=profile.config_digest(),
+                expected_evaluator="track-a-smoke-deterministic-eval-v1",
+            )
+            res = adapter(slot, profile)
+            assert res["verdicts"]["infrastructure_correctness"] == "PASS"
+            assert res["verdicts"]["treatment_delivery"] == "VERIFIED"
+            assert res["verdicts"]["patch_acceptance"] == "ACCEPTED"
+            assert res["smoke_interpretation_guard"] == SMOKE_INTERPRETATION_GUARD
+
+            slot_dir = tmp_path / "ws_http" / slot.slot_id
+            cap_lines = (slot_dir / "captured_http_requests.jsonl").read_text(encoding="utf-8").splitlines()
+            assert len(cap_lines) == 1
+            ver = json.loads((slot_dir / "treatment_delivery_verification.json").read_text(encoding="utf-8"))
+            assert ver["treatment_delivery"] == "VERIFIED"
+            assert ver["server_http_usage"]["server_usage_source"] == "server_http_exact"
+            assert ver["server_http_usage"]["input_tokens"] == 777
+            assert ver["server_http_usage"]["output_tokens"] == 111
+            assert ver["server_http_usage"]["cached_prompt_tokens"] == 250
+            # Verify raw server usage is distinct from Aider's stdout telemetry (which was absent -> UNKNOWN)
+            rcpt = json.loads((slot_dir / "delivery_receipts.json").read_text(encoding="utf-8"))
+            assert rcpt["aider_trial_usage"]["usage_source"] == "UNKNOWN"
+            assert rcpt["server_http_usage"]["server_usage_source"] == "server_http_exact"
+            if arm.grace:
+                assert len(ver["grace_evidence_positions"]) >= 2
+            else:
+                assert ver["grace_evidence_positions"] == []
+            if arm.oracle:
+                assert len(ver["oracle_evidence_positions"]) >= 1
+            else:
+                assert ver["oracle_evidence_positions"] == []
+
+        # 2. Missing expected GRACE evidence -> NOT_VERIFIED even when patch passes!
+        def missing_grace_worker(cmd, cwd, env, timeout):
+            api_base = env["OPENAI_API_BASE"].rstrip("/")
+            req_bytes = json.dumps(
+                {
+                    "model": "openai/qwen/qwen3.6-35b-a3b",
+                    "messages": [{"role": "user", "content": "No GRACE packet injected here"}],
+                }
+            ).encode("utf-8")
+            with urlopen(Request(f"{api_base}/chat/completions", data=req_bytes, headers={"Content-Type": "application/json"}, method="POST"), timeout=10.0):
+                pass
+            return subprocess.CompletedProcess(list(cmd), 0, stdout="ok", stderr="")
+
+        server_mode["omit_usage"] = True
+        missing_adapter = LocalQwenWorkerAdapter(
+            cfg,
+            subprocess_runner=missing_grace_worker,
+            evaluator=lambda s, ws, p: EvaluationOutcome(task_id=s.task_id, accepted=True, notes="patch passes"),
+        )
+        grace_slot = SlotRecord(
+            experiment_id=profile.experiment_id,
+            slot_id="http-slot-missing-grace",
+            task_id="track-a-smoke-task-01",
+            arm_id="GRACE",
+            replicate_block=1,
+            source_snapshot_digest=src_head,
+            input_digest="sha256:in",
+            memory_packet_digest=profile.grace_bank_digest,
+            model_config_digest=profile.config_digest(),
+            expected_evaluator="track-a-smoke-deterministic-eval-v1",
+        )
+        res_missing = missing_adapter(grace_slot, profile)
+        assert res_missing["verdicts"]["infrastructure_correctness"] == "PASS"
+        assert res_missing["verdicts"]["patch_acceptance"] == "ACCEPTED"
+        assert res_missing["verdicts"]["treatment_delivery"] == "NOT_VERIFIED"
+        assert res_missing["treatment_delivery_verification"]["server_http_usage"]["server_usage_source"] == "UNKNOWN"
+        assert res_missing["treatment_delivery_verification"]["server_http_usage"]["input_tokens"] == "UNKNOWN"
+
+        # 3. Duplicate GRACE packets, control-arm leak, and unintended context injection
+        exp_ev = profile.task_corpus["task_specs"]["track-a-smoke-task-01"]["expected_treatment_evidence"]
+        dup_rec = build_captured_request_record(
+            request_index=0,
+            path="/v1/chat/completions",
+            request_payload={
+                "model": "qwen",
+                "messages": [
+                    {"role": "user", "content": "<grace_memory>[F-032]</grace_memory>\n<grace_memory>[F-032]</grace_memory>"}
+                ],
+            },
+            response_status=200,
+            response_payload={},
+        )
+        dup_ver = verify_captured_http_requests([dup_rec], arm=profile.arms[2], expected_evidence=exp_ev)
+        assert dup_ver["treatment_delivery"] == "NOT_VERIFIED"
+        assert any("DUPLICATE_GRACE_PACKET" in v for v in dup_ver["violations"])
+
+        leak_rec = build_captured_request_record(
+            request_index=0,
+            path="/v1/chat/completions",
+            request_payload={
+                "model": "qwen",
+                "messages": [{"role": "user", "content": "<grace_memory>[F-032]</grace_memory> <project_facts>leaked</project_facts>"}],
+            },
+            response_status=200,
+            response_payload={},
+        )
+        leak_ver = verify_captured_http_requests([leak_rec], arm=profile.arms[0], expected_evidence=exp_ev)
+        assert leak_ver["treatment_delivery"] == "NOT_VERIFIED"
+        assert any("UNEXPECTED_GRACE_IN_CONTROL_ARM" in v for v in leak_ver["violations"])
+        assert any("UNINTENDED_CONTEXT_INJECTION" in v for v in leak_ver["violations"])
+    finally:
+        fake_server.shutdown()
+        fake_server.server_close()

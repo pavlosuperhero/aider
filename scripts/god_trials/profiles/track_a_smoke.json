@@ -24,7 +24,25 @@
         "prompt": "In aider/commands.py, implement bound_command_output(output, limit=MAX_COMMAND_OUTPUT_CHARS) with MAX_COMMAND_OUTPUT_CHARS = 8000 so that None and strings with len(output) <= limit are returned unchanged, while oversized strings keep a head slice and tail slice separated by an explicit omission marker reporting omitted characters. Do not modify unrelated files.",
         "editable_files": [
           "aider/commands.py"
-        ]
+        ],
+        "expected_treatment_evidence": {
+          "expected_grace_envelope": "<grace_memory",
+          "expected_grace_record_ids": [
+            "F-032"
+          ],
+          "expected_oracle_markers": [
+            "Oracle"
+          ],
+          "forbidden_unintended_markers": [
+            "<project_facts",
+            "<local_callers",
+            "<caller_contract",
+            "<caller_audit",
+            "<read_range",
+            "<tdd_context"
+          ],
+          "smoke_interpretation_guard": "Four-slot smoke verifies infrastructure correctness, treatment delivery, and patch acceptance separately; do not infer token savings or component effectiveness from this four-slot smoke."
+        }
       }
     }
   },

@@ -2,14 +2,15 @@
   "algorithm": "sha256",
   "artifacts": {
     "docs/issue-22/QWEN_PROVENANCE_OBSERVED.json": "1261a091bea23bbf390b4f0dc33dfb1298fe725a821db649c518aaf57ad90b69",
-    "docs/issue-22/READINESS_REPORT.md": "f1aca61c40b7c378d918ed96a276a5ae529cd14106729402a776f6647658cc1f",
+    "docs/issue-22/READINESS_REPORT.md": "49300445cdb7f58c9f0cea71013330b37dc32eb46279b52932346b04f2309c6e",
     "scripts/god_trials/cli.py": "fbc2c04aa7e9f4e062e3af03e1acfc4629f02583b99e183c606871c87fdf6867",
     "scripts/god_trials/evaluators_track_a_smoke.py": "cada799c9cf610c265b5c357cc742ae3104f998b374875b7b6cc3a793fa20f56",
+    "scripts/god_trials/http_capture.py": "2f671ed450ab31358956c06635251a20ff0f137415690c7a5aed6e6ba3ef9109",
     "scripts/god_trials/isolation.py": "432f84764c170c578c01bd44d83dcca455f89808c60e188a8d36804f766b1b58",
     "scripts/god_trials/metrics.py": "7b8157dfd1e706c702b0ac6ee684b0c3d3c937d06e86133751106732aa532d35",
-    "scripts/god_trials/profiles/track_a_smoke.json": "c2353073dda7f1e616ab72c8c7c383c2857bd6f07c41d153d46a2ac5a5093bf1",
+    "scripts/god_trials/profiles/track_a_smoke.json": "f417d02eba150d6a8d14e43d29d0166e74f6d28c8fcc323ea548d5fd1e3d3397",
     "scripts/god_trials/profiles/track_g_local_context.json": "d42d554edc19cbda1928907ac156ccbcd4a08dd6df5ab36d1111afaeb42079cd",
-    "scripts/god_trials/qwen_worker.py": "0bcf75647a160e574da86ef610549272d1fb63ac0bbd1d1f09e3e613ec999aea",
+    "scripts/god_trials/qwen_worker.py": "58ba94120a90d7eecc728b3a02c49ff621fdabce084332c997ec631ad2b066e1",
     "scripts/god_trials/schema.py": "6bed3ff908fd58f9152ad8e665acec7dd8632a9a949d7907aaea1f429e204905",
     "scripts/god_trials/verification.py": "7bd009f1822c019d35ef7ba3b0d338cbe622e0dd578ebf441a860ebbad29e71f"
   },
