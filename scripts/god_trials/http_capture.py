@@ -23,7 +23,7 @@ import json
 from pathlib import Path
 import re
 import threading
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -136,6 +136,9 @@ class LocalHttpCaptureProxy:
         *,
         timeout_seconds: float = 300.0,
         max_generation_calls: int | None = None,
+        request_token_counter: Callable[[Mapping[str, Any]], int] | None = None,
+        max_input_tokens: int | None = None,
+        reserved_completion_tokens: int | None = None,
     ) -> None:
         parsed = urlparse(upstream_base_url)
         host = (parsed.hostname or "").lower()
@@ -148,6 +151,10 @@ class LocalHttpCaptureProxy:
         if max_generation_calls is not None and max_generation_calls < 1:
             raise ValueError("max_generation_calls must be positive")
         self.max_generation_calls = max_generation_calls
+        self.request_token_counter = request_token_counter
+        self.max_input_tokens = max_input_tokens
+        self.reserved_completion_tokens = reserved_completion_tokens
+        self.context_checks: list[dict[str, Any]] = []
         self.generation_calls_started = 0
         self.generation_calls_blocked = 0
         self._lock = threading.Lock()
@@ -198,6 +205,46 @@ class LocalHttpCaptureProxy:
                 content_len = int(self.headers.get("Content-Length", "0") or "0")
                 if content_len > 0:
                     body_bytes = self.rfile.read(content_len)
+
+                if method == "POST" and proxy.max_input_tokens is not None:
+                    try:
+                        if proxy.request_token_counter is None:
+                            raise ValueError("TOKENIZER_REQUIRED")
+                        payload = json.loads(body_bytes)
+                        if payload.get("max_tokens") != proxy.reserved_completion_tokens:
+                            raise ValueError("COMPLETION_RESERVATION_MISMATCH")
+                        if any(payload.get(k) for k in ("tools", "functions", "tool_choice")):
+                            raise ValueError("UNSUPPORTED_TEMPLATE_FIELDS")
+                        if any(
+                            not isinstance(m.get("content"), str)
+                            for m in payload.get("messages", [])
+                        ):
+                            raise ValueError("UNSUPPORTED_MESSAGE_CONTENT")
+                        count = proxy.request_token_counter(payload)
+                        if not isinstance(count, int) or count < 0:
+                            raise ValueError("INVALID_TOKEN_COUNT")
+                        if count > proxy.max_input_tokens:
+                            raise ValueError("INPUT_CONTEXT_LIMIT")
+                        with proxy._lock:
+                            proxy.context_checks.append({"input_tokens": count, "accepted": True})
+                    except Exception as exc:
+                        with proxy._lock:
+                            proxy.context_checks.append({"accepted": False, "error": str(exc)})
+                        raw = json.dumps(
+                            {
+                                "error": {
+                                    "message": str(exc),
+                                    "type": "invalid_request_error",
+                                    "code": "context_length_exceeded",
+                                }
+                            }
+                        ).encode()
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
 
                 # Reserve BEFORE forwarding, atomically: a timeout/error still consumes
                 # the call. A bounded diagnostic never retries an uncertain dispatch.

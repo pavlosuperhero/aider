@@ -1,0 +1,25 @@
+{
+  "case": "duration",
+  "selection_reason": "First caller-dependent task in preserved heldout corpus order; chosen for explicit consumer unit conversion, not prior arm success. Original task and smoke/hidden semantics unchanged.",
+  "task": "Update parse_duration to also accept values with an 'm' suffix, returning the unit its callers expect. Keep plain numbers working.",
+  "files_sha256": {
+    "api.py": "af718347216a86bbe783af04b6b95c7c5bf6803a46d96501d34ab53b5da621f2",
+    "consumer.py": "85578252ac56f873da053e6c7048f1262f8c192b08e2ac4b6b3b313e04443a4d",
+    "smoke.py": "9d2f980313d47d44d69d89022ad3d2fe1973e6e821ecac72872a4600024ce8a1"
+  },
+  "starter_commit": "ac4a3889d31b07f7fff5613d2146ec634d59de1a",
+  "original_hidden_command": [
+    "/Users/Pavlo_Fabuliak/Documents/Personal/aider/.venv/bin/python",
+    "-c",
+    "from consumer import timeout_ms\nassert timeout_ms('2m') == 120000\nassert timeout_ms('5') == 5000"
+  ],
+  "original_smoke_command": "/Users/Pavlo_Fabuliak/Documents/Personal/aider/.venv/bin/python smoke.py",
+  "editable_files": [
+    "api.py"
+  ],
+  "builtin_eligibility": true,
+  "caller_discovery_wall_seconds": 0.0013419580063782632,
+  "expected_caller": "consumer.py",
+  "expected_marker": "seconds * 1000",
+  "caller_context": "Read-only caller snapshot for this task. Check how the caller uses the return value before choosing the implementation.\nconsumer.py:2\n\ndef timeout_ms(raw):\n    seconds = parse_duration(raw)\n    return seconds * 1000"
+}

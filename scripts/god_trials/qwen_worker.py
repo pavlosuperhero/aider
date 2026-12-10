@@ -76,8 +76,12 @@ class LocalQwenWorkerConfig:
     use_seatbelt: bool = True
     context_limit: int = 32768
     capture_http_requests: bool = True
+    request_token_counter: Callable[[Mapping[str, Any]], int] | None = None
+    private_evaluator_dirs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not self.capture_http_requests:
+            raise ValueError("CAPPED_CAPTURE_PROXY_REQUIRED")
         parsed = urlparse(self.endpoint_base_url)
         host = (parsed.hostname or "").lower()
         if parsed.scheme not in ("http", "https") or host not in ALLOWED_LOCAL_HOSTS:
@@ -369,6 +373,8 @@ def prepare_model_config_files(
     top_p = float(sampling.get("top_p", 1.0))
     max_tokens = int(sampling.get("max_tokens", 4096))
     ctx_limit = int(context_limit)
+    if max_tokens <= 0 or max_tokens >= ctx_limit:
+        raise ValueError("INVALID_COMPLETION_RESERVATION")
 
     ms_path = Path(isolated_home).resolve() / "model_settings.yml"
     mm_path = Path(isolated_home).resolve() / "model_metadata.json"
@@ -389,18 +395,21 @@ def prepare_model_config_files(
     )
     ms_path.write_text(ms_yaml, encoding="utf-8")
 
-    mm_json = json.dumps(
-        {
-            model_arg: {
-                "max_input_tokens": ctx_limit,
-                "max_output_tokens": max_tokens,
-                "litellm_provider": "openai",
-                "mode": "chat",
-            }
-        },
-        indent=2,
-        sort_keys=True,
-    ) + "\n"
+    mm_json = (
+        json.dumps(
+            {
+                model_arg: {
+                    "max_input_tokens": ctx_limit - max_tokens,
+                    "max_output_tokens": max_tokens,
+                    "litellm_provider": "openai",
+                    "mode": "chat",
+                }
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
     mm_path.write_text(mm_json, encoding="utf-8")
 
     os.chmod(ms_path, 0o444)
@@ -742,8 +751,9 @@ def verify_effective_runtime_config(
             mismatches.append(
                 f"completion.max_output_tokens: expected {exp_max_tokens!r}, got {resolved_model.info.get('max_output_tokens')!r}"
             )
-        if not resolved_model.info.get("max_input_tokens"):
-            mismatches.append("completion.max_input_tokens must be configured via model_metadata_file")
+        expected_input = 32768 - exp_max_tokens
+        if resolved_model.info.get("max_input_tokens") != expected_input:
+            mismatches.append(f"completion.max_input_tokens: expected {expected_input}")
 
     if mismatches:
         raise ValueError(
@@ -979,11 +989,22 @@ class LocalQwenWorkerAdapter:
         effective_endpoint = self.config.endpoint_base_url
         if self.config.capture_http_requests:
             capture_proxy = LocalHttpCaptureProxy(
-                self.config.endpoint_base_url, timeout_seconds=timeout
+                self.config.endpoint_base_url,
+                timeout_seconds=timeout,
+                max_generation_calls=int(
+                    profile.resource_budget.get("max_model_calls_per_slot", 8)
+                ),
+                request_token_counter=self.config.request_token_counter
+                or count_loaded_qwen_request_tokens,
+                max_input_tokens=self.config.context_limit
+                - int(profile.sampling.get("max_tokens", 4096)),
+                reserved_completion_tokens=int(profile.sampling.get("max_tokens", 4096)),
             ).start()
             effective_endpoint = capture_proxy.base_url
 
-        allowed_ports = [qwen_port] + ([oracle_port] if arm.oracle else [])
+        allowed_ports = ([] if capture_proxy is not None else [qwen_port]) + (
+            [oracle_port] if arm.oracle else []
+        )
         if capture_proxy is not None and capture_proxy.port not in allowed_ports:
             allowed_ports.append(capture_proxy.port)
 
@@ -998,6 +1019,43 @@ class LocalQwenWorkerAdapter:
             writable_allowed_files=writable_files,
             allow_localhost_ports=allowed_ports,
         )
+        # Final denials must follow the broad runtime read allowance.
+        private_paths = [
+            Path(self.config.effective_runner_root) / "scripts/local_context_trial",
+            Path(self.config.effective_runner_root) / "tests",
+            Path(self.config.effective_runner_root) / "scripts/god_trials/__pycache__",
+            Path(self.config.effective_runner_root)
+            / "scripts/god_trials/evaluators_track_a_smoke.py",
+            *[Path(p) for p in self.config.private_evaluator_dirs],
+        ]
+        runner_root = Path(self.config.effective_runner_root)
+        private_paths.extend(runner_root / name for name in ("docs", "memory", "trial-results", ".git"))
+        common_git = subprocess.check_output(
+            ["git", "rev-parse", "--git-common-dir"], cwd=runner_root, text=True
+        ).strip()
+        private_paths.append((runner_root / common_git).resolve())
+        canonical_root = (runner_root / common_git).resolve().parent
+        private_paths.extend(canonical_root / name for name in (
+            "scripts/local_context_trial", "tests", "docs", "memory", "trial-results"
+        ))
+        worktrees = subprocess.check_output(
+            ["git", "worktree", "list", "--porcelain"], cwd=runner_root, text=True
+        )
+        private_paths.extend(
+            Path(line.removeprefix("worktree "))
+            for line in worktrees.splitlines() if line.startswith("worktree ")
+            and Path(line.removeprefix("worktree ")).resolve() not in (runner_root.resolve(), canonical_root)
+        )
+        private_paths.extend(
+            p for p in Path(self.config.workspace_base_dir).iterdir()
+            if p.resolve() != slot_dir.resolve()
+        )
+        for private_path in private_paths:
+            escaped = str(private_path.resolve()).replace('"', '\\"')
+            seatbelt_text += f'\n(deny file-read* file-write* (subpath "{escaped}"))\n'
+        for ancestor in workspace_dir.resolve().parents:
+            escaped = str(ancestor).replace('"', '\\"')
+            seatbelt_text += f'\n(allow file-read-metadata (literal "{escaped}"))\n'
         seatbelt_path.write_text(seatbelt_text, encoding="utf-8")
 
         effective_worker_cfg = (
@@ -1089,6 +1147,20 @@ class LocalQwenWorkerAdapter:
                 capture_proxy.captured_requests if capture_proxy is not None else []
             )
             if capture_proxy is not None:
+                (slot_dir / "proxy_safeguards.json").write_text(
+                    json.dumps(
+                        {
+                            "max_generation_calls": capture_proxy.max_generation_calls,
+                            "max_input_tokens": capture_proxy.max_input_tokens,
+                            "reserved_completion_tokens": capture_proxy.reserved_completion_tokens,
+                            "forwarded_generation_calls": capture_proxy.generation_calls_started,
+                            "blocked_generation_calls": capture_proxy.generation_calls_blocked,
+                            "context_checks": capture_proxy.context_checks,
+                        },
+                        indent=2,
+                    )
+                    + "\n"
+                )
                 capture_proxy.stop()
 
         # Persist captured HTTP requests and verify actual model-bound treatment delivery.
@@ -1320,3 +1392,34 @@ class LocalQwenWorkerAdapter:
                 f"treatment_delivery={treatment_verdict}; patch={patch_verdict}"
             ),
         }
+
+
+def count_loaded_qwen_request_tokens(payload: Mapping[str, Any]) -> int:
+    """Use the already-loaded local model's real template/tokenizer; never generate."""
+    sdk = (
+        Path.home()
+        / ".lmstudio/extensions/plugins/local/inject-time/node_modules/@lmstudio/sdk/dist/index.cjs"
+    )
+    if not sdk.is_file():
+        raise ValueError("LOCAL_TOKENIZER_SDK_UNAVAILABLE")
+    script = """
+const {LMStudioClient}=require(process.argv[1]);
+let raw='';process.stdin.on('data',d=>raw+=d);
+process.stdin.on('end',async()=>{try{
+ const p=JSON.parse(raw);const c=new LMStudioClient();
+ const loaded=await c.llm.listLoaded();
+ if(!loaded.some(m=>m.identifier===p.model))throw Error('MODEL_NOT_LOADED');
+ const m=await c.llm.model(p.model);
+ const text=await m.applyPromptTemplate(p.messages);
+ console.log(await m.countTokens(text));process.exit(0);
+}catch(e){console.error(String(e));process.exit(1)}});
+"""
+    result = subprocess.run(
+        ["node", "-e", script, str(sdk)],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return int(result.stdout.strip())
