@@ -494,13 +494,13 @@ def test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates(tmp_path, capsy
             assert receipts_json["grace_delivery_verified"] is False
 
         if arm_id in ("ORACLE", "GOD"):
-            assert "127.0.0.1:8742" in sb_text
+            assert 'remote ip "localhost:8742"' in sb_text
             assert receipts_json["oracle_delivery_verified"] is True
         else:
-            assert "127.0.0.1:8742" not in sb_text
+            assert 'remote ip "localhost:8742"' not in sb_text
             assert receipts_json["oracle_delivery_verified"] is False
 
-        assert "127.0.0.1:1234" in sb_text
+        assert 'remote ip "localhost:1234"' in sb_text
         assert slot.metrics["correctness"]["final_acceptance"] is True
 
     # Unknown tokens on BASELINE must be "UNKNOWN" (never 0); GOD parsed actual usage.
