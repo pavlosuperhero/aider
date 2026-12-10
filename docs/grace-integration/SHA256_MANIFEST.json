@@ -1,0 +1,14 @@
+{
+  "algorithm": "sha256",
+  "artifacts": {
+    "docs/grace-integration/ARCHITECTURE_REVIEW.md": "7eb6b374392ba1c0c55699eea49d0e420d40d10ad085427fd9f54d41be70f135",
+    "docs/grace-integration/BASELINE_REPORT.md": "bf0eb41bcf1ba1f665d27093610e006647c5169b43114803d9f3d42c15fb4318",
+    "docs/grace-integration/CARBON_REVIEW.md": "c85ffbb0c2c2208ffb949a78163fda757f56cb3d5b83815ff7c2b9e627adda95",
+    "docs/grace-integration/EXPERIMENT_REGISTRY.jsonl": "88d99929cd8fed033cdafb1c9937f2043d0233dd9c38583062991336ca249c6b",
+    "docs/grace-integration/INTEGRATION_TEST_REPORT.md": "bb9e03d619781af9a5e2aa54cf23ebb5d627b52d8acabbf89a5565467bcdeaa9",
+    "docs/grace-integration/PREFLIGHT_REPORT.md": "5355b0795428cf3da23a4fc686919693331f8835c49a777be8673a81e876bdae",
+    "docs/grace-integration/QWEN_BASELINE.json": "7dd8cd393212788d0570e5cfbcab5b511774f0630e5aaacd89451c9e615c715a",
+    "docs/grace-integration/STAGED_TRIAL_PROPOSAL.md": "f5ea1bf48f12bc403b1abb7343b931e5387ae55273c15c49fe2b8c410eaf1553",
+    "docs/grace-integration/TRIAL_MATRIX.json": "23fe57e1a64cc25b2d0d4cc4c27dd5626bf3f79fe043b3aca05f0376c4415ab0"
+  }
+}
