@@ -1,0 +1,17 @@
+{
+  "dispatched_slots": 2,
+  "experiment_id": "track-g1-builtin-duration-v1",
+  "qualification_status": "QUALIFIED",
+  "reconciliation": {
+    "blocked_launched_in_flight": [],
+    "completed": [
+      "track-g1-builtin-duration-v1__b01__duration__BASELINE",
+      "track-g1-builtin-duration-v1__b01__duration__CALLERS_BUILTIN"
+    ],
+    "dispatchable_pending": [],
+    "failed": [],
+    "unscorable": []
+  },
+  "status": "COMPLETED",
+  "verification_receipts_recorded": 2
+}

@@ -1,0 +1,29 @@
+{
+  "verdict": "G1_INCONCLUSIVE",
+  "experimental_worker_sessions": 2,
+  "actual_generation_calls": 2,
+  "slot_retries": 0,
+  "repairs": 0,
+  "cloud_generation_calls": 0,
+  "caller_delivery_verified": true,
+  "strict_acceptance_favors": "neither",
+  "observed_functional_checks_favor": "CALLERS_BUILTIN",
+  "intended_seeded_order": [
+    "CALLERS_BUILTIN",
+    "BASELINE"
+  ],
+  "actual_order": [
+    "BASELINE",
+    "CALLERS_BUILTIN"
+  ],
+  "protocol_deviations": [
+    "Ledger sorted slot identifiers instead of frozen seeded order",
+    "Historical task bootstrap .gitignore initialization omitted; runtime generated untracked file and strict scope rejected both"
+  ],
+  "limitations": [
+    "Single pair cannot establish general effectiveness",
+    "Missing cache and runtime discovery overhead measurements remain UNKNOWN",
+    "Framework model_calls telemetry says0 while actual capture proves1 perarm; raw server/capture data are authoritative"
+  ],
+  "next_step_proposed_only": "Offline reproduce original fixture bootstrap (including committed ignore policy) and test actual seeded dispatch ordering, then seek owner authorization for any new matched pair. No additional inference now."
+}

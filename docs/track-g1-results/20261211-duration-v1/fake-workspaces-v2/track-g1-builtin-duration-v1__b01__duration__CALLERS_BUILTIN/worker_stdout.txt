@@ -1,0 +1,37 @@
+Detected dumb terminal, disabling fancy input and pretty output.
+
+You can skip this check with --no-gitignore
+Added .aider* to .gitignore
+Trial model params: {"dropped_params": [], "extra_params": {"max_tokens": 8192, "seed": 20260401, "temperature": 0.0, "top_p": 1.0}, "max_tokens": 8192, "model": "openai/qwen/qwen3.6-35b-a3b", "provider": "openai", "reasoning_effort": null, "temperature": 0.0, "thinking_tokens": null}
+Trial config provenance: {"config_file": "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/fake-workspaces-v2/track-g1-builtin-duration-v1__b01__duration__CALLERS_BUILTIN/isolated_home/empty.aider.conf.yml", "default_model_settings": true, "model_metadata_files": ["/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/fake-workspaces-v2/track-g1-builtin-duration-v1__b01__duration__CALLERS_BUILTIN/isolated_home/model_metadata.json"], "model_settings_files": ["/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/fake-workspaces-v2/track-g1-builtin-duration-v1__b01__duration__CALLERS_BUILTIN/isolated_home/model_settings.yml"]}
+Aider v0.86.3.dev+less
+Model: openai/qwen/qwen3.6-35b-a3b with diff edit format
+Git repo: .git with 3 files
+Repo-map: using 1024 tokens, manual refresh
+Added api.py to the chat.
+
+Local caller evidence: COMPLETE_WITHIN_SCOPE (SELECTED) (pool=production; 
+searched=2/3; omitted_tests=1; files=1/1; max_files=3; sources=python_ast). 
+Definitions: api.py:parse_duration. Sources: consumer.py:2
+api.py
+```python
+<<<<<<< SEARCH
+def parse_duration(text):
+    return int(text)
+=======
+def parse_duration(text):
+    return int(text[:-1])*60 if text.endswith('m') else int(text)
+>>>>>>> REPLACE
+```
+
+Tokens: 1 sent, 1 received.
+Trial usage: editor prompt=1 completion=1 total=2
+Applied edit to api.py
+Trial proposal: {"audit_authorized": false, "audit_candidate_stable": null, 
+"audit_decision": "not_run", "audit_input_sha256": null, "audit_verdict": null, 
+"audited_candidate_sha256": null, "base_rev": 
+"5ad8350e35e6d6cc44370976614d889399244108", "candidate_sha256": 
+"95372f54bed1e3842d85bdaf0910531cde22b6d95a66bb454fd9e9a56453d20e", 
+"changed_paths": ["api.py"], "editor_call_ordinal": 1, "is_proposal": true, 
+"outcome": "applied", "post_audit_candidate_sha256": null, "proposal_ordinal": 
+1, "schema_version": 1}

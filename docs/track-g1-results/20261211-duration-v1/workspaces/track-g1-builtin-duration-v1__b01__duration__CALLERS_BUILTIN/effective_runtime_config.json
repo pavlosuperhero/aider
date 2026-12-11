@@ -1,0 +1,49 @@
+{
+  "config_digest": "sha256:ddd706326a36c05507ba1b79b81244d4a74b95663c6b5dda0180d6fd0c80d8b1",
+  "effective_config": {
+    "auto_add_file_mentions": false,
+    "auto_commits": false,
+    "auto_lint": false,
+    "auto_test": false,
+    "cache_keepalive_pings": 0,
+    "cache_prompts": false,
+    "detect_urls": false,
+    "dirty_commits": false,
+    "edit_format": "diff",
+    "effective_completion_params": {
+      "extra_params": {
+        "max_tokens": 8192,
+        "seed": 20260401,
+        "temperature": 0.0,
+        "top_p": 1.0
+      },
+      "max_input_tokens": 24576,
+      "max_output_tokens": 8192,
+      "model_name": "openai/qwen/qwen3.6-35b-a3b",
+      "use_temperature": 0.0
+    },
+    "env_home": "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/workspaces/track-g1-builtin-duration-v1__b01__duration__CALLERS_BUILTIN/isolated_home",
+    "env_xdg_config_home": "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/workspaces/track-g1-builtin-duration-v1__b01__duration__CALLERS_BUILTIN/isolated_home",
+    "facts": false,
+    "grace": false,
+    "grace_max_context_chars": 1800,
+    "grace_mode": "early",
+    "grace_store": null,
+    "leaked_aider_env_keys": [],
+    "local_callers": true,
+    "local_callers_audit": false,
+    "local_callers_backend": "builtin",
+    "local_callers_mode": "passive",
+    "local_callers_read_range": false,
+    "map_refresh": "manual",
+    "map_tokens": 1024,
+    "max_chat_history_tokens": 4096,
+    "max_reflections": 3,
+    "oracle": false,
+    "oracle_max_context_tokens": 4096,
+    "restore_chat_history": false,
+    "suggest_shell_commands": false,
+    "tdd": false
+  },
+  "verified": true
+}

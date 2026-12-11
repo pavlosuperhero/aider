@@ -1,0 +1,13 @@
+{
+  "max_generation_calls": 8,
+  "max_input_tokens": 24576,
+  "reserved_completion_tokens": 8192,
+  "forwarded_generation_calls": 1,
+  "blocked_generation_calls": 0,
+  "context_checks": [
+    {
+      "input_tokens": 2104,
+      "accepted": true
+    }
+  ]
+}

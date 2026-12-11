@@ -1,0 +1,8 @@
+diff --git a/api.py b/api.py
+index 99fe961..860ae11 100644
+--- a/api.py
++++ b/api.py
+@@ -1,2 +1,2 @@
+ def parse_duration(text):
+-    return int(text)
++    return int(text[:-1])*60 if text.endswith('m') else int(text)

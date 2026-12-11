@@ -1,0 +1,23 @@
+{
+  "blockers": [],
+  "daedal_runner_revision": "4d3efb891956c5500edb9a6eda602d387b2a3e8d",
+  "live_inference_calls": 0,
+  "profile_validation": {
+    "errors": [],
+    "valid": true,
+    "warnings": []
+  },
+  "qwen_profile_path": "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/MODEL_PROVENANCE.json",
+  "qwen_provenance": {
+    "config_digest": "3a950f1615b7db1642dca96a0481c1445ad0c8367871710bf21ecd22b57f407f",
+    "errors": [],
+    "live_inference_calls": 0,
+    "status": "DEFERRED_OWNER_APPROVAL",
+    "valid": true,
+    "warnings": []
+  },
+  "ready_for_authorized_run": true,
+  "status": "DEFERRED_OWNER_APPROVAL",
+  "unfrozen_pins": [],
+  "worker_task_snapshot_rev": "ac4a3889d31b07f7fff5613d2146ec634d59de1a"
+}

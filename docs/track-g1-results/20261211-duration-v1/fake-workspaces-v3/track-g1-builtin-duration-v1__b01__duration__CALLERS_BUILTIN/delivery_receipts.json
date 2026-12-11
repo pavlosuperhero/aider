@@ -1,0 +1,71 @@
+{
+  "aider_trial_usage": {
+    "audit_call_count": 0,
+    "cache_hit_tokens": "UNKNOWN",
+    "cache_usage_source": "UNKNOWN",
+    "cache_write_tokens": "UNKNOWN",
+    "editor_message_count": 0,
+    "grace_delivery_verified": false,
+    "input_tokens": "UNKNOWN",
+    "oracle_delivery_verified": false,
+    "output_tokens": "UNKNOWN",
+    "per_message_usage": [],
+    "thinking_tokens": "UNKNOWN",
+    "total_tokens": "UNKNOWN",
+    "usage_source": "UNKNOWN"
+  },
+  "allowed_localhost_ports": [
+    63603
+  ],
+  "arm_id": "CALLERS_BUILTIN",
+  "audit_call_count": 0,
+  "cache_hit_tokens": "UNKNOWN",
+  "cache_usage_source": "UNKNOWN",
+  "cache_write_tokens": "UNKNOWN",
+  "captured_request_count": 0,
+  "captured_request_hashes": [],
+  "editor_message_count": 0,
+  "effective_runtime_config_digest": "sha256:cdebc50463d30404147fc22c590492c7401a1170b50234942be3f2cf46c3cdd1",
+  "grace_delivery_verified": false,
+  "grace_enabled": false,
+  "grace_store_provisioned": null,
+  "infra_error": "WORKER_NONZERO_EXIT: returncode=1",
+  "infra_failure": true,
+  "infrastructure_correctness": "FAIL",
+  "input_tokens": "UNKNOWN",
+  "oracle_delivery_verified": false,
+  "oracle_enabled": false,
+  "output_tokens": "UNKNOWN",
+  "per_message_usage": [],
+  "resource_budget": {
+    "concurrency": 1,
+    "context_envelope_tokens": 32768,
+    "max_model_calls_per_slot": 8,
+    "max_reflections_per_slot": 3,
+    "max_total_wall_seconds": 1200,
+    "max_wall_seconds_per_slot": 600
+  },
+  "sampling": {
+    "max_tokens": 8192,
+    "temperature": 0.0,
+    "top_p": 1.0
+  },
+  "seed": 20260401,
+  "server_http_usage": {
+    "cached_prompt_tokens": "UNKNOWN",
+    "input_tokens": "UNKNOWN",
+    "output_tokens": "UNKNOWN",
+    "raw_usage_records": [],
+    "server_usage_source": "UNKNOWN",
+    "total_tokens": "UNKNOWN"
+  },
+  "slot_id": "track-g1-builtin-duration-v1__b01__duration__CALLERS_BUILTIN",
+  "smoke_interpretation_guard": "Four-slot smoke verifies infrastructure correctness, treatment delivery, and patch acceptance separately; do not infer token savings or component effectiveness from this four-slot smoke.",
+  "thinking_tokens": "UNKNOWN",
+  "total_tokens": "UNKNOWN",
+  "treatment_delivery": "NOT_VERIFIED",
+  "treatment_delivery_violations": [
+    "NO_HTTP_REQUESTS_CAPTURED"
+  ],
+  "usage_source": "UNKNOWN"
+}

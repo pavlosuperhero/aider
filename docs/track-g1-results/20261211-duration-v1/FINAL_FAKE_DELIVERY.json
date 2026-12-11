@@ -1,0 +1,68 @@
+{
+  "arms": [
+    {
+      "arm": "CALLERS_BUILTIN",
+      "caller_evidence_present": true,
+      "delivery_verified": true,
+      "finish_reasons": [
+        [
+          "stop"
+        ]
+      ],
+      "guards": {
+        "blocked_generation_calls": 0,
+        "context_checks": [
+          {
+            "accepted": true,
+            "input_tokens": 2155
+          }
+        ],
+        "forwarded_generation_calls": 1,
+        "max_generation_calls": 8,
+        "max_input_tokens": 24576,
+        "reserved_completion_tokens": 8192
+      },
+      "requests": 1,
+      "usage": [
+        {
+          "completion_tokens": 1,
+          "prompt_tokens": 1,
+          "total_tokens": 2
+        }
+      ]
+    },
+    {
+      "arm": "BASELINE",
+      "caller_evidence_present": false,
+      "delivery_verified": true,
+      "finish_reasons": [
+        [
+          "stop"
+        ]
+      ],
+      "guards": {
+        "blocked_generation_calls": 0,
+        "context_checks": [
+          {
+            "accepted": true,
+            "input_tokens": 2104
+          }
+        ],
+        "forwarded_generation_calls": 1,
+        "max_generation_calls": 8,
+        "max_input_tokens": 24576,
+        "reserved_completion_tokens": 8192
+      },
+      "requests": 1,
+      "usage": [
+        {
+          "completion_tokens": 1,
+          "prompt_tokens": 1,
+          "total_tokens": 2
+        }
+      ]
+    }
+  ],
+  "status": "PASS",
+  "zero_qwen_generations": true
+}

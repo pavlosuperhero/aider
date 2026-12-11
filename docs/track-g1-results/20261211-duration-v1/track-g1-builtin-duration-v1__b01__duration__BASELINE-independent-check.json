@@ -1,0 +1,18 @@
+{
+  "checks": [
+    {
+      "passed": true,
+      "returncode": 0,
+      "stderr": ""
+    },
+    {
+      "passed": false,
+      "returncode": 1,
+      "stderr": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n"
+    }
+  ],
+  "scope_violations": [
+    ".gitignore"
+  ],
+  "wall_seconds": 0.10653558299998167
+}

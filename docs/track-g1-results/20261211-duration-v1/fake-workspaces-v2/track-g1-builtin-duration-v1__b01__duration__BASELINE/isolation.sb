@@ -1,0 +1,48 @@
+(version 1)
+;; GOD Trial Harness macOS Seatbelt isolation profile (WP10)
+;; Generated deterministically; denies evaluators, sibling worktrees, memory/docs, brain, and skill roots.
+(allow default)
+
+;; Deny all outbound network by default (zero cloud fallback)
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:63253"))
+
+;; Explicit read/write denials for contamination boundaries
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/starter/memory"))
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/starter/docs"))
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/starter/trial-results"))
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/starter/.worktrees"))
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/.gemini/antigravity/brain"))
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/.gemini/config/skills"))
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/.gemini/antigravity/builtin/skills"))
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/.agents/skills"))
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/.claude/skills"))
+
+;; Explicit read-only allowances (pinned runner / isolated GRACE bank)
+(allow file-read* (subpath "/Users/Pavlo_Fabuliak/.codex/worktrees/track-g1/aider"))
+(deny file-write* (subpath "/Users/Pavlo_Fabuliak/.codex/worktrees/track-g1/aider"))
+(allow file-read* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/fake-workspaces-v2/track-g1-builtin-duration-v1__b01__duration__BASELINE/isolated_home"))
+(deny file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/fake-workspaces-v2/track-g1-builtin-duration-v1__b01__duration__BASELINE/isolated_home"))
+
+;; Explicit workspace allowance
+(allow file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/fake-workspaces-v2/track-g1-builtin-duration-v1__b01__duration__BASELINE/workspace"))
+
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/.codex/worktrees/track-g1/aider/scripts/local_context_trial"))
+
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/.codex/worktrees/track-g1/aider/tests"))
+
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/.codex/worktrees/track-g1/aider/scripts/god_trials/__pycache__"))
+
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/.codex/worktrees/track-g1/aider/scripts/god_trials/evaluators_track_a_smoke.py"))
+
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/TASK_SELECTION.json"))
+
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/EVALUATOR_QUALIFICATION.json"))
+
+(deny file-read* file-write* (subpath "/private/tmp/g1_trial.py"))
+
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/memory"))
+
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/docs"))
+
+(deny file-read* file-write* (subpath "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/fake-workspaces-v2/track-g1-builtin-duration-v1__b01__duration__CALLERS_BUILTIN"))

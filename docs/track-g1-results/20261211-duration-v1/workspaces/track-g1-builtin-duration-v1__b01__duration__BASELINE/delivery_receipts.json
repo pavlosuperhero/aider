@@ -1,0 +1,94 @@
+{
+  "aider_trial_usage": {
+    "audit_call_count": 0,
+    "cache_hit_tokens": "UNKNOWN",
+    "cache_usage_source": "UNKNOWN",
+    "cache_write_tokens": "UNKNOWN",
+    "editor_message_count": 1,
+    "grace_delivery_verified": false,
+    "input_tokens": 2104,
+    "oracle_delivery_verified": false,
+    "output_tokens": 2274,
+    "per_message_usage": [
+      {
+        "completion_tokens": 2274,
+        "prompt_tokens": 2104,
+        "role": "editor",
+        "total_tokens": 4378
+      }
+    ],
+    "thinking_tokens": "UNKNOWN",
+    "total_tokens": 4378,
+    "usage_source": "server_reported_exact"
+  },
+  "allowed_localhost_ports": [
+    50937
+  ],
+  "arm_id": "BASELINE",
+  "audit_call_count": 0,
+  "cache_hit_tokens": "UNKNOWN",
+  "cache_usage_source": "UNKNOWN",
+  "cache_write_tokens": "UNKNOWN",
+  "captured_request_count": 1,
+  "captured_request_hashes": [
+    "sha256:1247f234cdeae4b577a94c77836a401cfc94268ec861c85be626899de542ad76"
+  ],
+  "editor_message_count": 1,
+  "effective_runtime_config_digest": "sha256:42e5d653f9da58bb9bf627a669bb5ca1cfef6647b90da2cc9f86dc2b46b37dfd",
+  "grace_delivery_verified": false,
+  "grace_enabled": false,
+  "grace_store_provisioned": null,
+  "infra_error": null,
+  "infra_failure": false,
+  "infrastructure_correctness": "PASS",
+  "input_tokens": 2104,
+  "oracle_delivery_verified": false,
+  "oracle_enabled": false,
+  "output_tokens": 2274,
+  "per_message_usage": [
+    {
+      "completion_tokens": 2274,
+      "prompt_tokens": 2104,
+      "role": "editor",
+      "total_tokens": 4378
+    }
+  ],
+  "resource_budget": {
+    "concurrency": 1,
+    "context_envelope_tokens": 32768,
+    "max_model_calls_per_slot": 8,
+    "max_reflections_per_slot": 3,
+    "max_total_wall_seconds": 1200,
+    "max_wall_seconds_per_slot": 600
+  },
+  "sampling": {
+    "max_tokens": 8192,
+    "temperature": 0.0,
+    "top_p": 1.0
+  },
+  "seed": 20260401,
+  "server_http_usage": {
+    "cached_prompt_tokens": "UNKNOWN",
+    "input_tokens": 2104,
+    "output_tokens": 2274,
+    "raw_usage_records": [
+      {
+        "completion_tokens": 2274,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2015
+        },
+        "prompt_tokens": 2104,
+        "total_tokens": 4378
+      }
+    ],
+    "server_usage_source": "server_http_exact",
+    "total_tokens": 4378
+  },
+  "slot_id": "track-g1-builtin-duration-v1__b01__duration__BASELINE",
+  "smoke_interpretation_guard": "Four-slot smoke verifies infrastructure correctness, treatment delivery, and patch acceptance separately; do not infer token savings or component effectiveness from this four-slot smoke.",
+  "thinking_tokens": "UNKNOWN",
+  "total_tokens": 4378,
+  "treatment_delivery": "VERIFIED",
+  "treatment_delivery_violations": [],
+  "usage_source": "server_reported_exact"
+}

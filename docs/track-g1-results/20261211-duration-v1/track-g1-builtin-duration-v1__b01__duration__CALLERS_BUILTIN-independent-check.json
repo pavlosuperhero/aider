@@ -1,0 +1,18 @@
+{
+  "checks": [
+    {
+      "passed": true,
+      "returncode": 0,
+      "stderr": ""
+    },
+    {
+      "passed": true,
+      "returncode": 0,
+      "stderr": ""
+    }
+  ],
+  "scope_violations": [
+    ".gitignore"
+  ],
+  "wall_seconds": 0.08323604199995316
+}

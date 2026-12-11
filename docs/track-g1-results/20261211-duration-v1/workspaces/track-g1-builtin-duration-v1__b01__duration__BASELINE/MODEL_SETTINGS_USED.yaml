@@ -1,0 +1,8 @@
+- name: openai/qwen/qwen3.6-35b-a3b
+  edit_format: diff
+  use_temperature: 0.0
+  extra_params:
+    temperature: 0.0
+    top_p: 1.0
+    seed: 20260401
+    max_tokens: 8192

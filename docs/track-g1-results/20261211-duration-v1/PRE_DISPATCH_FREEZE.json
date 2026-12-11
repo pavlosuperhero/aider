@@ -1,0 +1,157 @@
+{
+  "controller_sha256": "c018c30159d2250c3a21f8d39798c6fb7511ec808060e075a9f6aece107c2639",
+  "experimental_slots_dispatched": 0,
+  "frozen_at": "2026-12-11T09:27:27.945573+00:00",
+  "max_experimental_slots": 2,
+  "merged_main": "f4a73c79995a48e135e3f43a79e8deddb9eb2af5",
+  "profile": {
+    "arms": [
+      {
+        "arm_id": "CALLERS_BUILTIN",
+        "caller_audit": false,
+        "description": "Builtin passive caller evidence only",
+        "extra_flags": [
+          "--no-oracle",
+          "--no-grace",
+          "--no-facts",
+          "--local-callers",
+          "--local-callers-mode",
+          "passive",
+          "--no-local-callers-read-range",
+          "--no-local-callers-audit",
+          "--no-tdd"
+        ],
+        "grace": false,
+        "grace_mode": "off",
+        "is_baseline": false,
+        "is_factorial_combination": false,
+        "legacy_facts": false,
+        "local_callers": true,
+        "local_callers_backend": "builtin",
+        "local_callers_mode": "passive",
+        "oracle": false,
+        "read_range": false,
+        "research_only": false,
+        "tdd": false
+      },
+      {
+        "arm_id": "BASELINE",
+        "caller_audit": false,
+        "description": "DAEDAL baseline (--no-oracle --no-grace; all unrelated experimental components explicitly disabled)",
+        "extra_flags": [
+          "--no-oracle",
+          "--no-grace",
+          "--no-facts",
+          "--no-local-callers",
+          "--local-callers-mode",
+          "passive",
+          "--no-local-callers-read-range",
+          "--no-local-callers-audit",
+          "--no-tdd"
+        ],
+        "grace": false,
+        "grace_mode": "off",
+        "is_baseline": true,
+        "is_factorial_combination": false,
+        "legacy_facts": false,
+        "local_callers": false,
+        "local_callers_backend": "none",
+        "local_callers_mode": "passive",
+        "oracle": false,
+        "read_range": false,
+        "research_only": false,
+        "tdd": false
+      }
+    ],
+    "daedal_revision": "4d3efb891956c5500edb9a6eda602d387b2a3e8d",
+    "daedal_runner_revision": "4d3efb891956c5500edb9a6eda602d387b2a3e8d",
+    "evaluator": {
+      "deterministic": true,
+      "evaluator_id": "heldout-duration-original-v1",
+      "offline": true,
+      "require_qualification": true,
+      "version": "1"
+    },
+    "experiment_id": "track-g1-builtin-duration-v1",
+    "grace_bank_digest": "sha256:unused",
+    "grace_revision": "v0.2.0@1e3dd9a63a8f5e45c056219710f1855f447afbd9",
+    "isolation_policy": {
+      "cloud_fallback_allowed": false,
+      "scrubbed_single_commit_snapshot": true,
+      "seatbelt_profile_required": true,
+      "strip_inherited_config_and_env": true
+    },
+    "model_profile": "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1/MODEL_PROVENANCE.json",
+    "notes": "Track G.1 fixed paired duration task; no general component effectiveness inference.",
+    "oracle_index": "oracle-local-catalog-276docs",
+    "oracle_revision": "832d503e5e59eb0d325eaf06ac3c37fe65b703d5",
+    "output_dir": "/Users/Pavlo_Fabuliak/Documents/Personal/aider/trial-results/track-g1-builtin-duration-20261210-v1",
+    "replicate_blocks": 1,
+    "research_question": "Verify end-to-end plumbing, delivery receipts, and three-tier accounting across BASELINE, ORACLE, GRACE, and GOD on local Qwen (not statistical proof of utility).",
+    "resource_budget": {
+      "concurrency": 1,
+      "context_envelope_tokens": 32768,
+      "max_model_calls_per_slot": 8,
+      "max_reflections_per_slot": 3,
+      "max_total_wall_seconds": 1200,
+      "max_wall_seconds_per_slot": 600
+    },
+    "resume_policy": {
+      "durable_slot_ledger": true,
+      "forbid_redispatch_launched_or_completed": true
+    },
+    "runtime_config": {
+      "auto_add_file_mentions": false,
+      "auto_commits": false,
+      "auto_lint": false,
+      "auto_test": false,
+      "cache_keepalive_pings": 0,
+      "cache_prompts": false,
+      "detect_urls": false,
+      "dirty_commits": false,
+      "edit_format": "diff",
+      "grace_max_context_chars": 1800,
+      "map_refresh": "manual",
+      "map_tokens": 1024,
+      "max_chat_history_tokens": 4096,
+      "max_reflections": 3,
+      "oracle_max_context_tokens": 4096,
+      "restore_chat_history": false,
+      "suggest_shell_commands": false
+    },
+    "sampling": {
+      "max_tokens": 8192,
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "seed": 20260401,
+    "status": "PLAN_ONLY",
+    "strata": [
+      "caller_unit_conversion"
+    ],
+    "task_corpus": {
+      "planned_task_count": 1,
+      "task_ids": [
+        "duration"
+      ],
+      "task_specs": {
+        "duration": {
+          "editable_files": [
+            "api.py"
+          ],
+          "expected_treatment_evidence": {},
+          "prompt": "Update parse_duration to also accept values with an 'm' suffix, returning the unit its callers expect. Keep plain numbers working."
+        }
+      }
+    },
+    "title": "One matched duration pair",
+    "track": "G",
+    "worker_task_snapshot_rev": "ac4a3889d31b07f7fff5613d2146ec634d59de1a"
+  },
+  "review": "independent agent approved final scoped integration",
+  "runner_head": "4d3efb891956c5500edb9a6eda602d387b2a3e8d",
+  "source_hashes": {
+    "scripts/god_trials/http_capture.py": "b3429b9bd35993e8a2f6d8d53a881454b1932cd3b589e660afcae6e48df1c9fa",
+    "scripts/god_trials/qwen_worker.py": "6f7d607d0c981424bd6b7a2011c12ecf260b9ed03868601c085191e7f6d39fb6"
+  }
+}

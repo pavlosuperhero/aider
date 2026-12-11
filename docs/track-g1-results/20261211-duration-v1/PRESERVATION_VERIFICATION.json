@@ -1,0 +1,20 @@
+{
+  "canonical_memory_unchanged": true,
+  "historical_evidence": [
+    {
+      "run": "god-track-a-smoke-v1-live-309baa7f",
+      "verified_artifacts": 39,
+      "mismatches": 0
+    },
+    {
+      "run": "god-track-a-smoke-v1-remediation-d2563d4d",
+      "verified_artifacts": 22,
+      "mismatches": 0
+    },
+    {
+      "run": "god-output-budget-diagnostic-20261210-v1",
+      "verified_artifacts": 79,
+      "mismatches": 0
+    }
+  ]
+}

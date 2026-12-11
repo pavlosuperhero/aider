@@ -1,0 +1,28 @@
+{
+  "arm_id": "BASELINE",
+  "captured_request_count": 1,
+  "duplicate_grace_requests": [],
+  "grace_evidence_positions": [],
+  "oracle_evidence_positions": [],
+  "request_hashes": [
+    "sha256:7be03e9c5f295e21cd5ee0d42605c37d1a054ddd0530c8a616d6e40df7017e8d"
+  ],
+  "server_http_usage": {
+    "cached_prompt_tokens": "UNKNOWN",
+    "input_tokens": 1,
+    "output_tokens": 1,
+    "raw_usage_records": [
+      {
+        "completion_tokens": 1,
+        "prompt_tokens": 1,
+        "total_tokens": 2
+      }
+    ],
+    "server_usage_source": "server_http_exact",
+    "total_tokens": 2
+  },
+  "smoke_interpretation_guard": "Four-slot smoke verifies infrastructure correctness, treatment delivery, and patch acceptance separately; do not infer token savings or component effectiveness from this four-slot smoke.",
+  "treatment_delivery": "VERIFIED",
+  "unintended_context_hits": [],
+  "violations": []
+}

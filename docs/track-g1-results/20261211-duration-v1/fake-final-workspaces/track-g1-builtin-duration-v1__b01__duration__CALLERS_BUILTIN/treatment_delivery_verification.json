@@ -1,0 +1,28 @@
+{
+  "arm_id": "CALLERS_BUILTIN",
+  "captured_request_count": 1,
+  "duplicate_grace_requests": [],
+  "grace_evidence_positions": [],
+  "oracle_evidence_positions": [],
+  "request_hashes": [
+    "sha256:8a47d3668631113b905203b10aca316e7420fb4fdf1058015b3101d35ac410f3"
+  ],
+  "server_http_usage": {
+    "cached_prompt_tokens": "UNKNOWN",
+    "input_tokens": 1,
+    "output_tokens": 1,
+    "raw_usage_records": [
+      {
+        "completion_tokens": 1,
+        "prompt_tokens": 1,
+        "total_tokens": 2
+      }
+    ],
+    "server_usage_source": "server_http_exact",
+    "total_tokens": 2
+  },
+  "smoke_interpretation_guard": "Four-slot smoke verifies infrastructure correctness, treatment delivery, and patch acceptance separately; do not infer token savings or component effectiveness from this four-slot smoke.",
+  "treatment_delivery": "VERIFIED",
+  "unintended_context_hits": [],
+  "violations": []
+}
