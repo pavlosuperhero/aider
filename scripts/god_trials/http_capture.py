@@ -23,7 +23,7 @@ import json
 from pathlib import Path
 import re
 import threading
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -117,13 +117,29 @@ def build_captured_request_record(
         "message_count": len(messages_summary),
         "messages": messages_summary,
         "raw_response_usage": raw_usage,
+        "raw_request_payload": json.loads(canonical_req),
+        "raw_response_payload": json.loads(json.dumps(response_payload)),
+        "finish_reasons": [
+            choice.get("finish_reason")
+            for choice in (response_payload or {}).get("choices", [])
+            if isinstance(choice, Mapping)
+        ],
     }
 
 
 class LocalHttpCaptureProxy:
     """Thread-safe local-only OpenAI-compatible HTTP capture proxy."""
 
-    def __init__(self, upstream_base_url: str, *, timeout_seconds: float = 300.0) -> None:
+    def __init__(
+        self,
+        upstream_base_url: str,
+        *,
+        timeout_seconds: float = 300.0,
+        max_generation_calls: int | None = None,
+        request_token_counter: Callable[[Mapping[str, Any]], int] | None = None,
+        max_input_tokens: int | None = None,
+        reserved_completion_tokens: int | None = None,
+    ) -> None:
         parsed = urlparse(upstream_base_url)
         host = (parsed.hostname or "").lower()
         if parsed.scheme not in ("http", "https") or host not in _ALLOWED_LOCAL_HOSTS:
@@ -132,6 +148,15 @@ class LocalHttpCaptureProxy:
             )
         self.upstream_base_url = upstream_base_url.rstrip("/")
         self.timeout_seconds = float(timeout_seconds)
+        if max_generation_calls is not None and max_generation_calls < 1:
+            raise ValueError("max_generation_calls must be positive")
+        self.max_generation_calls = max_generation_calls
+        self.request_token_counter = request_token_counter
+        self.max_input_tokens = max_input_tokens
+        self.reserved_completion_tokens = reserved_completion_tokens
+        self.context_checks: list[dict[str, Any]] = []
+        self.generation_calls_started = 0
+        self.generation_calls_blocked = 0
         self._lock = threading.Lock()
         self._captured: list[dict[str, Any]] = []
         self._server: ThreadingHTTPServer | None = None
@@ -181,6 +206,67 @@ class LocalHttpCaptureProxy:
                 if content_len > 0:
                     body_bytes = self.rfile.read(content_len)
 
+                if method == "POST" and proxy.max_input_tokens is not None:
+                    try:
+                        if proxy.request_token_counter is None:
+                            raise ValueError("TOKENIZER_REQUIRED")
+                        payload = json.loads(body_bytes)
+                        if payload.get("max_tokens") != proxy.reserved_completion_tokens:
+                            raise ValueError("COMPLETION_RESERVATION_MISMATCH")
+                        if any(payload.get(k) for k in ("tools", "functions", "tool_choice")):
+                            raise ValueError("UNSUPPORTED_TEMPLATE_FIELDS")
+                        if any(
+                            not isinstance(m.get("content"), str)
+                            for m in payload.get("messages", [])
+                        ):
+                            raise ValueError("UNSUPPORTED_MESSAGE_CONTENT")
+                        count = proxy.request_token_counter(payload)
+                        if not isinstance(count, int) or count < 0:
+                            raise ValueError("INVALID_TOKEN_COUNT")
+                        if count > proxy.max_input_tokens:
+                            raise ValueError("INPUT_CONTEXT_LIMIT")
+                        with proxy._lock:
+                            proxy.context_checks.append({"input_tokens": count, "accepted": True})
+                    except Exception as exc:
+                        with proxy._lock:
+                            proxy.context_checks.append({"accepted": False, "error": str(exc)})
+                        raw = json.dumps(
+                            {
+                                "error": {
+                                    "message": str(exc),
+                                    "type": "invalid_request_error",
+                                    "code": "context_length_exceeded",
+                                }
+                            }
+                        ).encode()
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+
+                # Reserve BEFORE forwarding, atomically: a timeout/error still consumes
+                # the call. A bounded diagnostic never retries an uncertain dispatch.
+                if method == "POST" and proxy.max_generation_calls is not None:
+                    with proxy._lock:
+                        allowed = (
+                            req_path == "/v1/chat/completions"
+                            and proxy.generation_calls_started < proxy.max_generation_calls
+                        )
+                        if allowed:
+                            proxy.generation_calls_started += 1
+                        else:
+                            proxy.generation_calls_blocked += 1
+                    if not allowed:
+                        payload = b'{"error":"GENERATION_CALL_LIMIT"}'
+                        self.send_response(429)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+
                 fwd_headers = {}
                 for h_name in ("Content-Type", "Authorization", "Accept"):
                     val = self.headers.get(h_name)
@@ -218,6 +304,11 @@ class LocalHttpCaptureProxy:
                             request_payload=req_json,
                             response_status=resp_status,
                             response_payload=resp_json if isinstance(resp_json, Mapping) else None,
+                        )
+                        record["raw_request_body"] = body_bytes.decode("utf-8", errors="replace")
+                        record["raw_response_body"] = resp_bytes.decode("utf-8", errors="replace")
+                        record["response_sha256"] = (
+                            f"sha256:{hashlib.sha256(resp_bytes).hexdigest()}"
                         )
                         proxy._record(record)
 

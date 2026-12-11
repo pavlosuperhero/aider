@@ -1,0 +1,67 @@
+{
+  "evaluator_digest": "ae649dc17baac7dde7083f177d95984414ff151d4999222ec14dd85efe0333dc",
+  "evaluator_id": "heldout-duration-original-v1",
+  "flaky_or_inconsistent": false,
+  "reasons": [],
+  "runs": [
+    {
+      "actual_accept": true,
+      "expected_accept": true,
+      "kind": "reference_accept",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 0
+    },
+    {
+      "actual_accept": true,
+      "expected_accept": true,
+      "kind": "reference_accept",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 1
+    },
+    {
+      "actual_accept": true,
+      "expected_accept": true,
+      "kind": "reference_accept",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 2
+    },
+    {
+      "actual_accept": false,
+      "expected_accept": false,
+      "kind": "starter_reject",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 0
+    },
+    {
+      "actual_accept": false,
+      "expected_accept": false,
+      "kind": "starter_reject",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 1
+    },
+    {
+      "actual_accept": false,
+      "expected_accept": false,
+      "kind": "starter_reject",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 2
+    },
+    {
+      "actual_accept": false,
+      "expected_accept": false,
+      "kind": "mutant_reject",
+      "notes": "",
+      "passed_qualification": true,
+      "run_index": 0
+    }
+  ],
+  "snapshot_digest": "ac4a3889d31b07f7fff5613d2146ec634d59de1a",
+  "status": "QUALIFIED",
+  "task_id": "duration"
+}

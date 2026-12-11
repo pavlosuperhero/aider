@@ -1,0 +1,27 @@
+{
+  "observed_at": "2026-12-11T09:24:34.355Z",
+  "model": {
+    "type": "llm",
+    "modelKey": "qwen/qwen3.6-35b-a3b",
+    "format": "gguf",
+    "displayName": "Qwen3.6 35B A3B",
+    "path": "qwen/qwen3.6-35b-a3b",
+    "sizeBytes": 22069769172,
+    "paramsString": "35B-A3B",
+    "architecture": "qwen35moe",
+    "quantization": {
+      "name": "Q4_K_M",
+      "bits": 4
+    },
+    "identifier": "qwen/qwen3.6-35b-a3b",
+    "instanceReference": "0IufOv1iwCYFe30e8pOY9COv",
+    "vision": true,
+    "trainedForToolUse": true,
+    "maxContextLength": 262144,
+    "contextLength": 262144
+  },
+  "context": 262144,
+  "generation_prefix": "generate.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+  "thinking_enabled": true,
+  "generation_calls": 0
+}

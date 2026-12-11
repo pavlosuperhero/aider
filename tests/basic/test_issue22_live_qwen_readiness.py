@@ -494,13 +494,13 @@ def test_real_cli_run_end_to_end_four_arms_and_fail_closed_gates(tmp_path, capsy
             assert receipts_json["grace_delivery_verified"] is False
 
         if arm_id in ("ORACLE", "GOD"):
-            assert "127.0.0.1:8742" in sb_text
+            assert 'remote ip "localhost:8742"' in sb_text
             assert receipts_json["oracle_delivery_verified"] is True
         else:
-            assert "127.0.0.1:8742" not in sb_text
+            assert 'remote ip "localhost:8742"' not in sb_text
             assert receipts_json["oracle_delivery_verified"] is False
 
-        assert "127.0.0.1:1234" in sb_text
+        assert 'remote ip "localhost:1234"' not in sb_text
         assert slot.metrics["correctness"]["final_acceptance"] is True
 
     # Unknown tokens on BASELINE must be "UNKNOWN" (never 0); GOD parsed actual usage.
@@ -898,7 +898,7 @@ def test_execution_contract_usage_model_settings_seatbelt_profile_and_infra_abor
     assert ecp["extra_params"]["top_p"] == 1.0
     assert ecp["extra_params"]["seed"] == 20260401
     assert ecp["extra_params"]["max_tokens"] == 4096
-    assert ecp["max_input_tokens"] == 32768
+    assert ecp["max_input_tokens"] == 32768 - 4096
     assert ecp["max_output_tokens"] == 4096
 
     # 3. Fail-closed when required sandbox-exec is unavailable
@@ -1094,6 +1094,7 @@ def test_actual_http_request_capture_treatment_verification_and_three_verdicts(t
             runner_repo_root=str(repo_root),
             workspace_base_dir=str(tmp_path / "ws_http"),
             use_seatbelt=False,
+            request_token_counter=lambda payload: 100,
             capture_http_requests=True,
         )
         adapter = LocalQwenWorkerAdapter(
@@ -1151,6 +1152,7 @@ def test_actual_http_request_capture_treatment_verification_and_three_verdicts(t
             req_bytes = json.dumps(
                 {
                     "model": "openai/qwen/qwen3.6-35b-a3b",
+                    "max_tokens": 4096,
                     "messages": [{"role": "user", "content": "No GRACE packet injected here; mentions F-SMOKE-POS-01 outside envelope"}],
                 }
             ).encode("utf-8")
