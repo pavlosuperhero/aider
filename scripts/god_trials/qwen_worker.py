@@ -1056,6 +1056,10 @@ class LocalQwenWorkerAdapter:
         for ancestor in workspace_dir.resolve().parents:
             escaped = str(ancestor).replace('"', '\\"')
             seatbelt_text += f'\n(allow file-read-metadata (literal "{escaped}"))\n'
+        # These are the only active-slot data paths reopened after ancestor denials.
+        for active_path in (workspace_dir, isolated_home):
+            escaped = str(active_path.resolve()).replace('"', '\\"')
+            seatbelt_text += f'\n(allow file-read* file-write* (subpath "{escaped}"))\n'
         seatbelt_path.write_text(seatbelt_text, encoding="utf-8")
 
         effective_worker_cfg = (
