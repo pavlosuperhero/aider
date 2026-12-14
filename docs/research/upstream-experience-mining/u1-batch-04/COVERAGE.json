@@ -1,0 +1,199 @@
+{
+  "github_api": {
+    "Aider-AI/aider": {
+      "repo_meta_discussions": false,
+      "issues": {
+        "rows": 6025,
+        "unique": 6025,
+        "hits": 1637,
+        "endpoint_tail": [
+          61,
+          25
+        ],
+        "errors": 0
+      },
+      "pulls": {
+        "rows": 1370,
+        "unique": 1370,
+        "hits": 481,
+        "endpoint_tail": [
+          14,
+          70
+        ],
+        "errors": 0
+      },
+      "comments": {
+        "rows": 14485,
+        "unique": 14485,
+        "hits": 1171,
+        "endpoint_tail": [
+          145,
+          85
+        ],
+        "errors": 0
+      },
+      "inline": {
+        "rows": 308,
+        "unique": 308,
+        "hits": 50,
+        "endpoint_tail": [
+          4,
+          8
+        ],
+        "errors": 0
+      },
+      "reviews": {
+        "rows": 194,
+        "unique": 194,
+        "hits": 13,
+        "errors": 0,
+        "screened_prs": 1370
+      },
+      "issue_only": 4660,
+      "pull_reconciled": false,
+      "reviews_reconciled": true
+    },
+    "cecli-dev/cecli": {
+      "repo_meta_discussions": false,
+      "issues": {
+        "rows": 778,
+        "unique": 778,
+        "hits": 285,
+        "endpoint_tail": [
+          8,
+          78
+        ],
+        "errors": 0
+      },
+      "pulls": {
+        "rows": 414,
+        "unique": 414,
+        "hits": 127,
+        "endpoint_tail": [
+          5,
+          14
+        ],
+        "errors": 0
+      },
+      "comments": {
+        "rows": 786,
+        "unique": 786,
+        "hits": 69,
+        "endpoint_tail": [
+          8,
+          86
+        ],
+        "errors": 0
+      },
+      "inline": {
+        "rows": 32,
+        "unique": 32,
+        "hits": 2,
+        "endpoint_tail": [
+          1,
+          32
+        ],
+        "errors": 0
+      },
+      "reviews": {
+        "rows": 27,
+        "unique": 27,
+        "hits": 0,
+        "errors": 0,
+        "screened_prs": 414
+      },
+      "issue_only": 364,
+      "pull_reconciled": true,
+      "reviews_reconciled": true
+    }
+  },
+  "aider_issue_collection_missing_pr_ids": [
+    251,
+    278,
+    1504,
+    2183,
+    4607
+  ],
+  "aider_git_pr_refs_without_accessible_api_record": [
+    66,
+    2343,
+    2346,
+    4766,
+    4767,
+    4768,
+    5068,
+    5108,
+    5136,
+    5306,
+    5438,
+    5463,
+    5464,
+    5525,
+    5674,
+    5685,
+    5700,
+    5765,
+    5856,
+    5928
+  ],
+  "aider_orphan_endpoint_status": 404,
+  "global_unique_commit_shas": 20236,
+  "shared_commit_shas": 15984,
+  "candidate_unique_shas": 1831,
+  "aider_public_ref_scan": 19575,
+  "cecli_public_ref_scan": 16645,
+  "git": [
+    {
+      "name": "aider",
+      "pin": "5dc9490bb35f9729ef2c95d00a19ccd30c26339c",
+      "refs": 2325,
+      "pull_refs": 2062,
+      "branch_refs": 2,
+      "tag_refs": 261,
+      "commits": 19575,
+      "counts": {
+        "non_merge": 17624,
+        "main": 13138,
+        "with_text_diff": 19366,
+        "topic_events": 5755,
+        "topic_context": 3621,
+        "topic_editing": 5195,
+        "topic_interface": 2847,
+        "topic_repair": 882,
+        "candidate": 1685,
+        "merge": 1951,
+        "binary_marker": 201,
+        "topic_discovery": 2071,
+        "branch_or_tag_only": 6437,
+        "excluded_review_only": 4
+      },
+      "patch_stream_sha256": "bc68ea5bc3495096f16e2e0a5beed1336198bb3f0d05a2e70563f8f3227817b2"
+    },
+    {
+      "name": "cecli",
+      "pin": "f88131a28c133e2bd108e7023187a6faacfda985",
+      "refs": 1138,
+      "pull_refs": 415,
+      "branch_refs": 157,
+      "tag_refs": 566,
+      "commits": 16645,
+      "counts": {
+        "non_merge": 15478,
+        "main": 16293,
+        "with_text_diff": 16458,
+        "topic_events": 4457,
+        "topic_context": 2859,
+        "topic_editing": 4108,
+        "topic_interface": 2160,
+        "topic_repair": 689,
+        "candidate": 1247,
+        "merge": 1167,
+        "binary_marker": 171,
+        "topic_discovery": 1696,
+        "branch_or_tag_only": 352,
+        "excluded_review_only": 1
+      },
+      "patch_stream_sha256": "0b33ed7d866c65ce80d4ea04f700130b023110ce57f6ef8a6bec759c4c01ed79"
+    }
+  ]
+}

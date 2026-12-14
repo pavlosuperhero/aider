@@ -1,0 +1,93 @@
+[
+  {
+    "episode": "R-020",
+    "repo": "aider",
+    "origin": "e6e360a4ef568bb2d5c4eb60ad2b0c779fcaeff8",
+    "fix": "395188043bf30e59aaec0dab0331d876ea68792d",
+    "main_integration": "3266eaca91425f5d8b1ce4f1f539ca55552ec532",
+    "fix_paths": [
+      "aider/io.py"
+    ],
+    "origin_ancestor_of_fix": true,
+    "fix_ancestor_of_integration": true,
+    "integration_ancestor_of_main": true,
+    "claimed_path_in_fix": "aider/io.py"
+  },
+  {
+    "episode": "R-021",
+    "repo": "aider",
+    "origin": "8bc9ebf2aa689ad11a13f2bd795ba46252c8b1da",
+    "fix": "08165c57a21636d0f995abf55de33fd9bbbcee94",
+    "main_integration": "fb05748ace65bea780e0766b14b0904fbaac5f7f",
+    "fix_paths": [
+      "aider/exceptions.py"
+    ],
+    "origin_ancestor_of_fix": true,
+    "fix_ancestor_of_integration": true,
+    "integration_ancestor_of_main": true,
+    "claimed_path_in_fix": "aider/exceptions.py"
+  },
+  {
+    "episode": "R-022",
+    "repo": "aider",
+    "origin": "e5b27355b7852d1c4d69668095e6ba58250d3108",
+    "fix": "ddb876d2fe937eb344321a5a6de375b2eeee8020",
+    "main_integration": "ddb876d2fe937eb344321a5a6de375b2eeee8020",
+    "fix_paths": [
+      "aider/commands.py"
+    ],
+    "origin_ancestor_of_fix": true,
+    "fix_ancestor_of_integration": true,
+    "integration_ancestor_of_main": true,
+    "claimed_path_in_fix": "aider/commands.py"
+  },
+  {
+    "episode": "R-023",
+    "repo": "cecli",
+    "origin": "8c9ac2f3b44e6c18f8c710eb9a91ca4574d95ea8",
+    "fix": "45fff37f8b5284495ca7e5cadf2fec27c0ecd20f",
+    "main_integration": "45fff37f8b5284495ca7e5cadf2fec27c0ecd20f",
+    "fix_paths": [
+      "cecli/helpers/llms/domains/bedrock.py",
+      "cecli/helpers/llms/domains/chat.py",
+      "cecli/helpers/llms/domains/gemini.py",
+      "cecli/helpers/llms/domains/interactions.py",
+      "cecli/helpers/llms/domains/messages.py",
+      "cecli/helpers/llms/domains/responses.py",
+      "cecli/helpers/llms/runtime.py",
+      "tests/helpers/test_llms_timeout.py"
+    ],
+    "origin_ancestor_of_fix": true,
+    "fix_ancestor_of_integration": true,
+    "integration_ancestor_of_main": true,
+    "claimed_path_in_fix": "cecli/helpers/llms/runtime.py"
+  },
+  {
+    "episode": "R-024",
+    "repo": "cecli",
+    "origin": "256a9a454ccef7116d011bac6ea7b31f67cdbe83",
+    "fix": "fc616c34f9c053fc9b016521febb9dfff7197d4b",
+    "main_integration": "d39fe22cddac0d19cc0075c00c660dddc8e0bbd9",
+    "fix_paths": [
+      "cecli/coders/base_coder.py"
+    ],
+    "origin_ancestor_of_fix": true,
+    "fix_ancestor_of_integration": true,
+    "integration_ancestor_of_main": true,
+    "claimed_path_in_fix": "cecli/coders/base_coder.py"
+  },
+  {
+    "episode": "R-025",
+    "repo": "cecli",
+    "origin": "1d516225b9e24a2b60cebdbb3c1575bcb918cf01",
+    "fix": "3d279e5bc1fdb37c37f36442e94f89afd458ad16",
+    "main_integration": "3d279e5bc1fdb37c37f36442e94f89afd458ad16",
+    "fix_paths": [
+      "cecli/helpers/background_commands.py"
+    ],
+    "origin_ancestor_of_fix": true,
+    "fix_ancestor_of_integration": true,
+    "integration_ancestor_of_main": true,
+    "claimed_path_in_fix": "cecli/helpers/background_commands.py"
+  }
+]
