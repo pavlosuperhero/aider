@@ -29,6 +29,7 @@ for task in [
     "Update proposal scoring failed with KeyError in CI.",
     "Update proposal scoring previously returned stale values.",
     "Update proposal scoring throws ValueError on empty input.",
+    "Update proposal scoring miscalculates totals.",
 ]:
     claim = {
         "action": "modify",
@@ -44,8 +45,12 @@ for task in [
 
 ## Observed Output (GRACE `d767a084`)
 
-All three statements return:
+All four observed-behavior statements return:
 - `verified / ok`
+
+### Related Upstream Contract Limitation (`without` Compatibility Constraints)
+
+For `"Update proposal scoring for empty lists without changing the public API."`, submitting the same direct claim directly to GRACE `verify_applicability()` returns `excluded / negated` because `"without"` is in GRACE's §2.3.3 global negation list and §2.3.2 rule 4 forbids any negation form anywhere in the clause. Distinguishing trailing compatibility constraints from action negation requires a GRACE v0.3 contract revision; DAEDAL cannot override GRACE Step B.
 
 ## Boundary Note
 

@@ -474,6 +474,9 @@ class Coder:
         self._grace_task = ""
         self._grace_activation_adapter = None
         self.last_context_budget_ledger = None
+        self.reflected_message = None
+        self.partial_response_function_call = None
+        self._invocation_counter = 0
         self.response_hooks = tuple(response_hooks)
         if oracle_provider is not None:
             from aider.oracle import create_oracle_response_hook
@@ -2830,22 +2833,60 @@ class Coder:
         self.usage_report = None
         exhausted = False
         interrupted = False
+        self._invocation_counter += 1
+        invocation_id = self._invocation_counter
+        attempt_index = 0
+        is_continuation = False
         try:
             while True:
+                attempt_index += 1
+                is_retry = attempt_index > 1 and not is_continuation
                 try:
                     for _prov in (self.oracle_provider, self.grace_provider):
                         if _prov is not None and callable(
+                            getattr(type(_prov), "record_invocation_attempt", None)
+                        ):
+                            _prov.record_invocation_attempt(
+                                messages,
+                                invocation_id=invocation_id,
+                                attempt_index=attempt_index,
+                                is_retry=is_retry,
+                                is_continuation=is_continuation,
+                            )
+                        elif _prov is not None and callable(
                             getattr(type(_prov), "record_dispatch_attempt", None)
                         ):
                             _prov.record_dispatch_attempt()
                     yield from self.send(messages, functions=self.functions)
                     for _prov in (self.oracle_provider, self.grace_provider):
                         if _prov is not None and callable(
+                            getattr(type(_prov), "record_invocation_outcome", None)
+                        ):
+                            _prov.record_invocation_outcome(
+                                response_observed=True,
+                                response_complete=True,
+                                finish_reason="stop",
+                            )
+                        elif _prov is not None and callable(
                             getattr(type(_prov), "record_response_received", None)
                         ):
                             _prov.record_response_received()
                     break
                 except litellm_ex.exceptions_tuple() as err:
+                    http_status = getattr(err, "status_code", None)
+                    if not isinstance(http_status, int):
+                        http_status = None
+                    for _prov in (self.oracle_provider, self.grace_provider):
+                        if _prov is not None and callable(
+                            getattr(type(_prov), "record_invocation_outcome", None)
+                        ):
+                            _prov.record_invocation_outcome(
+                                response_observed=(http_status is not None),
+                                response_complete=False,
+                                finish_reason="error",
+                                error_type=type(err).__name__,
+                                http_status=http_status,
+                            )
                     ex_info = litellm_ex.get_ex_info(err)
 
                     if ex_info.name == "ContextWindowExceededError":
@@ -2872,11 +2913,31 @@ class Coder:
 
                     self.io.tool_output(f"Retrying in {retry_delay:.1f} seconds...")
                     time.sleep(retry_delay)
+                    is_continuation = False
                     continue
                 except KeyboardInterrupt:
+                    for _prov in (self.oracle_provider, self.grace_provider):
+                        if _prov is not None and callable(
+                            getattr(type(_prov), "record_invocation_outcome", None)
+                        ):
+                            _prov.record_invocation_outcome(
+                                response_observed=bool(self.partial_response_content),
+                                response_complete=False,
+                                finish_reason="interrupted",
+                                error_type="KeyboardInterrupt",
+                            )
                     interrupted = True
                     break
                 except FinishReasonLength:
+                    for _prov in (self.oracle_provider, self.grace_provider):
+                        if _prov is not None and callable(
+                            getattr(type(_prov), "record_invocation_outcome", None)
+                        ):
+                            _prov.record_invocation_outcome(
+                                response_observed=True,
+                                response_complete=False,
+                                finish_reason="length",
+                            )
                     # We hit the output limit!
                     if not self.main_model.info.get("supports_assistant_prefill"):
                         exhausted = True
@@ -2890,7 +2951,18 @@ class Coder:
                         messages.append(
                             dict(role="assistant", content=self.multi_response_content, prefix=True)
                         )
+                    is_continuation = True
                 except Exception as err:
+                    for _prov in (self.oracle_provider, self.grace_provider):
+                        if _prov is not None and callable(
+                            getattr(type(_prov), "record_invocation_outcome", None)
+                        ):
+                            _prov.record_invocation_outcome(
+                                response_observed=bool(self.partial_response_content),
+                                response_complete=False,
+                                finish_reason="local_error",
+                                error_type=type(err).__name__,
+                            )
                     self.mdstream = None
                     lines = traceback.format_exception(type(err), err, err.__traceback__)
                     self.io.tool_warning("".join(lines))

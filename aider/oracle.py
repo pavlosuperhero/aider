@@ -5,6 +5,7 @@ ingests files, executes retrieved text, or performs edits or Git operations.
 See docs/oracle.md for the verified API contract and design references.
 """
 
+import hashlib
 import json
 import math
 import os
@@ -156,6 +157,82 @@ CONTEXT_PREFIX = (
 CONTEXT_SUFFIX = "</oracle_evidence>"
 
 
+def _messages_pre_serialization_sha256(messages) -> str:
+    """Compute a deterministic digest of pre-serialization message dicts (NOT wire HTTP hash)."""
+    canonical = [
+        {"role": str(m.get("role", "")), "content": str(m.get("content", ""))}
+        for m in (messages or ())
+        if isinstance(m, dict)
+    ]
+    encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _classify_oracle_passage_exposure(
+    messages,
+    rendered_passages: dict[str, str],
+    known_ids: tuple[str, ...],
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Classify Oracle passage presence strictly by complete rendered ``<passage>`` payload.
+
+    Returns ``(complete_ids, partial_or_id_only_ids, assistant_citation_ids)``.
+    A passage is counted as complete ONLY when its exact rendered ``<passage>...</passage>``
+    envelope appears verbatim inside a non-assistant message. Bare IDs, truncated bodies,
+    modified bodies, and historical assistant citations are never promoted to complete exposure.
+    """
+    if not known_ids:
+        return (), (), ()
+    non_assistant_texts = [
+        str(m.get("content", ""))
+        for m in (messages or ())
+        if isinstance(m, dict) and str(m.get("role", "")) != "assistant"
+    ]
+    assistant_texts = [
+        str(m.get("content", ""))
+        for m in (messages or ())
+        if isinstance(m, dict) and str(m.get("role", "")) == "assistant"
+    ]
+    non_assistant_joined = "\n".join(non_assistant_texts)
+    assistant_joined = "\n".join(assistant_texts)
+
+    complete: list[str] = []
+    partial_or_id: list[str] = []
+    assistant_cited: list[str] = []
+    for pid in known_ids:
+        exact_block = rendered_passages.get(pid)
+        if exact_block and exact_block in non_assistant_joined:
+            complete.append(pid)
+            continue
+        if pid in non_assistant_joined:
+            partial_or_id.append(pid)
+        elif pid in assistant_joined:
+            assistant_cited.append(pid)
+    return tuple(complete), tuple(partial_or_id), tuple(assistant_cited)
+
+
+@dataclass(frozen=True)
+class OracleInvocationRecord:
+    """Immutable per-attempt transport and exposure record for one model call."""
+
+    turn_id: int
+    invocation_id: int
+    attempt_index: int
+    is_retry: bool
+    is_continuation: bool
+    message_count: int
+    messages_sha256: str
+    complete_passage_ids: tuple[str, ...] = ()
+    partial_or_id_only_ids: tuple[str, ...] = ()
+    assistant_citation_ids: tuple[str, ...] = ()
+    response_observed: bool = False
+    response_complete: bool = False
+    finish_reason: str | None = None
+    error_type: str | None = None
+    http_status: int | None = None
+
+
 class OracleContextProvider:
     """Retrieve complete passages from Oracle's /query API, without fetching URLs.
 
@@ -170,11 +247,22 @@ class OracleContextProvider:
         self.config = config
         self.transport = transport
         self.last_search_record: OracleSearchRecord | None = None
+        self._rendered_passages: dict[str, str] = {}
+        self._turn_counter: int = 0
         self._shed_by_budget: bool = False
         self._included_passage_ids: tuple[str, ...] = ()
+        self._partial_or_id_only_ids: tuple[str, ...] = ()
+        self._assistant_citation_ids: tuple[str, ...] = ()
         self._dispatch_attempted: bool = False
         self._response_received: bool = False
+        self._response_complete: bool = False
+        self._last_finish_reason: str | None = None
         self._dispatch_attempts: int = 0
+        self._invocation_history: list[OracleInvocationRecord] = []
+
+    @property
+    def invocation_history(self) -> tuple[OracleInvocationRecord, ...]:
+        return tuple(self._invocation_history)
 
     def apply_budget_shedding(self) -> "OracleDeliveryReceipt":
         self._shed_by_budget = True
@@ -183,14 +271,74 @@ class OracleContextProvider:
     def record_outbound_messages(self, messages) -> "OracleDeliveryReceipt":
         rec = self.last_search_record
         known = rec.passage_ids if rec is not None else ()
-        if not known:
-            self._included_passage_ids = ()
-        else:
-            joined = "\n".join(
-                str(m.get("content", "")) for m in messages if isinstance(m, dict)
-            )
-            self._included_passage_ids = tuple(pid for pid in known if pid in joined)
+        complete, partial, cited = _classify_oracle_passage_exposure(
+            messages, self._rendered_passages, known
+        )
+        self._included_passage_ids = complete
+        self._partial_or_id_only_ids = partial
+        self._assistant_citation_ids = cited
         return self.turn_receipt()
+
+    def record_invocation_attempt(
+        self,
+        messages,
+        *,
+        invocation_id: int,
+        attempt_index: int,
+        is_retry: bool = False,
+        is_continuation: bool = False,
+    ) -> OracleInvocationRecord:
+        rec = self.last_search_record
+        known = rec.passage_ids if rec is not None else ()
+        complete, partial, cited = _classify_oracle_passage_exposure(
+            messages, self._rendered_passages, known
+        )
+        self._included_passage_ids = complete
+        self._partial_or_id_only_ids = partial
+        self._assistant_citation_ids = cited
+        self._dispatch_attempted = True
+        self._dispatch_attempts += 1
+        entry = OracleInvocationRecord(
+            turn_id=self._turn_counter,
+            invocation_id=invocation_id,
+            attempt_index=attempt_index,
+            is_retry=is_retry,
+            is_continuation=is_continuation,
+            message_count=len(messages or ()),
+            messages_sha256=_messages_pre_serialization_sha256(messages),
+            complete_passage_ids=complete,
+            partial_or_id_only_ids=partial,
+            assistant_citation_ids=cited,
+        )
+        self._invocation_history.append(entry)
+        return entry
+
+    def record_invocation_outcome(
+        self,
+        *,
+        response_observed: bool,
+        response_complete: bool,
+        finish_reason: str | None = None,
+        error_type: str | None = None,
+        http_status: int | None = None,
+    ) -> OracleInvocationRecord | None:
+        if response_observed and finish_reason in ("stop", "length"):
+            self._response_received = True
+        if response_complete:
+            self._response_complete = True
+        self._last_finish_reason = finish_reason
+        if not self._invocation_history:
+            return None
+        updated = replace(
+            self._invocation_history[-1],
+            response_observed=response_observed,
+            response_complete=response_complete,
+            finish_reason=finish_reason,
+            error_type=error_type,
+            http_status=http_status,
+        )
+        self._invocation_history[-1] = updated
+        return updated
 
     def record_dispatch_attempt(self) -> "OracleDeliveryReceipt":
         self._dispatch_attempted = True
@@ -199,6 +347,8 @@ class OracleContextProvider:
 
     def record_response_received(self) -> "OracleDeliveryReceipt":
         self._response_received = True
+        self._response_complete = True
+        self._last_finish_reason = self._last_finish_reason or "stop"
         return self.turn_receipt()
 
     def turn_receipt(self) -> "OracleDeliveryReceipt":
@@ -223,10 +373,17 @@ class OracleContextProvider:
             shed_by_budget=self._shed_by_budget,
             foundations_shed_by_budget=self._shed_by_budget,
             included_passage_ids=self._included_passage_ids,
+            partial_or_id_only_ids=self._partial_or_id_only_ids,
+            assistant_citation_ids=self._assistant_citation_ids,
             dispatch_attempted=self._dispatch_attempted,
             response_received=self._response_received,
+            response_complete=self._response_complete,
+            last_finish_reason=self._last_finish_reason,
             dispatch_attempts=self._dispatch_attempts,
             searches=(rec,) if rec is not None else (),
+            invocations=tuple(
+                inv for inv in self._invocation_history if inv.turn_id == self._turn_counter
+            ),
         )
 
     @staticmethod
@@ -237,11 +394,17 @@ class OracleContextProvider:
         return "sufficien" in lowered
 
     def retrieve(self, query, token_count):
+        self._turn_counter += 1
         self._shed_by_budget = False
         self._included_passage_ids = ()
+        self._partial_or_id_only_ids = ()
+        self._assistant_citation_ids = ()
         self._dispatch_attempted = False
         self._response_received = False
+        self._response_complete = False
+        self._last_finish_reason = None
         self._dispatch_attempts = 0
+        self._rendered_passages = {}
         if not self.config.enabled:
             self.last_search_record = None
             return ""
@@ -297,6 +460,7 @@ class OracleContextProvider:
                         if count <= self.config.max_context_tokens:
                             blocks.append(block)
                             admitted_ids.append(passage["id"])
+                            self._rendered_passages[passage["id"]] = block
             if not candidates:
                 status = "insufficient_evidence" if insufficient_message else "empty"
                 self.last_search_record = OracleSearchRecord(
@@ -470,10 +634,18 @@ class OracleDeliveryReceipt:
     shed_by_budget: bool = False
     foundations_shed_by_budget: bool = False
     included_passage_ids: tuple[str, ...] = ()
+    partial_or_id_only_ids: tuple[str, ...] = ()
+    assistant_citation_ids: tuple[str, ...] = ()
     dispatch_attempted: bool = False
     response_received: bool = False
+    response_complete: bool = False
+    last_finish_reason: str | None = None
     dispatch_attempts: int = 0
     searches: tuple[OracleSearchRecord, ...] = ()
+    invocations: tuple[OracleInvocationRecord, ...] = ()
+
+
+_PASSAGE_BLOCK_RE = re.compile(r"<passage>\n<metadata>(.*?)</metadata>\n<text>.*?</text>\n</passage>\n?", re.DOTALL)
 
 
 _METADATA_RE = re.compile(r"<metadata>(.*?)</metadata>", re.DOTALL)
@@ -506,25 +678,39 @@ class OracleSession:
         self.catalog_truncated = False
         self.context = ""
         self.evidence: dict[str, PassageEvidence] = {}
+        self._rendered_passages: dict[str, str] = {}
+        self._turn_counter: int = 0
         self.foundation_passage_ids: tuple[str, ...] = ()
         self._focused_passage_ids: list[str] = []
         self._focused_searches: list[OracleSearchRecord] = []
         self._focused_searches_requested: int = 0
         self._shed_by_budget: bool = False
         self._included_passage_ids: tuple[str, ...] = ()
+        self._partial_or_id_only_ids: tuple[str, ...] = ()
+        self._assistant_citation_ids: tuple[str, ...] = ()
         self._dispatch_attempted: bool = False
         self._response_received: bool = False
+        self._response_complete: bool = False
+        self._last_finish_reason: str | None = None
         self._dispatch_attempts: int = 0
+        self._invocation_history: list[OracleInvocationRecord] = []
+
+    @property
+    def invocation_history(self) -> tuple[OracleInvocationRecord, ...]:
+        return tuple(self._invocation_history)
 
     def _record_evidence(self, context_xml):
         recorded = []
-        for raw in _METADATA_RE.findall(context_xml or ""):
+        for match in _PASSAGE_BLOCK_RE.finditer(context_xml or ""):
+            raw = match.group(1)
+            full_block = match.group(0)
             try:
                 data = json.loads(unescape(raw))
             except ValueError:
                 continue
             if isinstance(data, dict) and isinstance(data.get("id"), str):
                 pid = data["id"]
+                self._rendered_passages[pid] = full_block
                 self.evidence[pid] = PassageEvidence(
                     id=pid,
                     title=str(data.get("title") or ""),
@@ -545,16 +731,75 @@ class OracleSession:
         return self.turn_receipt()
 
     def record_outbound_messages(self, messages) -> OracleDeliveryReceipt:
-        """Verify which Oracle passage IDs are actually present in final outbound messages."""
+        """Verify complete rendered ``<passage>`` payloads in non-assistant outbound messages."""
         known = tuple(dict.fromkeys(self.foundation_passage_ids + tuple(self._focused_passage_ids)))
-        if not known:
-            self._included_passage_ids = ()
-        else:
-            joined = "\n".join(
-                str(m.get("content", "")) for m in messages if isinstance(m, dict)
-            )
-            self._included_passage_ids = tuple(pid for pid in known if pid in joined)
+        complete, partial, cited = _classify_oracle_passage_exposure(
+            messages, self._rendered_passages, known
+        )
+        self._included_passage_ids = complete
+        self._partial_or_id_only_ids = partial
+        self._assistant_citation_ids = cited
         return self.turn_receipt()
+
+    def record_invocation_attempt(
+        self,
+        messages,
+        *,
+        invocation_id: int,
+        attempt_index: int,
+        is_retry: bool = False,
+        is_continuation: bool = False,
+    ) -> OracleInvocationRecord:
+        known = tuple(dict.fromkeys(self.foundation_passage_ids + tuple(self._focused_passage_ids)))
+        complete, partial, cited = _classify_oracle_passage_exposure(
+            messages, self._rendered_passages, known
+        )
+        self._included_passage_ids = complete
+        self._partial_or_id_only_ids = partial
+        self._assistant_citation_ids = cited
+        self._dispatch_attempted = True
+        self._dispatch_attempts += 1
+        entry = OracleInvocationRecord(
+            turn_id=self._turn_counter,
+            invocation_id=invocation_id,
+            attempt_index=attempt_index,
+            is_retry=is_retry,
+            is_continuation=is_continuation,
+            message_count=len(messages or ()),
+            messages_sha256=_messages_pre_serialization_sha256(messages),
+            complete_passage_ids=complete,
+            partial_or_id_only_ids=partial,
+            assistant_citation_ids=cited,
+        )
+        self._invocation_history.append(entry)
+        return entry
+
+    def record_invocation_outcome(
+        self,
+        *,
+        response_observed: bool,
+        response_complete: bool,
+        finish_reason: str | None = None,
+        error_type: str | None = None,
+        http_status: int | None = None,
+    ) -> OracleInvocationRecord | None:
+        if response_observed and finish_reason in ("stop", "length"):
+            self._response_received = True
+        if response_complete:
+            self._response_complete = True
+        self._last_finish_reason = finish_reason
+        if not self._invocation_history:
+            return None
+        updated = replace(
+            self._invocation_history[-1],
+            response_observed=response_observed,
+            response_complete=response_complete,
+            finish_reason=finish_reason,
+            error_type=error_type,
+            http_status=http_status,
+        )
+        self._invocation_history[-1] = updated
+        return updated
 
     def record_dispatch_attempt(self) -> OracleDeliveryReceipt:
         """Record one outbound provider dispatch attempt without duplicating receipts."""
@@ -563,8 +808,10 @@ class OracleSession:
         return self.turn_receipt()
 
     def record_response_received(self) -> OracleDeliveryReceipt:
-        """Record that the provider returned a response for the dispatched messages."""
+        """Record that the provider returned a complete response for the dispatched messages."""
         self._response_received = True
+        self._response_complete = True
+        self._last_finish_reason = self._last_finish_reason or "stop"
         return self.turn_receipt()
 
     def turn_receipt(self) -> OracleDeliveryReceipt:
@@ -593,10 +840,17 @@ class OracleSession:
             shed_by_budget=self._shed_by_budget,
             foundations_shed_by_budget=self._shed_by_budget,
             included_passage_ids=self._included_passage_ids,
+            partial_or_id_only_ids=self._partial_or_id_only_ids,
+            assistant_citation_ids=self._assistant_citation_ids,
             dispatch_attempted=self._dispatch_attempted,
             response_received=self._response_received,
+            response_complete=self._response_complete,
+            last_finish_reason=self._last_finish_reason,
             dispatch_attempts=self._dispatch_attempts,
             searches=tuple(self._focused_searches),
+            invocations=tuple(
+                inv for inv in self._invocation_history if inv.turn_id == self._turn_counter
+            ),
         )
 
     def unknown_cited_ids(self, content):
@@ -624,11 +878,16 @@ class OracleSession:
         self._reminded_citations = False
         self._focused_passage_ids = []
         self._focused_searches = []
+        self._turn_counter += 1
         self._focused_searches_requested = 0
         self._shed_by_budget = False
         self._included_passage_ids = ()
+        self._partial_or_id_only_ids = ()
+        self._assistant_citation_ids = ()
         self._dispatch_attempted = False
         self._response_received = False
+        self._response_complete = False
+        self._last_finish_reason = None
         self._dispatch_attempts = 0
         if not self.config.enabled:
             return ""

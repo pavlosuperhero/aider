@@ -377,7 +377,31 @@ class GraceDeliveryReceipt:
     included_in_outbound: bool = False
     dispatch_attempted: bool = False
     response_received: bool = False
+    response_complete: bool = False
+    last_finish_reason: str | None = None
     dispatch_attempts: int = 0
+    turn_id: int = 0
+
+
+@dataclass(frozen=True)
+class GraceInvocationRecord:
+    """Immutable per-attempt transport and exposure record for one model call."""
+
+    turn_id: int
+    invocation_id: int
+    attempt_index: int
+    is_retry: bool
+    is_continuation: bool
+    message_count: int
+    messages_sha256: str
+    admitted_ids: tuple[str, ...] = ()
+    included_in_outbound: bool = False
+    historical_context_present: bool = False
+    response_observed: bool = False
+    response_complete: bool = False
+    finish_reason: str | None = None
+    error_type: str | None = None
+    http_status: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1261,18 +1285,29 @@ class GraceSession:
         )
         self._active_context: str = ""
         self._active_records: tuple[GraceRecord, ...] = ()
+        self._active_turn_receipt: GraceDeliveryReceipt | None = None
         self._last_receipt: GraceDeliveryReceipt | None = None
         self._last_result: GraceQueryResult | None = None
         self._cache_key: tuple[Any, ...] | None = None
         self._intervening_turns: int = 0
         self._intervening_tokens: int = 0
         self._receipts: list[GraceDeliveryReceipt] = []
+        self._invocation_history: list[GraceInvocationRecord] = []
+        self._turn_counter: int = 0
         self._last_task: str = ""
         self._last_repo_root: str = ""
         self._watched_source_paths: tuple[str, ...] = ()
         self._active_fingerprint: str = ""
         self._last_query_kwargs: dict[str, Any] | None = None
         self._revalidating: bool = False
+
+    @property
+    def invocation_history(self) -> tuple[GraceInvocationRecord, ...]:
+        return tuple(self._invocation_history)
+
+    @property
+    def active_turn_receipt(self) -> GraceDeliveryReceipt | None:
+        return self._active_turn_receipt
 
     @property
     def active_context(self) -> str:
@@ -1533,7 +1568,10 @@ class GraceSession:
             included_in_outbound=False,
             dispatch_attempted=False,
             response_received=False,
+            response_complete=False,
+            last_finish_reason=None,
             dispatch_attempts=0,
+            turn_id=self._turn_counter,
         )
 
         self._active_context = rendered
@@ -1553,6 +1591,7 @@ class GraceSession:
             "delivery_position": delivery_position,
         }
         self._last_result = result
+        self._active_turn_receipt = receipt
         self._last_receipt = receipt
         self._cache_key = final_cache_key
         self._intervening_turns = 0
@@ -1724,12 +1763,12 @@ class GraceSession:
         self._active_records = tuple(kept_records)
         self._watched_source_paths = _extract_record_source_paths(self._active_records)
 
-        if self._last_receipt is not None:
-            updated_withheld = self._last_receipt.withheld_reasons + tuple(
+        if self._active_turn_receipt is not None:
+            updated_withheld = self._active_turn_receipt.withheld_reasons + tuple(
                 (rid, shed_reason) for rid in removed_ids
             )
             updated = replace(
-                self._last_receipt,
+                self._active_turn_receipt,
                 delivered=bool(rendered),
                 packet_sha256=packet_sha256,
                 admitted_ids=tuple(r.id for r in self._active_records),
@@ -1739,57 +1778,171 @@ class GraceSession:
                 governed_chars=governed_chars,
                 wrapper_chars=wrapper_chars,
                 total_chars=governed_chars + wrapper_chars,
-                budget_shed_ids=self._last_receipt.budget_shed_ids + removed_ids,
+                budget_shed_ids=self._active_turn_receipt.budget_shed_ids + removed_ids,
                 retained_after_budget=bool(rendered),
             )
+            self._active_turn_receipt = updated
             self._last_receipt = updated
             self._receipts.append(updated)
             return updated
         return None
 
+    @staticmethod
+    def _messages_sha256(messages: list[dict[str, Any]]) -> str:
+        canonical = [
+            {"role": str(m.get("role", "")), "content": str(m.get("content", ""))}
+            for m in (messages or ())
+            if isinstance(m, Mapping)
+        ]
+        encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _detect_outbound_exposure(
+        self, messages: list[dict[str, Any]]
+    ) -> tuple[bool, bool]:
+        """Return ``(active_packet_present, historical_packet_present)`` in non-assistant messages."""
+        non_assistant = [
+            str(m.get("content", ""))
+            for m in (messages or ())
+            if isinstance(m, Mapping) and str(m.get("role", "")) != "assistant"
+        ]
+        active_present = bool(
+            self._active_context and any(self._active_context in txt for txt in non_assistant)
+        )
+        historical_present = bool(
+            not active_present and any("<grace_memory>" in txt for txt in non_assistant)
+        )
+        return active_present, historical_present
+
     def record_outbound_messages(self, messages: list[dict[str, Any]]) -> GraceDeliveryReceipt | None:
-        """Verify whether the rendered GRACE packet is present in final outbound messages."""
-        if not self.config.enabled or self._last_receipt is None:
-            return self._last_receipt
-        present = bool(
-            self._active_context
-            and any(
-                isinstance(m, Mapping) and self._active_context in str(m.get("content", ""))
-                for m in messages
-            )
-        )
+        """Verify active GRACE packet presence in final outbound messages without mutating prior turns."""
+        if not self.config.enabled or self._active_turn_receipt is None:
+            return self._active_turn_receipt
+        active_present, _ = self._detect_outbound_exposure(messages)
         updated = replace(
-            self._last_receipt,
-            included_in_outbound=present,
-            retained_after_budget=present,
+            self._active_turn_receipt,
+            included_in_outbound=active_present,
+            retained_after_budget=active_present,
         )
+        self._active_turn_receipt = updated
         self._last_receipt = updated
         if self._receipts:
             self._receipts[-1] = updated
         return updated
 
-    def record_dispatch_attempt(self) -> GraceDeliveryReceipt | None:
-        """Record one outbound provider dispatch attempt without duplicating receipts."""
-        if not self.config.enabled or self._last_receipt is None:
-            return self._last_receipt
-        updated = replace(
-            self._last_receipt,
-            dispatch_attempted=True,
-            dispatch_attempts=self._last_receipt.dispatch_attempts + 1,
+    def record_invocation_attempt(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        invocation_id: int,
+        attempt_index: int,
+        is_retry: bool = False,
+        is_continuation: bool = False,
+    ) -> GraceInvocationRecord | None:
+        """Record one immutable per-attempt snapshot; never mutates finalized prior-turn receipts."""
+        if not self.config.enabled:
+            return None
+        active_present, historical_present = self._detect_outbound_exposure(messages)
+        admitted = (
+            self._active_turn_receipt.admitted_ids
+            if self._active_turn_receipt is not None and active_present
+            else ()
         )
+        entry = GraceInvocationRecord(
+            turn_id=self._turn_counter,
+            invocation_id=invocation_id,
+            attempt_index=attempt_index,
+            is_retry=is_retry,
+            is_continuation=is_continuation,
+            message_count=len(messages or ()),
+            messages_sha256=self._messages_sha256(messages),
+            admitted_ids=admitted,
+            included_in_outbound=active_present,
+            historical_context_present=historical_present,
+        )
+        self._invocation_history.append(entry)
+        if self._active_turn_receipt is not None:
+            updated = replace(
+                self._active_turn_receipt,
+                included_in_outbound=active_present,
+                retained_after_budget=active_present,
+                dispatch_attempted=True,
+                dispatch_attempts=self._active_turn_receipt.dispatch_attempts + 1,
+            )
+            self._active_turn_receipt = updated
+            self._last_receipt = updated
+            if self._receipts:
+                self._receipts[-1] = updated
+        return entry
+
+    def record_invocation_outcome(
+        self,
+        *,
+        response_observed: bool,
+        response_complete: bool,
+        finish_reason: str | None = None,
+        error_type: str | None = None,
+        http_status: int | None = None,
+    ) -> GraceInvocationRecord | None:
+        """Record response lifecycle outcome on the latest invocation and active turn receipt."""
+        if not self.config.enabled:
+            return None
+        updated_inv: GraceInvocationRecord | None = None
+        if self._invocation_history:
+            updated_inv = replace(
+                self._invocation_history[-1],
+                response_observed=response_observed,
+                response_complete=response_complete,
+                finish_reason=finish_reason,
+                error_type=error_type,
+                http_status=http_status,
+            )
+            self._invocation_history[-1] = updated_inv
+        if self._active_turn_receipt is not None:
+            rec_received = self._active_turn_receipt.response_received or (
+                response_observed and finish_reason in ("stop", "length")
+            )
+            rec_complete = self._active_turn_receipt.response_complete or response_complete
+            updated = replace(
+                self._active_turn_receipt,
+                response_received=rec_received,
+                response_complete=rec_complete,
+                last_finish_reason=finish_reason,
+            )
+            self._active_turn_receipt = updated
+            self._last_receipt = updated
+            if self._receipts:
+                self._receipts[-1] = updated
+        return updated_inv
+
+    def record_dispatch_attempt(self) -> GraceDeliveryReceipt | None:
+        """Record one outbound provider dispatch attempt on the active turn receipt only."""
+        if not self.config.enabled or self._active_turn_receipt is None:
+            return self._active_turn_receipt
+        updated = replace(
+            self._active_turn_receipt,
+            dispatch_attempted=True,
+            dispatch_attempts=self._active_turn_receipt.dispatch_attempts + 1,
+        )
+        self._active_turn_receipt = updated
         self._last_receipt = updated
         if self._receipts:
             self._receipts[-1] = updated
         return updated
 
     def record_response_received(self) -> GraceDeliveryReceipt | None:
-        """Record that the provider returned a response for the dispatched messages."""
-        if not self.config.enabled or self._last_receipt is None:
-            return self._last_receipt
+        """Record that the provider returned a complete response on the active turn receipt only."""
+        if not self.config.enabled or self._active_turn_receipt is None:
+            return self._active_turn_receipt
         updated = replace(
-            self._last_receipt,
+            self._active_turn_receipt,
             response_received=True,
+            response_complete=True,
+            last_finish_reason=self._active_turn_receipt.last_finish_reason or "stop",
         )
+        self._active_turn_receipt = updated
         self._last_receipt = updated
         if self._receipts:
             self._receipts[-1] = updated
@@ -1819,9 +1972,11 @@ class GraceSession:
             )
 
     def clear_turn_context(self) -> None:
-        """Clear turn-scoped active context at a new user turn boundary."""
+        """Clear turn-scoped active context and detach active turn receipt at a new turn boundary."""
+        self._turn_counter += 1
         self._active_context = ""
         self._active_records = ()
+        self._active_turn_receipt = None
         self._cache_key = None
         self._watched_source_paths = ()
         self._active_fingerprint = ""
@@ -2149,14 +2304,121 @@ def _match_lexicon_token_spans(
     return filtered
 
 
+_TRAILING_SCOPE_PREPOSITIONS = frozenset(
+    {
+        "in",
+        "for",
+        "to",
+        "on",
+        "with",
+        "by",
+        "from",
+        "at",
+        "of",
+        "under",
+        "per",
+        "across",
+        "using",
+        "via",
+        "в",
+        "у",
+        "для",
+        "до",
+        "на",
+        "з",
+        "із",
+        "при",
+        "через",
+    }
+)
+_DECLARATIVE_AUX_OR_ADVERB_TOKENS = frozenset(
+    {
+        "is",
+        "are",
+        "am",
+        "was",
+        "were",
+        "has",
+        "have",
+        "had",
+        "does",
+        "did",
+        "been",
+        "being",
+        "seems",
+        "appears",
+        "became",
+        "becomes",
+        "still",
+        "currently",
+        "always",
+        "sometimes",
+        "often",
+        "recently",
+        "yesterday",
+        "previously",
+        "historically",
+        "traceback",
+        "exception",
+        "падає",
+        "впало",
+        "повертає",
+        "повернуло",
+        "викидає",
+        "кидає",
+        "зламано",
+        "працює",
+    }
+)
+
+
 def _trailing_is_safe_imperative(trailing_toks: Sequence[_RawToken]) -> bool:
-    """Fail-closed check that trailing tokens after TARGET_FORM do not express observed behavior."""
+    """Whitelist-based fail-closed check for trailing text after ``TARGET_FORM``.
+
+    Permits only three explicit imperative trailing shapes:
+    1. Empty trailing (``Update proposal scoring.``).
+    2. Scoped prepositional/infinitive modifier starting with a closed scoping
+       preposition (``for``, ``in``, ``to``, ``on``, ``with``, ``by``, ``from``,
+       ``at``, ``of``, ``under``, ``per``, ``across``, ``using``, ``via``, and UK
+       equivalents) containing no declarative auxiliary/adverb or Error/Exception name.
+    3. Short compound noun-phrase continuation (1–3 tokens) before end-of-clause or
+       a scoping preposition, where no token is a declarative auxiliary/adverb,
+       Error/Exception name, past/participle verb (``-ed``/``-ing``), or 3rd-person
+       singular predicate followed by a direct object (e.g. ``miscalculates totals``,
+       ``throws ValueError``, ``returns None``).
+
+    Any other trailing construction fails closed (abstains).
+    """
     if not trailing_toks:
         return True
     for tok in trailing_toks:
-        if tok.norm in _OBSERVED_DECLARATIVE_TOKENS:
+        if tok.norm in _DECLARATIVE_AUX_OR_ADVERB_TOKENS:
             return False
         if _OBSERVED_ERROR_SUFFIX_RE.match(tok.raw):
+            return False
+
+    first = trailing_toks[0].norm
+    if first in _TRAILING_SCOPE_PREPOSITIONS:
+        # Scoped prepositional phrase (e.g. "for empty lists", "in src/a.py", "to clamp at 1")
+        return True
+
+    # Otherwise, only allow a short noun-phrase head (1–3 tokens) immediately followed
+    # by end-of-clause or a scoping preposition, with no verb-like morphology.
+    prep_idx = next(
+        (i for i, t in enumerate(trailing_toks) if t.norm in _TRAILING_SCOPE_PREPOSITIONS),
+        len(trailing_toks),
+    )
+    head = trailing_toks[:prep_idx]
+    if not (1 <= len(head) <= 3):
+        return False
+    for idx, tok in enumerate(head):
+        n = tok.norm
+        if len(n) > 3 and (n.endswith("ed") or n.endswith("ing")):
+            return False
+        # A trailing-s/es word followed by another head token (e.g. "miscalculates totals",
+        # "throws ValueError", "returns None") is treated fail-closed as a 3rd-person verb
+        # + object rather than a plural head noun.
+        if n.endswith("s") and not n.endswith("ss") and idx < len(head) - 1:
             return False
     return True
 
