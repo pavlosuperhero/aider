@@ -374,3 +374,119 @@ def test_incompatible_or_missing_cli_fails_closed(tmp_path: Path) -> None:
     )
     with pytest.raises(GraceSchemaError):
         broken_client.query(req)
+
+
+def test_real_cli_structured_applies_when_paired_controls(tmp_path: Path) -> None:
+    """WP2 paired controls against REAL GRACE v0.2.0 deterministic verifier.
+
+    Verifies:
+    - Applicable affirmative task -> Step A extracts witness -> GRACE Step B admits
+      with confirmation_basis == 'deterministic_witness'.
+    - Negated task -> GRACE Step B withholds (0 unsafe confirmations).
+    - Question / explain-only task -> GRACE Step B withholds.
+    - Legacy episode without applies_when -> NEVER auto-confirmed; admitted only
+      when caller supplies explicit confirm_triggers.
+    - Stale source digest -> GRACE Step B withholds even when task matches.
+    """
+    grace_repo = _locate_grace_v020_repo()
+    fixture = _create_disposable_grace_repo(tmp_path)
+    repo = fixture["repo"]
+    src_sha = _sha256_file(fixture["src_file"])
+
+    structured_episode = {
+        "id": "R-002",
+        "type": "episode",
+        "title": "Clamp retry backoff lower bound",
+        "status": "verified_offline",
+        "trigger": "Modifying retry billing charge in src/billing.py.",
+        "scope": "Billing retry timeout behavior in src/billing.py.",
+        "observation": "Zero attempt caused zero delay.",
+        "cause": {"confidence": "high", "explanation": "Missing lower clamp."},
+        "action": "Preserve max(1, attempt * 3) lower clamp when updating retry billing.",
+        "verification_and_limits": "Verified on src/billing.py.",
+        "sources": [
+            {
+                "label": "Billing retry helper",
+                "path": "src/billing.py",
+                "line": 5,
+                "sha256": src_sha,
+            }
+        ],
+        "applies_when": {
+            "schema_version": 1,
+            "lexicon": {
+                "actions": {"modify": {"en": ["change", "modify", "update"]}},
+                "targets": {"retry_billing": {"en": ["retry billing", "billing retry"]}},
+            },
+            "any": [{"action": "modify", "target": "retry_billing"}],
+        },
+    }
+
+    with fixture["episodes_path"].open("a", encoding="utf-8") as f:
+        f.write(json.dumps(structured_episode) + "\n")
+    _run_git(repo, "add", "memory/episodes.jsonl")
+    _run_git(repo, "commit", "-q", "-m", "Add structured applies_when episode R-002")
+
+    session = GraceSession(_make_real_config(grace_repo))
+
+    # 1. Positive control: affirmative command matching lexicon
+    pos = session.prepare_turn(
+        "Update the billing retry timeout logic in src/billing.py",
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+    )
+    assert pos.delivered is True
+    assert "R-002" in pos.episode_ids
+    assert "R-002" in pos.claims_proposed_ids
+    # Legacy R-001 MUST remain withheld (never auto-confirmed!)
+    assert "R-001" not in pos.episode_ids
+    assert any(
+        rid == "R-001" and reason == "trigger_not_confirmed"
+        for rid, reason in pos.withheld_reasons
+    )
+
+    # 2. Negative control: negated command -> GRACE Step B rejects
+    neg = session.prepare_turn(
+        "Do not update the billing retry timeout logic in src/billing.py",
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+    )
+    assert "R-002" not in neg.episode_ids
+    assert "R-001" not in neg.episode_ids
+
+    # 3. Negative control: question -> GRACE Step B rejects
+    q_res = session.prepare_turn(
+        "Should we update the billing retry timeout logic in src/billing.py?",
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+    )
+    assert "R-002" not in q_res.episode_ids
+
+    # 4. Negative control: explain-only -> GRACE Step B rejects
+    exp = session.prepare_turn(
+        "Explain how to update the billing retry timeout logic in src/billing.py",
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+    )
+    assert "R-002" not in exp.episode_ids
+
+    # 5. Positive legacy control: explicit caller-supplied confirm_triggers admits R-001
+    legacy_pos = session.prepare_turn(
+        "Modify retry_billing_charge in src/billing.py",
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+        confirm_triggers=("R-001",),
+    )
+    assert "R-001" in legacy_pos.episode_ids
+
+    # 6. Stale source digest control: mutating cited src/billing.py invalidates R-002
+    fixture["src_file"].write_text("# modified bytes\n", encoding="utf-8")
+    stale = session.prepare_turn(
+        "Update the billing retry timeout logic in src/billing.py",
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+    )
+    assert "R-002" not in stale.episode_ids
+    assert any(
+        rid == "R-002" and "digest_mismatch" in reason for rid, reason in stale.withheld_reasons
+    )

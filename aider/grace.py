@@ -369,6 +369,8 @@ class GraceDeliveryReceipt:
     continuation_turns_added: int = 0
     error: str | None = None
     cache_rebuilt: bool = False
+    budget_shed_ids: tuple[str, ...] = ()
+    claims_proposed_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -388,6 +390,10 @@ class GraceActivationEvent:
     decision_preceded_delivery: bool
     continuation_added: bool
     deduplicated: bool
+    observed_paths: tuple[str, ...] = ()
+    observed_symbols: tuple[str, ...] = ()
+    observed_changed_paths: tuple[str, ...] = ()
+    unmapped_observation_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1395,6 +1401,7 @@ class GraceSession:
         )
 
         cache_rebuilt = False
+        claims_proposed_ids: tuple[str, ...] = ()
         try:
             if not has_store and has_canonical:
                 self.transport.rebuild_cache(repo_root)
@@ -1408,6 +1415,27 @@ class GraceSession:
                 cache_rebuilt = True
                 raw_payload = self.transport.query(request)
             result = parse_grace_query_result(raw_payload, cache_rebuilt=cache_rebuilt)
+            if claims_json is None:
+                inspect_ids = tuple(
+                    dict.fromkeys(
+                        p.record_id
+                        for p in result.candidate_previews
+                        if p.next_step == "inspect_rule" and p.record_id
+                    )
+                )
+                if inspect_ids:
+                    fetched_records = self._fetch_records_for_claims(
+                        store_path, inspect_ids, repo_root
+                    )
+                    grounded_claims = build_grounded_applies_when_claims(task, fetched_records)
+                    if grounded_claims:
+                        claims_payload = json.dumps(grounded_claims, ensure_ascii=False)
+                        followup_request = replace(request, claims_json=claims_payload)
+                        followup_raw = self.transport.query(followup_request)
+                        result = parse_grace_query_result(
+                            followup_raw, cache_rebuilt=cache_rebuilt
+                        )
+                        claims_proposed_ids = tuple(grounded_claims.keys())
         except GraceError as exc:
             self.invalidate()
             if not self.config.fail_open:
@@ -1492,6 +1520,7 @@ class GraceSession:
             continuation_turns_added=0,
             error=None,
             cache_rebuilt=cache_rebuilt,
+            claims_proposed_ids=claims_proposed_ids,
         )
 
         self._active_context = rendered
@@ -1517,6 +1546,32 @@ class GraceSession:
         self._intervening_tokens = 0
         self._receipts.append(receipt)
         return receipt
+
+    def _fetch_records_for_claims(
+        self,
+        store_path: str,
+        record_ids: tuple[str, ...],
+        repo_root: str,
+    ) -> dict[str, Mapping[str, Any]]:
+        """Fetch full canonical records for ``inspect_rule`` previews (fail-closed)."""
+        if not record_ids:
+            return {}
+        try:
+            raw = self.transport.get(store_path, record_ids, source_root=repo_root)
+        except (GraceError, NotImplementedError, AttributeError):
+            return {}
+        if not isinstance(raw, Mapping) or raw.get("status") != "ok":
+            return {}
+        records_by_id: dict[str, Mapping[str, Any]] = {}
+        single = raw.get("record")
+        if isinstance(single, Mapping) and isinstance(single.get("id"), str):
+            records_by_id[single["id"]] = single
+        many = raw.get("records")
+        if isinstance(many, list):
+            for rec in many:
+                if isinstance(rec, Mapping) and isinstance(rec.get("id"), str):
+                    records_by_id[rec["id"]] = rec
+        return records_by_id
 
     def _sources_missing_or_unreadable(self) -> tuple[str, ...]:
         if not self._last_repo_root or not self._watched_source_paths:
@@ -1671,6 +1726,7 @@ class GraceSession:
                 governed_chars=governed_chars,
                 wrapper_chars=wrapper_chars,
                 total_chars=governed_chars + wrapper_chars,
+                budget_shed_ids=self._last_receipt.budget_shed_ids + removed_ids,
             )
             self._last_receipt = updated
             self._receipts.append(updated)
@@ -1716,6 +1772,13 @@ class GraceSession:
         self.clear_turn_context()
 
 
+_CLAUSE_SEP_RE = re.compile(r"[.;!?\n]+")
+_PYTEST_NODE_RE = re.compile(
+    r"(?:FAILED|ERROR)\s+[A-Za-z0-9_./-]+(?:::([A-Za-z_][A-Za-z0-9_]*))+"
+)
+_EXCEPTION_NAME_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Warning))\b")
+
+
 def _extract_paths_from_text(text: str, limit: int = 8) -> tuple[str, ...]:
     seen: list[str] = []
     for match in _PATH_TOKEN_RE.findall(text or ""):
@@ -1725,6 +1788,156 @@ def _extract_paths_from_text(text: str, limit: int = 8) -> tuple[str, ...]:
             if len(seen) >= limit:
                 break
     return tuple(seen)
+
+
+def _extract_symbols_from_test_output(output: str, limit: int = 8) -> tuple[str, ...]:
+    """Extract concrete observed pytest node symbols and exception names from test output."""
+    seen: list[str] = []
+    for line in (output or "").splitlines():
+        if "::" in line and ("FAILED" in line or "ERROR" in line):
+            node_part = line.split(" - ", 1)[0]
+            for seg in node_part.split("::")[1:]:
+                sym = seg.split("[", 1)[0].strip()
+                if sym and sym.isidentifier() and sym not in seen:
+                    seen.append(sym)
+                    if len(seen) >= limit:
+                        return tuple(seen)
+    for exc_name in _EXCEPTION_NAME_RE.findall(output or ""):
+        if exc_name not in seen:
+            seen.append(exc_name)
+            if len(seen) >= limit:
+                break
+    return tuple(seen)
+
+
+def _extract_dirty_repo_paths(repo_root: str) -> tuple[str, ...]:
+    dirty = _run_git_readonly(repo_root, ["status", "--porcelain=v1", "--untracked-files=no"])
+    return _extract_porcelain_paths(dirty)
+
+
+def _collect_lexicon_forms(entry: Any) -> tuple[str, ...]:
+    forms: list[str] = []
+    if isinstance(entry, Mapping):
+        for lang_forms in entry.values():
+            if isinstance(lang_forms, (list, tuple)):
+                for item in lang_forms:
+                    if isinstance(item, str) and item.strip():
+                        forms.append(item.strip())
+    elif isinstance(entry, (list, tuple)):
+        for item in entry:
+            if isinstance(item, str) and item.strip():
+                forms.append(item.strip())
+    # Longest first for leftmost-longest preference.
+    return tuple(sorted(set(forms), key=lambda s: (-len(s), s)))
+
+
+def _find_whole_token_spans(text: str, forms: tuple[str, ...]) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for form in forms:
+        pattern = re.compile(r"(?<!\w)" + re.escape(form) + r"(?!\w)", re.IGNORECASE)
+        for m in pattern.finditer(text):
+            spans.append((m.start(), m.end()))
+    # Leftmost-longest deduplication.
+    spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+    filtered: list[tuple[int, int]] = []
+    for start, end in spans:
+        if any(s <= start and end <= e for s, e in filtered):
+            continue
+        filtered.append((start, end))
+    return filtered
+
+
+def build_grounded_applies_when_claims(
+    task: str,
+    records: Mapping[str, Mapping[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Build untrusted Step A ``applies_when`` claim proposals strictly grounded in ``task``.
+
+    Never decides applicability: emits claims only when literal whole-token forms
+    from a record's own ``applies_when.lexicon`` occur in order within a single
+    clause of the unmodified ``task`` string. GRACE's authoritative Step B
+    verifier remains solely responsible for negation, intent, contradiction,
+    construction, and eligibility checks.
+    """
+    if not isinstance(task, str) or not task.strip() or not records:
+        return {}
+
+    clauses: list[tuple[int, int]] = []
+    cursor = 0
+    for sep in _CLAUSE_SEP_RE.finditer(task):
+        if sep.start() > cursor:
+            clauses.append((cursor, sep.start()))
+        cursor = sep.end()
+    if cursor < len(task):
+        clauses.append((cursor, len(task)))
+
+    claims_by_id: dict[str, list[dict[str, Any]]] = {}
+    for record_id, record in records.items():
+        if not isinstance(record, Mapping):
+            continue
+        rule = record.get("applies_when")
+        if not isinstance(rule, Mapping):
+            continue
+        lexicon = rule.get("lexicon")
+        any_rules = rule.get("any")
+        if not isinstance(lexicon, Mapping) or not isinstance(any_rules, list):
+            continue
+        actions_map = lexicon.get("actions")
+        targets_map = lexicon.get("targets")
+        if not isinstance(actions_map, Mapping) or not isinstance(targets_map, Mapping):
+            continue
+
+        record_claims: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str, int, int]] = set()
+        for pair in any_rules:
+            if not isinstance(pair, Mapping):
+                continue
+            action = pair.get("action")
+            target = pair.get("target")
+            if not isinstance(action, str) or not isinstance(target, str):
+                continue
+            action_forms = _collect_lexicon_forms(actions_map.get(action))
+            target_forms = _collect_lexicon_forms(targets_map.get(target))
+            if not action_forms or not target_forms:
+                continue
+
+            for c_start, c_end in clauses:
+                clause_text = task[c_start:c_end]
+                a_spans = _find_whole_token_spans(clause_text, action_forms)
+                t_spans = _find_whole_token_spans(clause_text, target_forms)
+                if not a_spans or not t_spans:
+                    continue
+                for a_start, a_end in a_spans:
+                    for t_start, t_end in t_spans:
+                        if a_end > t_start:
+                            continue
+                        w_start = c_start + a_start
+                        w_end = c_start + t_end
+                        key = (action, target, w_start, w_end)
+                        if key in seen_keys:
+                            continue
+                        witness_text = task[w_start:w_end]
+                        if not witness_text:
+                            continue
+                        seen_keys.add(key)
+                        record_claims.append(
+                            {
+                                "action": action,
+                                "target": target,
+                                "polarity": "affirmed",
+                                "intent": "change_request",
+                                "temporal_scope": "current_task",
+                                "witness": {
+                                    "text": witness_text,
+                                    "start": w_start,
+                                    "end": w_end,
+                                },
+                            }
+                        )
+                        break
+        if record_claims:
+            claims_by_id[record_id] = record_claims
+    return claims_by_id
 
 
 class GraceActivationAdapter:
@@ -1841,6 +2054,7 @@ class GraceActivationAdapter:
                 io.tool_output("GRACE: continuing after delivering event-scoped repository memory.")
             result = ResponseHookResult(continuation)
 
+        unmapped = ("shell_commands",) if shell_commands else ()
         self._events.append(
             GraceActivationEvent(
                 event_type="edit_proposal",
@@ -1856,6 +2070,9 @@ class GraceActivationAdapter:
                 decision_preceded_delivery=decision_already_made,
                 continuation_added=continuation_added,
                 deduplicated=False,
+                observed_paths=paths,
+                observed_changed_paths=paths,
+                unmapped_observation_fields=unmapped,
             )
         )
         return result
@@ -1881,6 +2098,8 @@ class GraceActivationAdapter:
         command = str(getattr(observation, "command", ""))
         output = str(getattr(observation, "output", ""))
         extracted_paths = _extract_paths_from_text(output)
+        extracted_symbols = _extract_symbols_from_test_output(output)
+        dirty_paths = _extract_dirty_repo_paths(repo_root)
         evidence_digest = self._digest(
             {
                 "event": "test_failure",
@@ -1906,6 +2125,10 @@ class GraceActivationAdapter:
                     decision_preceded_delivery=True,
                     continuation_added=False,
                     deduplicated=True,
+                    observed_paths=extracted_paths,
+                    observed_symbols=extracted_symbols,
+                    observed_changed_paths=dirty_paths,
+                    unmapped_observation_fields=("test_command", "test_exit_status"),
                 )
             )
             return None
@@ -1915,6 +2138,8 @@ class GraceActivationAdapter:
             task,
             repo_root=repo_root,
             paths=extracted_paths,
+            symbols=extracted_symbols,
+            changed_paths=dirty_paths,
             event_type="test_failure",
             delivery_position="readonly_files",
         )
@@ -1960,6 +2185,10 @@ class GraceActivationAdapter:
                 decision_preceded_delivery=True,
                 continuation_added=continuation_added,
                 deduplicated=False,
+                observed_paths=extracted_paths,
+                observed_symbols=extracted_symbols,
+                observed_changed_paths=dirty_paths,
+                unmapped_observation_fields=("test_command", "test_exit_status"),
             )
         )
         return result
