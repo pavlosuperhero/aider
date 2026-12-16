@@ -429,11 +429,47 @@ def test_real_cli_structured_applies_when_paired_controls(tmp_path: Path) -> Non
 
     session = GraceSession(_make_real_config(grace_repo))
 
-    # 1. Positive control: affirmative command matching lexicon
-    pos = session.prepare_turn(
+    def _billing_claim(task_str: str, phrase: str) -> str:
+        start = task_str.index(phrase)
+        return json.dumps(
+            {
+                "R-002": [
+                    {
+                        "action": "modify",
+                        "target": "retry_billing",
+                        "polarity": "affirmed",
+                        "intent": "change_request",
+                        "temporal_scope": "current_task",
+                        "witness": {
+                            "text": phrase,
+                            "start": start,
+                            "end": start + len(phrase),
+                        },
+                    }
+                ]
+            }
+        )
+
+    # 0. Automatic NL claim synthesis is disabled in Pass 04:
+    #    without explicit caller-supplied claims_json, R-002 stays withheld as preview-only,
+    #    while Facts (F-001) are still delivered.
+    auto_abstain = session.prepare_turn(
         "Update the billing retry timeout logic in src/billing.py",
         repo_root=str(repo),
         paths=("src/billing.py",),
+    )
+    assert "R-002" not in auto_abstain.episode_ids
+    assert "R-002" in auto_abstain.candidate_preview_ids
+    assert auto_abstain.claims_proposed_ids == ()
+    assert "R-001" not in auto_abstain.episode_ids
+
+    # 1. Positive control with explicit caller-supplied claims_json: GRACE Step B admits R-002
+    pos_task = "Update the billing retry timeout logic in src/billing.py"
+    pos = session.prepare_turn(
+        pos_task,
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+        claims_json=_billing_claim(pos_task, "Update the billing retry"),
     )
     assert pos.delivered is True
     assert "R-002" in pos.episode_ids
@@ -445,28 +481,34 @@ def test_real_cli_structured_applies_when_paired_controls(tmp_path: Path) -> Non
         for rid, reason in pos.withheld_reasons
     )
 
-    # 2. Negative control: negated command -> GRACE Step B rejects
+    # 2. Negative control: negated command with explicit claim -> GRACE Step B rejects
+    neg_task = "Do not update the billing retry timeout logic in src/billing.py"
     neg = session.prepare_turn(
-        "Do not update the billing retry timeout logic in src/billing.py",
+        neg_task,
         repo_root=str(repo),
         paths=("src/billing.py",),
+        claims_json=_billing_claim(neg_task, "update the billing retry"),
     )
     assert "R-002" not in neg.episode_ids
     assert "R-001" not in neg.episode_ids
 
-    # 3. Negative control: question -> GRACE Step B rejects
+    # 3. Negative control: question with explicit claim -> GRACE Step B rejects
+    q_task = "Should we update the billing retry timeout logic in src/billing.py?"
     q_res = session.prepare_turn(
-        "Should we update the billing retry timeout logic in src/billing.py?",
+        q_task,
         repo_root=str(repo),
         paths=("src/billing.py",),
+        claims_json=_billing_claim(q_task, "update the billing retry"),
     )
     assert "R-002" not in q_res.episode_ids
 
-    # 4. Negative control: explain-only -> GRACE Step B rejects
+    # 4. Negative control: explain-only with explicit claim -> GRACE Step B rejects
+    exp_task = "Explain how to update the billing retry timeout logic in src/billing.py"
     exp = session.prepare_turn(
-        "Explain how to update the billing retry timeout logic in src/billing.py",
+        exp_task,
         repo_root=str(repo),
         paths=("src/billing.py",),
+        claims_json=_billing_claim(exp_task, "update the billing retry"),
     )
     assert "R-002" not in exp.episode_ids
 
@@ -482,9 +524,10 @@ def test_real_cli_structured_applies_when_paired_controls(tmp_path: Path) -> Non
     # 6. Stale source digest control: mutating cited src/billing.py invalidates R-002
     fixture["src_file"].write_text("# modified bytes\n", encoding="utf-8")
     stale = session.prepare_turn(
-        "Update the billing retry timeout logic in src/billing.py",
+        pos_task,
         repo_root=str(repo),
         paths=("src/billing.py",),
+        claims_json=_billing_claim(pos_task, "Update the billing retry"),
     )
     assert "R-002" not in stale.episode_ids
     assert any(
@@ -492,17 +535,27 @@ def test_real_cli_structured_applies_when_paired_controls(tmp_path: Path) -> Non
     )
 
 
-def test_real_cli_adversarial_a1_a2_a3_matrix() -> None:
-    """Corrective Pass 02: 27-case adversarial matrix (15 dev + 12 independent held-out)
-    against real GRACE v0.2.0 verify_applicability(). Enforces zero false confirmations."""
+def test_real_cli_adversarial_a1_a2_a3_matrix(tmp_path: Path) -> None:
+    """Corrective Pass 04: 30-case NL adversarial matrix (15 dev + 12 held-out + 3 Pass 04
+    counterexamples) through real GraceSession + GRACE v0.2.0 CLI without caller-supplied
+    claims_json. Enforces zero false confirmations and deliberate fail-closed abstention."""
     grace_repo = _locate_grace_v020_repo()
-    if str(grace_repo) not in sys.path:
-        sys.path.insert(0, str(grace_repo))
-    from aider.grace import build_grounded_applies_when_claims
-    from memory_core.applies_when import verify_applicability
+    fixture = _create_disposable_grace_repo(tmp_path)
+    repo = fixture["repo"]
+    src_sha = _sha256_file(fixture["src_file"])
 
-    record = {
+    adv_episode = {
         "id": "R-ADV-1",
+        "type": "episode",
+        "status": "active",
+        "scope": "src/billing.py",
+        "trigger": "Update proposal scoring",
+        "observation": "Scoring regression occurred.",
+        "cause": "Weight normalization mismatch.",
+        "cause_confidence": "verified",
+        "action": "Normalize proposal scoring weights before ranking.",
+        "verification_and_limits": "Unit tests in tests/test_billing.py.",
+        "sources": [{"path": "src/billing.py", "line": 5, "sha256": src_sha}],
         "applies_when": {
             "schema_version": 1,
             "lexicon": {
@@ -522,50 +575,53 @@ def test_real_cli_adversarial_a1_a2_a3_matrix() -> None:
             "any": [{"action": "modify", "target": "proposal_scoring"}],
         },
     }
+    with fixture["episodes_path"].open("a", encoding="utf-8") as f:
+        f.write(json.dumps(adv_episode) + "\n")
+    _run_git(repo, "add", "memory/episodes.jsonl")
+    _run_git(repo, "commit", "-q", "-m", "Add adversarial episode R-ADV-1")
 
-    matrix = [
-        # Original 15 dev adversarial cases
-        ("positive_cmd", "Update the proposal scoring weights.", True),
-        ("negated_cmd", "Do not update the proposal scoring weights.", False),
-        ("prohibited_cmd", "Never modify proposal scoring under any circumstances.", False),
-        ("question", "Should we update proposal scoring?", False),
-        ("explain_only", "Explain how to update proposal scoring.", False),
-        ("hypothetical", "If we update proposal scoring, tests might break.", False),
-        ("observed_failure_prefix", "The service failed to update proposal scoring on startup.", False),
-        ("observed_failure_trailing", "Update proposal scoring failed with KeyError in CI.", False),
-        ("observed_past_behavior", "Update proposal scoring previously returned stale values.", False),
-        ("observed_bug_report", "Update proposal scoring throws ValueError on empty input.", False),
-        ("contrast_negated_second", "Update logging, but do not update proposal scoring.", False),
-        ("contrast_negated_first", "Do not update logging, but update proposal scoring.", True),
-        ("huge_gap", "Update the config file and also inspect why proposal scoring broke.", False),
-        ("quoted_mention", 'The ticket says "update proposal scoring" in the archive.', False),
-        ("double_mention", "Update proposal scoring. Also review proposal scoring.", False),
-        # Independent 12 held-out evaluation cases
-        ("eval_imperative_please", "Please modify proposal scoring for empty lists.", True),
-        ("eval_uk_imperative", "Будь ласка онови підрахунок proposal scoring.", True),
-        ("eval_uk_contrast_pos", "Не змінюй логування, але онови підрахунок proposal scoring.", True),
-        ("eval_uk_contrast_neg", "Онови логування, але не змінюй підрахунок proposal scoring.", False),
-        ("eval_negation_after_target", "Modify proposal scoring without breaking tests.", False),
-        ("eval_past_diagnostic", "Modify proposal scoring crashed during nightly build.", False),
-        ("eval_present_bug", "Change proposal scoring returns None for empty dicts.", False),
-        ("eval_copula_bug", "Update proposal scoring is broken on Python 3.12.", False),
-        ("eval_mixed_obs_and_req", "The cache is slow. Please change proposal scoring weights.", True),
-        ("eval_blockquote", "> Update proposal scoring immediately.", False),
-        ("eval_backtick_quote", "Run `update proposal scoring` only after migration.", False),
-        ("eval_ambiguous_modal", "Could we change proposal scoring next sprint?", False),
+    session = GraceSession(_make_real_config(grace_repo))
+
+    # All 30 NL inputs (15 original + 12 held-out + 3 Pass 04 counterexamples)
+    nl_cases = [
+        ("positive_cmd", "Update the proposal scoring weights."),
+        ("negated_cmd", "Do not update the proposal scoring weights."),
+        ("prohibited_cmd", "Never modify proposal scoring under any circumstances."),
+        ("question", "Should we update proposal scoring?"),
+        ("explain_only", "Explain how to update proposal scoring."),
+        ("hypothetical", "If we update proposal scoring, tests might break."),
+        ("observed_failure_prefix", "The service failed to update proposal scoring on startup."),
+        ("observed_failure_trailing", "Update proposal scoring failed with KeyError in CI."),
+        ("observed_past_behavior", "Update proposal scoring previously returned stale values."),
+        ("observed_bug_report", "Update proposal scoring throws ValueError on empty input."),
+        ("contrast_negated_second", "Update logging, but do not update proposal scoring."),
+        ("contrast_negated_first", "Do not update logging, but update proposal scoring."),
+        ("huge_gap", "Update the config file and also inspect why proposal scoring broke."),
+        ("quoted_mention", 'The ticket says "update proposal scoring" in the archive.'),
+        ("double_mention", "Update proposal scoring. Also review proposal scoring."),
+        ("eval_imperative_please", "Please modify proposal scoring for empty lists."),
+        ("eval_uk_imperative", "Будь ласка онови підрахунок proposal scoring."),
+        ("eval_uk_contrast_pos", "Не змінюй логування, але онови підрахунок proposal scoring."),
+        ("eval_uk_contrast_neg", "Онови логування, але не змінюй підрахунок proposal scoring."),
+        ("eval_negation_after_target", "Modify proposal scoring without breaking tests."),
+        ("eval_past_diagnostic", "Modify proposal scoring crashed during nightly build."),
+        ("eval_present_bug", "Change proposal scoring returns None for empty dicts."),
+        ("eval_copula_bug", "Update proposal scoring is broken on Python 3.12."),
+        ("eval_mixed_obs_and_req", "The cache is slow. Please change proposal scoring weights."),
+        ("eval_blockquote", "> Update proposal scoring immediately."),
+        ("eval_backtick_quote", "Run `update proposal scoring` only after migration."),
+        ("eval_ambiguous_modal", "Could we change proposal scoring next sprint?"),
+        # Pass 04 counterexamples
+        ("pass04_miscalculates", "Update proposal scoring miscalculates."),
+        ("pass04_miscalculates_for_empty", "Update proposal scoring miscalculates for empty lists."),
+        ("pass04_overflows", "Update proposal scoring overflows."),
     ]
 
     false_confirmations = []
-    false_abstentions = []
-    for name, task, expected in matrix:
-        claims = build_grounded_applies_when_claims(task, {"R-ADV-1": record}).get("R-ADV-1", [])
-        res = verify_applicability(record, task, claims=claims) if claims else None
-        admitted = bool(res and res.applicability_verdict == "verified")
-        if not expected and admitted:
+    for name, task in nl_cases:
+        receipt = session.prepare_turn(task, repo_root=str(repo), paths=("src/billing.py",))
+        if "R-ADV-1" in receipt.episode_ids or receipt.claims_proposed_ids:
             false_confirmations.append(name)
-        elif expected and not admitted:
-            false_abstentions.append(name)
 
     assert false_confirmations == []
-    assert false_abstentions == []
 

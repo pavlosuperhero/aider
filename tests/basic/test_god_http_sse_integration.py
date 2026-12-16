@@ -29,10 +29,11 @@ import pytest
 
 from aider.coders import Coder
 from aider.grace import (
+    GraceActivationAdapter,
     GraceConfig,
     GraceSession,
-    build_grounded_applies_when_claims,
 )
+from aider.hooks import EditProposal, TestRunObservation
 from aider.io import InputOutput
 from aider.models import Model
 from aider.oracle import (
@@ -64,50 +65,50 @@ def _passage(pid: str, title: str, source: str, text: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def test_wp1_rejects_unseen_observed_behavior_verbs_without_blacklist() -> None:
-    """A1-R: Unseen 3rd-person singular observed-behavior predicates must fail closed."""
-    record = {
-        "id": "R-ADV-1",
-        "applies_when": {
-            "schema_version": 1,
-            "lexicon": {
-                "actions": {"modify": {"en": ["change", "modify", "update"]}},
-                "targets": {"proposal_scoring": {"en": ["proposal scoring"]}},
-            },
-            "any": [{"action": "modify", "target": "proposal_scoring"}],
-        },
-    }
+def test_wp1_automatic_nl_claim_construction_disabled_on_counterexamples(tmp_path: Path) -> None:
+    """Pass 04: Automatic NL Step A claim synthesis is disabled; Pass 04 counterexamples
+    ('miscalculates', 'miscalculates for empty lists', 'overflows') produce 0 claims and 0 extra
+    get/query calls while preserving candidate_previews."""
+    (tmp_path / "memory").mkdir()
+    store = tmp_path / "memory" / "store.jsonl"
+    store.write_text("", encoding="utf-8")
 
-    # Previously missed unseen verbs — none are in any verb blacklist
-    for observed_task in (
-        "Update proposal scoring miscalculates totals.",
-        "Update proposal scoring corrupts cached weights.",
-        "Update proposal scoring exceeds memory budget.",
-        "Modify proposal scoring silently drops rows.",
-        "Change proposal scoring diverged after rebase.",
-    ):
-        assert build_grounded_applies_when_claims(observed_task, {"R-ADV-1": record}) == {}
-
-    # Valid imperative forms remain accepted
-    for valid_task in (
-        "Update proposal scoring.",
-        "Update proposal scoring for empty lists.",
-        "Update the proposal scoring weights.",
-        "Update the proposal scoring weights in src/scoring.py.",
-        "Please modify proposal scoring to clamp negatives.",
-    ):
-        claims = build_grounded_applies_when_claims(valid_task, {"R-ADV-1": record})
-        assert "R-ADV-1" in claims and len(claims["R-ADV-1"]) == 1
-
-    # Under GRACE v0.2.0 §2.3.3, 'without' is a clause-wide negation form rejected by Step B;
-    # Step A abstains cleanly without wasting a CLI round-trip.
-    assert (
-        build_grounded_applies_when_claims(
-            "Update proposal scoring for empty lists without changing the public API.",
-            {"R-ADV-1": record},
-        )
-        == {}
+    preview_payload = make_payload(
+        withheld=[{"record_id": "R-ADV-1", "reason": "no_witness"}],
+        candidate_previews=[
+            {
+                "record_id": "R-ADV-1",
+                "kind": "unverified_candidate",
+                "reason": "no_witness",
+                "scope": "scoring.py",
+                "trigger": "Update proposal scoring",
+                "next_step": "inspect_rule",
+            }
+        ],
     )
+    get_calls: list[tuple[str, ...]] = []
+    transport = FakeGraceTransport(responder=lambda _req: preview_payload)
+    transport.get = lambda store_path, ids, source_root=None: (
+        get_calls.append(tuple(ids)) or {"status": "ok", "record": {}}
+    )
+    session = GraceSession(
+        GraceConfig(enabled=True, mode="early", store_path=str(store)),
+        transport=transport,
+    )
+
+    for task in (
+        "Update proposal scoring miscalculates.",
+        "Update proposal scoring miscalculates for empty lists.",
+        "Update proposal scoring overflows.",
+        "Update proposal scoring for empty lists without changing the public API.",
+        "Update proposal scoring.",
+    ):
+        receipt = session.prepare_turn(task, repo_root=str(tmp_path))
+        assert receipt.episode_ids == ()
+        assert receipt.claims_proposed_ids == ()
+        assert receipt.candidate_preview_ids == ("R-ADV-1",)
+    assert get_calls == []
+    assert len(transport.query_requests) == 5
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +130,8 @@ def test_wp2_clear_turn_context_preserves_prior_receipt_and_tracks_historical_ex
         transport=transport,
     )
 
-    # Turn 1: admits F-TURN1 and completes dispatch
+    # Turn 1: begin_turn() starts Turn 1, admits F-TURN1, and completes dispatch
+    assert session.begin_turn() == 1
     r1 = session.prepare_turn("Fix scoring", repo_root=str(tmp_path))
     msgs_t1 = [{"role": "user", "content": session.active_context}]
     session.record_invocation_attempt(msgs_t1, invocation_id=1, attempt_index=1)
@@ -142,7 +144,8 @@ def test_wp2_clear_turn_context_preserves_prior_receipt_and_tracks_historical_ex
     assert finalized_t1.response_received is True
     assert finalized_t1.response_complete is True
 
-    # Turn 2: clear_turn_context() detaches active turn receipt; no new memory admitted
+    # Turn 2: begin_turn() advances turn_id and detaches active turn receipt; no new memory admitted
+    assert session.begin_turn() == 2
     session.clear_turn_context()
     assert session.active_turn_receipt is None
 
@@ -170,9 +173,9 @@ def test_wp2_clear_turn_context_preserves_prior_receipt_and_tracks_historical_ex
     # Per-invocation history accurately distinguishes Turn 1, Turn 2 clean, and Turn 2 historical
     assert len(session.invocation_history) == 3
     inv1, inv2, inv3 = session.invocation_history
-    assert inv1.turn_id == 0 and inv1.admitted_ids == ("F-TURN1",) and inv1.included_in_outbound is True
-    assert inv2.turn_id == 1 and inv2.admitted_ids == () and inv2.included_in_outbound is False and inv2.historical_context_present is False
-    assert inv3.turn_id == 1 and inv3.admitted_ids == () and inv3.included_in_outbound is False and inv3.historical_context_present is True
+    assert inv1.turn_id == 1 and inv1.admitted_ids == ("F-TURN1",) and inv1.included_in_outbound is True
+    assert inv2.turn_id == 2 and inv2.admitted_ids == () and inv2.included_in_outbound is False and inv2.historical_context_present is False
+    assert inv3.turn_id == 2 and inv3.admitted_ids == () and inv3.included_in_outbound is False and inv3.historical_context_present is True
 
 
 # ---------------------------------------------------------------------------
@@ -315,27 +318,55 @@ class _ScriptedOpenAIServer:
 
                 finish = step.get("finish_reason", "stop")
                 content = step.get("content", "scripted ok")
+                empty_choices = bool(step.get("empty_choices", False))
+                incomplete_sse = bool(step.get("incomplete_sse", False))
                 if req.get("stream"):
-                    chunks = [
-                        {
-                            "id": f"chatcmpl-{idx}",
-                            "object": "chat.completion.chunk",
-                            "created": 1,
-                            "model": req.get("model", "fake"),
-                            "choices": [
-                                {"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": None}
-                            ],
-                        },
-                        {
-                            "id": f"chatcmpl-{idx}",
-                            "object": "chat.completion.chunk",
-                            "created": 1,
-                            "model": req.get("model", "fake"),
-                            "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
-                            "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
-                        },
-                    ]
-                    payload = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+                    if empty_choices:
+                        chunks = [
+                            {
+                                "id": f"chatcmpl-{idx}",
+                                "object": "chat.completion.chunk",
+                                "created": 1,
+                                "model": req.get("model", "fake"),
+                                "choices": [],
+                            }
+                        ]
+                        payload = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+                    elif incomplete_sse:
+                        chunks = [
+                            {
+                                "id": f"chatcmpl-{idx}",
+                                "object": "chat.completion.chunk",
+                                "created": 1,
+                                "model": req.get("model", "fake"),
+                                "choices": [
+                                    {"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": None}
+                                ],
+                            }
+                        ]
+                        # Deliberately omit final finish_reason chunk and [DONE]
+                        payload = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+                    else:
+                        chunks = [
+                            {
+                                "id": f"chatcmpl-{idx}",
+                                "object": "chat.completion.chunk",
+                                "created": 1,
+                                "model": req.get("model", "fake"),
+                                "choices": [
+                                    {"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": None}
+                                ],
+                            },
+                            {
+                                "id": f"chatcmpl-{idx}",
+                                "object": "chat.completion.chunk",
+                                "created": 1,
+                                "model": req.get("model", "fake"),
+                                "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                                "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+                            },
+                        ]
+                        payload = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
                     raw = payload.encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
@@ -343,19 +374,23 @@ class _ScriptedOpenAIServer:
                     self.end_headers()
                     self.wfile.write(raw)
                 else:
+                    if empty_choices:
+                        choices = []
+                    else:
+                        choices = [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": content},
+                                "finish_reason": finish,
+                            }
+                        ]
                     body = json.dumps(
                         {
                             "id": f"chatcmpl-{idx}",
                             "object": "chat.completion",
                             "created": 1,
                             "model": req.get("model", "fake"),
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "message": {"role": "assistant", "content": content},
-                                    "finish_reason": finish,
-                                }
-                            ],
+                            "choices": choices,
                             "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
                         }
                     ).encode("utf-8")
@@ -515,3 +550,380 @@ def test_wp6_real_http_503_then_200_and_prefill_continuation_preserve_per_attemp
             assert invs[2].response_observed is True and invs[2].response_complete is True
             assert invs[2].finish_reason == "stop"
             assert invs[2].complete_passage_ids == (pid,)
+
+
+# ---------------------------------------------------------------------------
+# Pass 04 Controls: Split-message IV-01, Turn Identity, Single-Owner Receipt,
+# and Actual Provider Response Outcomes
+# ---------------------------------------------------------------------------
+
+
+def test_pass04_oracle_iv01_split_across_messages_and_multi_passage_controls() -> None:
+    """Pass 04 IV-01: Complete passage verification checks individual non-assistant messages.
+    A passage split across 2 or 3 messages must NEVER count as complete; multiple complete
+    passages in one message and complete historical passages in context must be recognized
+    in both OracleSession (adaptive) and OracleContextProvider (always)."""
+    pid1 = "1" * 24
+    pid2 = "2" * 24
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sources":
+            return httpx.Response(
+                200,
+                json={"sources": [{"source": "/data/network-protocol-rfcs/rfc9110.txt"}]},
+            )
+        top_k = json.loads(request.content).get("top_k", 3)
+        results = [
+            _passage(pid1, "RFC 9110", "/data/network-protocol-rfcs/rfc9110.txt", "Strip Authorization on cross-origin redirect."),
+            _passage(pid2, "RFC 9110", "/data/network-protocol-rfcs/rfc9110.txt", "Origin includes scheme, host, and port."),
+        ]
+        return httpx.Response(200, json={"results": results[:top_k]})
+
+    for mode in ("adaptive", "always"):
+        prov = create_oracle_provider(
+            OracleConfig(
+                enabled=True,
+                mode=mode,
+                source_ids=("network-protocol-rfcs",),
+                max_context_tokens=20000,
+                foundation_sources=("network-protocol-rfcs",),
+            ),
+            transport=httpx.MockTransport(handler),
+        )
+        if mode == "adaptive":
+            assert isinstance(prov, OracleSession)
+            prov.retrieve("redirect auth", len)
+            rendered = prov.respond(
+                '<oracle_search>{"query":"RFC 9110 redirect","source":"network-protocol-rfcs"}</oracle_search>',
+                len,
+            )
+            assert rendered is not None
+        else:
+            assert isinstance(prov, OracleContextProvider)
+            rendered = prov.retrieve("RFC 9110 redirect", len)
+
+        blocks = prov._rendered_passages
+        assert pid1 in blocks and pid2 in blocks
+        b1 = blocks[pid1]
+        lines = b1.splitlines()
+        assert len(lines) >= 3
+
+        # 1. Split across 2 messages -> partial, NOT complete!
+        split2_a = "\n".join(lines[: len(lines) // 2])
+        split2_b = "\n".join(lines[len(lines) // 2 :])
+        inv_s2 = prov.record_invocation_attempt(
+            [{"role": "user", "content": split2_a}, {"role": "user", "content": split2_b}],
+            invocation_id=1,
+            attempt_index=1,
+        )
+        assert inv_s2.complete_passage_ids == ()
+        assert pid1 in inv_s2.partial_or_id_only_ids
+
+        # 2. Split across 3 messages -> partial, NOT complete!
+        inv_s3 = prov.record_invocation_attempt(
+            [
+                {"role": "user", "content": lines[0]},
+                {"role": "user", "content": "\n".join(lines[1:-1])},
+                {"role": "user", "content": lines[-1]},
+            ],
+            invocation_id=2,
+            attempt_index=1,
+        )
+        assert inv_s3.complete_passage_ids == ()
+        assert pid1 in inv_s3.partial_or_id_only_ids
+
+        # 3. Multiple complete passages in one message -> both complete!
+        inv_multi = prov.record_invocation_attempt(
+            [{"role": "user", "content": rendered}],
+            invocation_id=3,
+            attempt_index=1,
+        )
+        assert set(inv_multi.complete_passage_ids) == {pid1, pid2}
+        assert inv_multi.partial_or_id_only_ids == ()
+
+        # 4. Complete historical evidence legitimately present in an earlier user message
+        inv_hist = prov.record_invocation_attempt(
+            [
+                {"role": "user", "content": f"Earlier turn context:\n{b1}"},
+                {"role": "assistant", "content": f"Noted {pid1}"},
+                {"role": "user", "content": "Continue implementing."},
+            ],
+            invocation_id=4,
+            attempt_index=1,
+        )
+        assert inv_hist.complete_passage_ids == (pid1,)
+        assert inv_hist.assistant_citation_ids == ()
+
+
+def test_pass04_grace_turn_identity_early_event_invalidation_and_revalidation(
+    tmp_path: Path,
+) -> None:
+    """Pass 04: EARLY and EVENT use identical begin_turn() turn identity semantics.
+    invalidate(), clear_turn_context(), and revalidate_before_delivery() within one turn
+    do NOT increment turn_id, and finalized historical receipts remain unchanged."""
+    (tmp_path / "memory").mkdir()
+    store = tmp_path / "memory" / "store.jsonl"
+    store.write_text("", encoding="utf-8")
+
+    for mode in ("early", "event"):
+        transport = FakeGraceTransport(
+            responses=[
+                make_payload(selected=[make_fact("F-T1")]),
+                make_payload(selected=[make_fact("F-T2")]),
+            ]
+        )
+        session = GraceSession(
+            GraceConfig(enabled=True, mode=mode, store_path=str(store)),
+            transport=transport,
+        )
+        assert session.turn_id == 0
+
+        # Logical Turn 1
+        assert session.begin_turn() == 1
+        r1 = session.prepare_turn("Turn 1 task", repo_root=str(tmp_path))
+        assert r1.turn_id == 1
+
+        # Invalidate and clear_turn_context within Turn 1 MUST NOT increment turn_id
+        session.invalidate()
+        assert session.turn_id == 1
+        session.clear_turn_context()
+        assert session.turn_id == 1
+
+        # Revalidation within Turn 1 MUST NOT increment turn_id
+        session.prepare_turn("Turn 1 task", repo_root=str(tmp_path))
+        session.revalidate_before_delivery()
+        assert session.turn_id == 1
+
+        # Logical Turn 2
+        assert session.begin_turn() == 2
+        assert session.active_turn_receipt is None
+        r2 = session.prepare_turn("Turn 2 task", repo_root=str(tmp_path))
+        assert r2.turn_id == 2
+        assert session.receipts[0].turn_id == 1
+        assert session.receipts[0].admitted_ids == ("F-T1",)
+
+
+def test_pass04_grace_single_owner_receipt_state_survives_dispatch_and_shedding(
+    tmp_path: Path,
+) -> None:
+    """Pass 04: GraceActivationAdapter updates receipt state exclusively via
+    GraceSession.annotate_active_receipt(). Annotations (decision_preceded_delivery,
+    continuation_turns_added) survive subsequent dispatch, retries, budget shedding,
+    and response processing, and never mutate finalized prior receipts."""
+    (tmp_path / "memory").mkdir()
+    store = tmp_path / "memory" / "store.jsonl"
+    store.write_text("", encoding="utf-8")
+
+    transport = FakeGraceTransport(
+        responses=[
+            make_payload(selected=[make_fact("F-T1")]),
+            make_payload(selected=[make_fact("F-T2-A"), make_fact("F-T2-B")]),
+        ]
+    )
+    session = GraceSession(
+        GraceConfig(enabled=True, mode="event", store_path=str(store)),
+        transport=transport,
+    )
+    adapter = GraceActivationAdapter(session)
+
+    # Turn 1: admit and finalize
+    session.begin_turn()
+    session.prepare_turn("Turn 1", repo_root=str(tmp_path))
+    session.record_invocation_attempt(
+        [{"role": "user", "content": session.active_context}], invocation_id=1, attempt_index=1
+    )
+    session.record_invocation_outcome(
+        response_observed=True, response_complete=True, finish_reason="stop"
+    )
+    finalized_t1 = session.receipts[0]
+
+    # Turn 2: test_failure event activation sets decision_preceded_delivery=True & continuation_turns_added=1
+    session.begin_turn()
+    adapter.reset_turn()
+    obs = TestRunObservation.create(
+        command="pytest tests/test_app.py",
+        cwd=str(tmp_path),
+        exit_status=1,
+        output="FAILED tests/test_app.py::test_score - AssertionError\n",
+    )
+    res = adapter.on_test_failure(obs, task="Turn 2", repo_root=str(tmp_path))
+    assert res is not None and res.continuation
+    assert session.active_turn_receipt is not None
+    assert session.active_turn_receipt.decision_preceded_delivery is True
+    assert session.active_turn_receipt.continuation_turns_added == 1
+
+    # Subsequent dispatch attempt, retry, budget shedding, and response outcome MUST preserve annotations!
+    session.record_invocation_attempt(
+        [{"role": "user", "content": session.active_context}], invocation_id=2, attempt_index=1
+    )
+    session.record_invocation_outcome(
+        response_observed=False, response_complete=False, finish_reason="error", http_status=503
+    )
+    # Budget shed F-T2-B, keeping F-T2-A
+    session.apply_budget_shedding((session.active_records[0],))
+    session.record_invocation_attempt(
+        [{"role": "user", "content": session.active_context}],
+        invocation_id=2,
+        attempt_index=2,
+        is_retry=True,
+    )
+    session.record_invocation_outcome(
+        response_observed=True, response_complete=True, finish_reason="stop"
+    )
+
+    t2 = session.last_receipt
+    assert t2 is not None
+    assert t2.turn_id == 2
+    assert t2.decision_preceded_delivery is True
+    assert t2.continuation_turns_added == 1
+    assert t2.budget_shed_ids == ("F-T2-B",)
+    assert t2.dispatch_attempts == 2
+    assert t2.response_received is True
+    assert t2.response_complete is True
+    # Turn 1 finalized receipt completely untouched!
+    assert session.receipts[0] == finalized_t1
+
+
+@pytest.mark.parametrize(
+    "case_name,stream,step,exp_observed,exp_complete,exp_finish",
+    [
+        ("non_stream_tool_calls", False, {"status": 200, "finish_reason": "tool_calls", "content": ""}, True, True, "tool_calls"),
+        ("non_stream_content_filter", False, {"status": 200, "finish_reason": "content_filter", "content": "filtered"}, True, False, "content_filter"),
+        ("non_stream_empty_choices", False, {"status": 200, "empty_choices": True}, False, False, None),
+        ("stream_content_filter", True, {"status": 200, "finish_reason": "content_filter", "content": "filtered"}, True, False, "content_filter"),
+        ("stream_incomplete_sse", True, {"status": 200, "incomplete_sse": True, "content": "partial"}, True, False, "error"),
+        ("http_500_error", False, {"status": 500}, True, False, "error"),
+    ],
+)
+def test_pass04_real_http_sse_actual_response_outcomes(
+    tmp_path: Path,
+    monkeypatch,
+    case_name: str,
+    stream: bool,
+    step: dict[str, Any],
+    exp_observed: bool,
+    exp_complete: bool,
+    exp_finish: str | None,
+) -> None:
+    """Pass 04 IV-02: Real localhost HTTP/SSE outcomes record actual provider finish_reason
+    and observed/complete state without assuming normal return means 'stop'."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-local-key")
+    monkeypatch.setattr("aider.coders.base_coder.time.sleep", lambda *_: None)
+
+    pid = "f" * 24
+
+    def oracle_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"results": [_passage(pid, "RFC 9110", "/data/network-protocol-rfcs/rfc9110.txt", "Strip auth")]},
+        )
+
+    oracle_prov = create_oracle_provider(
+        OracleConfig(enabled=True, mode="always", source_ids=("network-protocol-rfcs",), max_context_tokens=20000),
+        transport=httpx.MockTransport(oracle_handler),
+    )
+
+    with _ScriptedOpenAIServer([step]) as srv:
+        with LocalHttpCaptureProxy(srv.base_url, max_generation_calls=1) as proxy:
+            coder = _make_local_coder(
+                tmp_path,
+                proxy.base_url,
+                stream=stream,
+                oracle_provider=oracle_prov,
+            )
+            msg = coder.get_oracle_message(f"Check outcome {case_name}")
+            try:
+                list(coder.send_message(msg))
+            except Exception:
+                pass
+
+            invs = oracle_prov.invocation_history
+            assert len(invs) >= 1, case_name
+            inv = invs[0]
+            assert inv.response_observed is exp_observed, case_name
+            assert inv.response_complete is exp_complete, case_name
+            assert inv.finish_reason == exp_finish, case_name
+
+
+def test_pass04_local_response_processing_exception_records_error_not_complete(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Pass 04 IV-02: Exception during local response processing records error and never
+    claims response_complete=True."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-local-key")
+    pid = "9" * 24
+
+    def oracle_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"results": [_passage(pid, "RFC 9110", "/data/network-protocol-rfcs/rfc9110.txt", "Strip auth")]},
+        )
+
+    oracle_prov = create_oracle_provider(
+        OracleConfig(enabled=True, mode="always", source_ids=("network-protocol-rfcs",), max_context_tokens=20000),
+        transport=httpx.MockTransport(oracle_handler),
+    )
+    coder = _make_local_coder(
+        tmp_path,
+        "http://127.0.0.1:1/v1",
+        stream=False,
+        oracle_provider=oracle_prov,
+    )
+
+    def broken_send(*args, **kwargs):
+        raise RuntimeError("local_parser_crash")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(coder, "send", broken_send)
+    msg = coder.get_oracle_message("Trigger local exception")
+    list(coder.send_message(msg))
+
+    invs = oracle_prov.invocation_history
+    assert len(invs) == 1
+    assert invs[0].response_observed is False
+    assert invs[0].response_complete is False
+    assert invs[0].finish_reason == "local_error"
+    assert invs[0].error_type == "RuntimeError"
+
+
+def test_pass04_missing_finish_reason_at_coder_boundary_records_unknown_not_stop(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Pass 04 IV-02: When provider returns content without a finish_reason (bypassing
+    LiteLLM's non-streaming default), base_coder records response_observed=True,
+    response_complete=False, finish_reason='unknown' — never assuming 'stop'."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-local-key")
+    pid = "8" * 24
+
+    def oracle_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"results": [_passage(pid, "RFC 9110", "/data/network-protocol-rfcs/rfc9110.txt", "Strip auth")]},
+        )
+
+    oracle_prov = create_oracle_provider(
+        OracleConfig(enabled=True, mode="always", source_ids=("network-protocol-rfcs",), max_context_tokens=20000),
+        transport=httpx.MockTransport(oracle_handler),
+    )
+    coder = _make_local_coder(
+        tmp_path,
+        "http://127.0.0.1:1/v1",
+        stream=False,
+        oracle_provider=oracle_prov,
+    )
+
+    def send_without_finish_reason(*args, **kwargs):
+        coder._last_send_response_observed = True
+        coder._last_send_finish_reason = None
+        coder.partial_response_content = "partial text without finish reason"
+        yield "partial text without finish reason"
+
+    monkeypatch.setattr(coder, "send", send_without_finish_reason)
+    msg = coder.get_oracle_message("Check missing finish_reason")
+    list(coder.send_message(msg))
+
+    invs = oracle_prov.invocation_history
+    assert len(invs) == 1
+    assert invs[0].response_observed is True
+    assert invs[0].response_complete is False
+    assert invs[0].finish_reason == "unknown"

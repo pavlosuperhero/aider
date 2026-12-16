@@ -477,6 +477,8 @@ class Coder:
         self.reflected_message = None
         self.partial_response_function_call = None
         self._invocation_counter = 0
+        self._last_send_response_observed = False
+        self._last_send_finish_reason = None
         self.response_hooks = tuple(response_hooks)
         if oracle_provider is not None:
             from aider.oracle import create_oracle_response_hook
@@ -1692,6 +1694,13 @@ class Coder:
             self.grace_provider is not None
             and getattr(self.grace_provider, "config", None) is not None
             and self.grace_provider.config.enabled
+            and callable(getattr(type(self.grace_provider), "begin_turn", None))
+        ):
+            self.grace_provider.begin_turn()
+        elif (
+            self.grace_provider is not None
+            and getattr(self.grace_provider, "config", None) is not None
+            and self.grace_provider.config.enabled
             and self.grace_provider.config.mode == "event"
             and callable(getattr(type(self.grace_provider), "clear_turn_context", None))
         ):
@@ -2857,20 +2866,34 @@ class Coder:
                             getattr(type(_prov), "record_dispatch_attempt", None)
                         ):
                             _prov.record_dispatch_attempt()
+                    self._last_send_response_observed = False
+                    self._last_send_finish_reason = None
                     yield from self.send(messages, functions=self.functions)
+                    observed = bool(
+                        self._last_send_response_observed
+                        or self.partial_response_content
+                        or self.partial_response_function_call
+                    )
+                    actual_finish_reason = self._last_send_finish_reason
+                    if observed and actual_finish_reason is None:
+                        actual_finish_reason = "unknown"
+                    response_complete = bool(
+                        observed and actual_finish_reason in ("stop", "tool_calls")
+                    )
                     for _prov in (self.oracle_provider, self.grace_provider):
                         if _prov is not None and callable(
                             getattr(type(_prov), "record_invocation_outcome", None)
                         ):
                             _prov.record_invocation_outcome(
-                                response_observed=True,
-                                response_complete=True,
-                                finish_reason="stop",
+                                response_observed=observed,
+                                response_complete=response_complete,
+                                finish_reason=actual_finish_reason,
                             )
                         elif _prov is not None and callable(
                             getattr(type(_prov), "record_response_received", None)
                         ):
-                            _prov.record_response_received()
+                            if observed:
+                                _prov.record_response_received()
                     break
                 except litellm_ex.exceptions_tuple() as err:
                     http_status = getattr(err, "status_code", None)
@@ -3848,6 +3871,11 @@ class Coder:
             self.io.tool_error(str(completion))
             return
 
+        self._last_send_response_observed = True
+        _fr = getattr(completion.choices[0], "finish_reason", None)
+        if isinstance(_fr, str) and _fr.strip():
+            self._last_send_finish_reason = _fr.strip()
+
         show_func_err = None
         show_content_err = None
         try:
@@ -3905,8 +3933,13 @@ class Coder:
         received_content = False
 
         for chunk in completion:
+            self._last_send_response_observed = True
             if len(chunk.choices) == 0:
                 continue
+
+            _fr = getattr(chunk.choices[0], "finish_reason", None)
+            if isinstance(_fr, str) and _fr.strip():
+                self._last_send_finish_reason = _fr.strip()
 
             if (
                 hasattr(chunk.choices[0], "finish_reason")

@@ -194,20 +194,18 @@ def _classify_oracle_passage_exposure(
         for m in (messages or ())
         if isinstance(m, dict) and str(m.get("role", "")) == "assistant"
     ]
-    non_assistant_joined = "\n".join(non_assistant_texts)
-    assistant_joined = "\n".join(assistant_texts)
 
     complete: list[str] = []
     partial_or_id: list[str] = []
     assistant_cited: list[str] = []
     for pid in known_ids:
         exact_block = rendered_passages.get(pid)
-        if exact_block and exact_block in non_assistant_joined:
+        if exact_block and any(exact_block in txt for txt in non_assistant_texts):
             complete.append(pid)
             continue
-        if pid in non_assistant_joined:
+        if any(pid in txt for txt in non_assistant_texts):
             partial_or_id.append(pid)
-        elif pid in assistant_joined:
+        elif any(pid in txt for txt in assistant_texts):
             assistant_cited.append(pid)
     return tuple(complete), tuple(partial_or_id), tuple(assistant_cited)
 
@@ -322,7 +320,7 @@ class OracleContextProvider:
         error_type: str | None = None,
         http_status: int | None = None,
     ) -> OracleInvocationRecord | None:
-        if response_observed and finish_reason in ("stop", "length"):
+        if response_observed:
             self._response_received = True
         if response_complete:
             self._response_complete = True
@@ -783,7 +781,7 @@ class OracleSession:
         error_type: str | None = None,
         http_status: int | None = None,
     ) -> OracleInvocationRecord | None:
-        if response_observed and finish_reason in ("stop", "length"):
+        if response_observed:
             self._response_received = True
         if response_complete:
             self._response_complete = True

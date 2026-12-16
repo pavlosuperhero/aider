@@ -15,7 +15,6 @@ import os
 import re
 import subprocess
 import sys
-import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from html import escape
@@ -1286,6 +1285,7 @@ class GraceSession:
         self._active_context: str = ""
         self._active_records: tuple[GraceRecord, ...] = ()
         self._active_turn_receipt: GraceDeliveryReceipt | None = None
+        self._active_turn_receipt_index: int | None = None
         self._last_receipt: GraceDeliveryReceipt | None = None
         self._last_result: GraceQueryResult | None = None
         self._cache_key: tuple[Any, ...] | None = None
@@ -1302,12 +1302,81 @@ class GraceSession:
         self._revalidating: bool = False
 
     @property
+    def turn_id(self) -> int:
+        return self._turn_counter
+
+    @property
     def invocation_history(self) -> tuple[GraceInvocationRecord, ...]:
         return tuple(self._invocation_history)
 
     @property
     def active_turn_receipt(self) -> GraceDeliveryReceipt | None:
         return self._active_turn_receipt
+
+    def _record_new_receipt(
+        self, receipt: GraceDeliveryReceipt, *, active: bool, append_history: bool = True
+    ) -> GraceDeliveryReceipt:
+        """Single authoritative writer for registering a new receipt."""
+        self._last_receipt = receipt
+        if append_history:
+            self._receipts.append(receipt)
+            idx = len(self._receipts) - 1
+        else:
+            idx = None
+        if active:
+            self._active_turn_receipt = receipt
+            self._active_turn_receipt_index = idx
+        else:
+            self._active_turn_receipt = None
+            self._active_turn_receipt_index = None
+        return receipt
+
+    def _update_active_receipt(self, **changes: Any) -> GraceDeliveryReceipt | None:
+        """Single authoritative writer for updating the active turn's receipt.
+
+        Finalized historical receipts (when ``_active_turn_receipt`` is None) are never mutated.
+        """
+        if self._active_turn_receipt is None:
+            return None
+        updated = replace(self._active_turn_receipt, **changes)
+        self._active_turn_receipt = updated
+        self._last_receipt = updated
+        if (
+            self._active_turn_receipt_index is not None
+            and 0 <= self._active_turn_receipt_index < len(self._receipts)
+        ):
+            self._receipts[self._active_turn_receipt_index] = updated
+        return updated
+
+    def annotate_active_receipt(
+        self,
+        *,
+        decision_preceded_delivery: bool | None = None,
+        continuation_turns_added: int | None = None,
+    ) -> GraceDeliveryReceipt | None:
+        """Update event-delivery metadata through the single authoritative receipt owner."""
+        changes: dict[str, Any] = {}
+        if decision_preceded_delivery is not None:
+            changes["decision_preceded_delivery"] = decision_preceded_delivery
+        if continuation_turns_added is not None:
+            changes["continuation_turns_added"] = continuation_turns_added
+        if not changes:
+            return self._active_turn_receipt
+        return self._update_active_receipt(**changes)
+
+    def begin_turn(self) -> int:
+        """Start a new logical turn identically across EARLY and EVENT modes.
+
+        Finalizes any prior active turn receipt so subsequent invocations cannot
+        mutate historical receipts. Does not run during cache invalidation or
+        mid-turn freshness revalidation.
+        """
+        self._turn_counter += 1
+        self._active_turn_receipt = None
+        self._active_turn_receipt_index = None
+        if self.config.mode == "event":
+            self.clear_turn_context()
+        return self._turn_counter
 
     @property
     def active_context(self) -> str:
@@ -1377,10 +1446,10 @@ class GraceSession:
                 wrapper_chars=0,
                 total_chars=0,
                 delivery_position=delivery_position,
+                turn_id=self._turn_counter,
                 error=None,
             )
-            self._last_receipt = receipt
-            return receipt
+            return self._record_new_receipt(receipt, active=False, append_history=False)
 
         watched = self._watched_source_paths if os.path.abspath(repo_root) == os.path.abspath(self._last_repo_root or repo_root) else ()
         fingerprint = compute_worktree_fingerprint(repo_root, watched_paths=watched)
@@ -1406,11 +1475,10 @@ class GraceSession:
                 wrapper_chars=0,
                 total_chars=0,
                 delivery_position=delivery_position,
+                turn_id=self._turn_counter,
                 error="missing_canonical_bank",
             )
-            self._last_receipt = receipt
-            self._receipts.append(receipt)
-            return receipt
+            return self._record_new_receipt(receipt, active=False)
 
         cache_key = (
             os.path.abspath(repo_root),
@@ -1424,6 +1492,23 @@ class GraceSession:
             tuple(confirm_triggers),
         )
         if self._cache_key == cache_key and self._last_receipt is not None:
+            if self._active_turn_receipt is None and self._last_receipt.turn_id != self._turn_counter:
+                turn_receipt = replace(
+                    self._last_receipt,
+                    turn_id=self._turn_counter,
+                    event_type=event_type,
+                    delivery_position=delivery_position,
+                    decision_preceded_delivery=False,
+                    continuation_turns_added=0,
+                    budget_shed_ids=(),
+                    included_in_outbound=False,
+                    dispatch_attempted=False,
+                    response_received=False,
+                    response_complete=False,
+                    last_finish_reason=None,
+                    dispatch_attempts=0,
+                )
+                return self._record_new_receipt(turn_receipt, active=bool(self._active_context))
             return self._last_receipt
 
         request = GraceQueryRequest(
@@ -1444,6 +1529,13 @@ class GraceSession:
 
         cache_rebuilt = False
         claims_proposed_ids: tuple[str, ...] = ()
+        if claims_json is not None:
+            try:
+                parsed_claims = json.loads(claims_json)
+                if isinstance(parsed_claims, Mapping):
+                    claims_proposed_ids = tuple(str(k) for k in parsed_claims.keys())
+            except ValueError:
+                pass
         try:
             if not has_store and has_canonical:
                 self.transport.rebuild_cache(repo_root)
@@ -1457,27 +1549,6 @@ class GraceSession:
                 cache_rebuilt = True
                 raw_payload = self.transport.query(request)
             result = parse_grace_query_result(raw_payload, cache_rebuilt=cache_rebuilt)
-            if claims_json is None:
-                inspect_ids = tuple(
-                    dict.fromkeys(
-                        p.record_id
-                        for p in result.candidate_previews
-                        if p.next_step == "inspect_rule" and p.record_id
-                    )
-                )
-                if inspect_ids:
-                    fetched_records = self._fetch_records_for_claims(
-                        store_path, inspect_ids, repo_root
-                    )
-                    grounded_claims = build_grounded_applies_when_claims(task, fetched_records)
-                    if grounded_claims:
-                        claims_payload = json.dumps(grounded_claims, ensure_ascii=False)
-                        followup_request = replace(request, claims_json=claims_payload)
-                        followup_raw = self.transport.query(followup_request)
-                        result = parse_grace_query_result(
-                            followup_raw, cache_rebuilt=cache_rebuilt
-                        )
-                        claims_proposed_ids = tuple(grounded_claims.keys())
         except GraceError as exc:
             self.invalidate()
             if not self.config.fail_open:
@@ -1498,12 +1569,11 @@ class GraceSession:
                 wrapper_chars=0,
                 total_chars=0,
                 delivery_position=delivery_position,
+                turn_id=self._turn_counter,
                 error=str(exc),
                 cache_rebuilt=cache_rebuilt,
             )
-            self._last_receipt = receipt
-            self._receipts.append(receipt)
-            return receipt
+            return self._record_new_receipt(receipt, active=False)
 
         combined_records = result.selected + result.applicable_advice
         admitted_records, blocks, budget_dropped = _select_records_within_budget(
@@ -1591,13 +1661,10 @@ class GraceSession:
             "delivery_position": delivery_position,
         }
         self._last_result = result
-        self._active_turn_receipt = receipt
-        self._last_receipt = receipt
         self._cache_key = final_cache_key
         self._intervening_turns = 0
         self._intervening_tokens = 0
-        self._receipts.append(receipt)
-        return receipt
+        return self._record_new_receipt(receipt, active=True, append_history=True)
 
     def _fetch_records_for_claims(
         self,
@@ -1683,11 +1750,10 @@ class GraceSession:
                 wrapper_chars=0,
                 total_chars=0,
                 delivery_position=prior_delivery_pos,
+                turn_id=self._turn_counter,
                 error="stale_evidence_invalidated",
             )
-            self._last_receipt = receipt
-            self._receipts.append(receipt)
-            return receipt
+            return self._record_new_receipt(receipt, active=False)
 
         self._revalidating = True
         try:
@@ -1722,11 +1788,10 @@ class GraceSession:
                         wrapper_chars=0,
                         total_chars=0,
                         delivery_position=prior_delivery_pos,
+                        turn_id=self._turn_counter,
                         error=f"missing_source_evidence:{','.join(still_missing)}",
                     )
-                    self._last_receipt = abstain
-                    self._receipts.append(abstain)
-                    return abstain
+                    return self._record_new_receipt(abstain, active=False)
             return refreshed
         finally:
             self._revalidating = False
@@ -1781,10 +1846,7 @@ class GraceSession:
                 budget_shed_ids=self._active_turn_receipt.budget_shed_ids + removed_ids,
                 retained_after_budget=bool(rendered),
             )
-            self._active_turn_receipt = updated
-            self._last_receipt = updated
-            self._receipts.append(updated)
-            return updated
+            return self._record_new_receipt(updated, active=True, append_history=True)
         return None
 
     @staticmethod
@@ -1821,16 +1883,10 @@ class GraceSession:
         if not self.config.enabled or self._active_turn_receipt is None:
             return self._active_turn_receipt
         active_present, _ = self._detect_outbound_exposure(messages)
-        updated = replace(
-            self._active_turn_receipt,
+        return self._update_active_receipt(
             included_in_outbound=active_present,
             retained_after_budget=active_present,
         )
-        self._active_turn_receipt = updated
-        self._last_receipt = updated
-        if self._receipts:
-            self._receipts[-1] = updated
-        return updated
 
     def record_invocation_attempt(
         self,
@@ -1864,17 +1920,12 @@ class GraceSession:
         )
         self._invocation_history.append(entry)
         if self._active_turn_receipt is not None:
-            updated = replace(
-                self._active_turn_receipt,
+            self._update_active_receipt(
                 included_in_outbound=active_present,
                 retained_after_budget=active_present,
                 dispatch_attempted=True,
                 dispatch_attempts=self._active_turn_receipt.dispatch_attempts + 1,
             )
-            self._active_turn_receipt = updated
-            self._last_receipt = updated
-            if self._receipts:
-                self._receipts[-1] = updated
         return entry
 
     def record_invocation_outcome(
@@ -1901,52 +1952,33 @@ class GraceSession:
             )
             self._invocation_history[-1] = updated_inv
         if self._active_turn_receipt is not None:
-            rec_received = self._active_turn_receipt.response_received or (
-                response_observed and finish_reason in ("stop", "length")
-            )
+            rec_received = self._active_turn_receipt.response_received or response_observed
             rec_complete = self._active_turn_receipt.response_complete or response_complete
-            updated = replace(
-                self._active_turn_receipt,
+            self._update_active_receipt(
                 response_received=rec_received,
                 response_complete=rec_complete,
                 last_finish_reason=finish_reason,
             )
-            self._active_turn_receipt = updated
-            self._last_receipt = updated
-            if self._receipts:
-                self._receipts[-1] = updated
         return updated_inv
 
     def record_dispatch_attempt(self) -> GraceDeliveryReceipt | None:
         """Record one outbound provider dispatch attempt on the active turn receipt only."""
         if not self.config.enabled or self._active_turn_receipt is None:
             return self._active_turn_receipt
-        updated = replace(
-            self._active_turn_receipt,
+        return self._update_active_receipt(
             dispatch_attempted=True,
             dispatch_attempts=self._active_turn_receipt.dispatch_attempts + 1,
         )
-        self._active_turn_receipt = updated
-        self._last_receipt = updated
-        if self._receipts:
-            self._receipts[-1] = updated
-        return updated
 
     def record_response_received(self) -> GraceDeliveryReceipt | None:
-        """Record that the provider returned a complete response on the active turn receipt only."""
+        """Record that the provider returned a response on the active turn receipt only."""
         if not self.config.enabled or self._active_turn_receipt is None:
             return self._active_turn_receipt
-        updated = replace(
-            self._active_turn_receipt,
+        return self._update_active_receipt(
             response_received=True,
             response_complete=True,
             last_finish_reason=self._active_turn_receipt.last_finish_reason or "stop",
         )
-        self._active_turn_receipt = updated
-        self._last_receipt = updated
-        if self._receipts:
-            self._receipts[-1] = updated
-        return updated
 
     def context_messages(self) -> list[dict[str, str]]:
         """Return pinned GRACE memory messages after delivery-time freshness revalidation."""
@@ -1964,19 +1996,17 @@ class GraceSession:
         """Track turns and tokens elapsed since the last GRACE delivery."""
         self._intervening_turns += 1
         self._intervening_tokens += max(0, int(tokens))
-        if self._last_receipt is not None:
-            self._last_receipt = replace(
-                self._last_receipt,
-                intervening_turns=self._intervening_turns,
-                intervening_tokens=self._intervening_tokens,
-            )
+        self._update_active_receipt(
+            intervening_turns=self._intervening_turns,
+            intervening_tokens=self._intervening_tokens,
+        )
 
     def clear_turn_context(self) -> None:
-        """Clear turn-scoped active context and detach active turn receipt at a new turn boundary."""
-        self._turn_counter += 1
+        """Clear active context and detach active turn receipt without advancing turn_id."""
         self._active_context = ""
         self._active_records = ()
         self._active_turn_receipt = None
+        self._active_turn_receipt_index = None
         self._cache_key = None
         self._watched_source_paths = ()
         self._active_fingerprint = ""
@@ -1985,442 +2015,11 @@ class GraceSession:
         self._intervening_tokens = 0
 
     def invalidate(self) -> None:
-        """Clear cached GRACE context and worktree key."""
+        """Clear cached GRACE context and worktree key without advancing turn_id."""
         self.clear_turn_context()
 
 
-_CLAUSE_PUNCT_CHARS = frozenset({";", ".", "!", "?", "\n"})
-_DIRECT_QUOTE_CHARS = frozenset({'"', "`", "\u201c", "\u201d", "\u201e", "\u201f", "\u00ab", "\u00bb"})
-_MD_BLOCKQUOTE_RE = re.compile(r"(?:^|\n)[ \t]*>")
-_CONTRAST_WORDS = frozenset({"but", "however", "though", "але", "однак"})
-_ALLOWED_LEAD_IN_PHRASES = frozenset({("please",), ("будь", "ласка")})
-_ALLOWED_GAP_WORDS = frozenset(
-    {"the", "a", "an", "of", "for", "to", "in", "в", "у", "для", "до"}
-)
-_BLOCKING_CLAUSE_OPENERS = frozenset(
-    {
-        "what",
-        "why",
-        "how",
-        "does",
-        "should",
-        "could",
-        "would",
-        "can",
-        "may",
-        "explain",
-        "describe",
-        "що",
-        "чому",
-        "як",
-        "чи",
-        "можна",
-        "варто",
-        "поясни",
-        "опиши",
-    }
-)
-_BLOCKING_CLAUSE_PHRASES = (
-    # Negation & prohibition (EN + UK)
-    ("not",),
-    ("don't",),
-    ("do", "not"),
-    ("must", "not"),
-    ("never",),
-    ("no",),
-    ("without",),
-    ("avoid",),
-    ("refrain",),
-    ("prohibit",),
-    ("prohibited",),
-    ("forbid",),
-    ("forbidden",),
-    ("не",),
-    ("без",),
-    ("ніколи",),
-    ("заборонено",),
-    ("уникай",),
-    ("ні", "за", "яких", "умов"),
-    # Conditional / hypothetical (EN + UK)
-    ("if",),
-    ("suppose",),
-    ("what", "if"),
-    ("якщо",),
-    ("припустимо",),
-    # Historical (EN + UK)
-    ("historically",),
-    ("previously",),
-    ("was",),
-    ("were",),
-    ("changed",),
-    ("історично",),
-    ("раніше",),
-    ("було",),
-    # Cancellation / retraction (EN + UK)
-    ("cancel",),
-    ("scratch",),
-    ("ignore",),
-    ("disregard",),
-    ("never", "mind"),
-    ("nevermind",),
-    ("forget",),
-    ("abort",),
-    ("undo",),
-    ("actually",),
-    ("on", "second", "thought"),
-    ("скасуй",),
-    ("скасувати",),
-    ("відміни",),
-    ("відмінити",),
-    ("забудь",),
-    ("ігноруй",),
-    ("не", "треба"),
-    ("не", "потрібно"),
-    ("насправді",),
-    ("передумав",),
-    ("передумала",),
-)
-# Finite declarative / observed-behavior predicates in trailing text after TARGET_FORM.
-# If trailing text contains any of these, the clause may describe observed system behavior,
-# a bug report, or past behavior rather than an imperative change request -> fail closed.
-_OBSERVED_DECLARATIVE_TOKENS = frozenset(
-    {
-        # Copulas / auxiliaries indicating declarative statement rather than imperative
-        "is",
-        "are",
-        "am",
-        "has",
-        "have",
-        "had",
-        "does",
-        "did",
-        "been",
-        "being",
-        "seems",
-        "appears",
-        "became",
-        "becomes",
-        # Observed failure / runtime behavior verbs (present & past)
-        "fail",
-        "fails",
-        "failed",
-        "failing",
-        "throw",
-        "throws",
-        "threw",
-        "thrown",
-        "raise",
-        "raises",
-        "raised",
-        "return",
-        "returns",
-        "returned",
-        "crash",
-        "crashes",
-        "crashed",
-        "break",
-        "breaks",
-        "broke",
-        "broken",
-        "cause",
-        "causes",
-        "caused",
-        "produce",
-        "produces",
-        "produced",
-        "leak",
-        "leaks",
-        "leaked",
-        "hang",
-        "hangs",
-        "hung",
-        "trigger",
-        "triggers",
-        "triggered",
-        "emit",
-        "emits",
-        "emitted",
-        "drop",
-        "drops",
-        "dropped",
-        "skip",
-        "skips",
-        "skipped",
-        "ignore",
-        "ignores",
-        "ignored",
-        "accept",
-        "accepts",
-        "accepted",
-        "reject",
-        "rejects",
-        "rejected",
-        "still",
-        "currently",
-        "always",
-        "sometimes",
-        "often",
-        "recently",
-        "yesterday",
-        "traceback",
-        "exception",
-        # Ukrainian observed/declarative markers
-        "падає",
-        "впало",
-        "повертає",
-        "повернуло",
-        "викидає",
-        "кидає",
-        "зламано",
-        "працює",
-    }
-)
-_OBSERVED_ERROR_SUFFIX_RE = re.compile(r"^[A-Z][A-Za-z0-9_]*(?:Error|Exception|Warning)$")
-_PYTEST_NODE_RE = re.compile(
-    r"(?:FAILED|ERROR)\s+[A-Za-z0-9_./-]+(?:::([A-Za-z_][A-Za-z0-9_]*))+"
-)
 _EXCEPTION_NAME_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Warning))\b")
-
-
-def _norm_token(text: str) -> str:
-    return unicodedata.normalize("NFC", text).casefold()
-
-
-def _is_word_start(ch: str) -> bool:
-    cat = unicodedata.category(ch)
-    return bool(cat) and cat[0] in ("L", "N")
-
-
-def _is_word_cont(ch: str) -> bool:
-    cat = unicodedata.category(ch)
-    return bool(cat) and cat[0] in ("L", "N", "M")
-
-
-@dataclass(frozen=True)
-class _RawToken:
-    raw: str
-    norm: str
-    start: int
-    end: int
-
-
-def _tokenize_raw_codepoints(text: str) -> tuple[_RawToken, ...]:
-    """Tokenize raw text preserving exact Unicode code-point offsets."""
-    tokens: list[_RawToken] = []
-    n = len(text)
-    i = 0
-    while i < n:
-        ch = text[i]
-        if _is_word_start(ch):
-            start = i
-            i += 1
-            while i < n:
-                cur = text[i]
-                if _is_word_cont(cur):
-                    i += 1
-                elif cur == "'" and i + 1 < n and _is_word_start(text[i + 1]):
-                    i += 1
-                else:
-                    break
-            raw = text[start:i]
-            tokens.append(_RawToken(raw=raw, norm=_norm_token(raw), start=start, end=i))
-        else:
-            i += 1
-    return tuple(tokens)
-
-
-def _segment_clauses_preserving_quotes(text: str) -> list[tuple[int, int, str]]:
-    """Split text into clauses on punctuation and contrast words outside quotes."""
-    if not text:
-        return []
-    # First find punctuation boundaries outside direct quotes.
-    raw_segments: list[tuple[int, int, str]] = []
-    in_quote: str | None = None
-    seg_start = 0
-    for idx, ch in enumerate(text):
-        if ch in _DIRECT_QUOTE_CHARS:
-            if in_quote is None:
-                in_quote = ch
-            elif in_quote == ch or (in_quote == "\u201c" and ch == "\u201d") or (in_quote == "\u00ab" and ch == "\u00bb"):
-                in_quote = None
-            continue
-        if in_quote is None and ch in _CLAUSE_PUNCT_CHARS:
-            if idx > seg_start:
-                raw_segments.append((seg_start, idx, ch))
-            seg_start = idx + 1
-    if seg_start < len(text):
-        raw_segments.append((seg_start, len(text), ""))
-
-    # Then split each segment on contrast words outside quotes.
-    clauses: list[tuple[int, int, str]] = []
-    for s_start, s_end, trailing_punct in raw_segments:
-        seg_text = text[s_start:s_end]
-        if any(q in seg_text for q in _DIRECT_QUOTE_CHARS):
-            # Keep quoted segments intact so quote gate rejects them fail-closed.
-            clauses.append((s_start, s_end, trailing_punct))
-            continue
-        toks = _tokenize_raw_codepoints(seg_text)
-        sub_start = s_start
-        for tok in toks:
-            if tok.norm in _CONTRAST_WORDS:
-                cut = s_start + tok.start
-                if cut > sub_start:
-                    clauses.append((sub_start, cut, ""))
-                sub_start = s_start + tok.end
-        if sub_start < s_end:
-            clauses.append((sub_start, s_end, trailing_punct))
-    return clauses
-
-
-def _contains_phrase(toks: Sequence[_RawToken], phrase: tuple[str, ...]) -> bool:
-    plen = len(phrase)
-    if plen == 0 or len(toks) < plen:
-        return False
-    for i in range(len(toks) - plen + 1):
-        if all(toks[i + j].norm == phrase[j] for j in range(plen)):
-            return True
-    return False
-
-
-def _match_lexicon_token_spans(
-    toks: Sequence[_RawToken], forms: tuple[tuple[str, ...], ...]
-) -> list[tuple[int, int]]:
-    """Return leftmost-longest token index ranges (start_idx, end_idx_exclusive)."""
-    matches: list[tuple[int, int]] = []
-    n = len(toks)
-    for phrase in forms:
-        plen = len(phrase)
-        if plen == 0 or plen > n:
-            continue
-        for i in range(n - plen + 1):
-            if all(toks[i + j].norm == phrase[j] for j in range(plen)):
-                matches.append((i, i + plen))
-    matches.sort(key=lambda s: (s[0], -(s[1] - s[0])))
-    filtered: list[tuple[int, int]] = []
-    for start, end in matches:
-        if any(s <= start and end <= e for s, e in filtered):
-            continue
-        filtered.append((start, end))
-    return filtered
-
-
-_TRAILING_SCOPE_PREPOSITIONS = frozenset(
-    {
-        "in",
-        "for",
-        "to",
-        "on",
-        "with",
-        "by",
-        "from",
-        "at",
-        "of",
-        "under",
-        "per",
-        "across",
-        "using",
-        "via",
-        "в",
-        "у",
-        "для",
-        "до",
-        "на",
-        "з",
-        "із",
-        "при",
-        "через",
-    }
-)
-_DECLARATIVE_AUX_OR_ADVERB_TOKENS = frozenset(
-    {
-        "is",
-        "are",
-        "am",
-        "was",
-        "were",
-        "has",
-        "have",
-        "had",
-        "does",
-        "did",
-        "been",
-        "being",
-        "seems",
-        "appears",
-        "became",
-        "becomes",
-        "still",
-        "currently",
-        "always",
-        "sometimes",
-        "often",
-        "recently",
-        "yesterday",
-        "previously",
-        "historically",
-        "traceback",
-        "exception",
-        "падає",
-        "впало",
-        "повертає",
-        "повернуло",
-        "викидає",
-        "кидає",
-        "зламано",
-        "працює",
-    }
-)
-
-
-def _trailing_is_safe_imperative(trailing_toks: Sequence[_RawToken]) -> bool:
-    """Whitelist-based fail-closed check for trailing text after ``TARGET_FORM``.
-
-    Permits only three explicit imperative trailing shapes:
-    1. Empty trailing (``Update proposal scoring.``).
-    2. Scoped prepositional/infinitive modifier starting with a closed scoping
-       preposition (``for``, ``in``, ``to``, ``on``, ``with``, ``by``, ``from``,
-       ``at``, ``of``, ``under``, ``per``, ``across``, ``using``, ``via``, and UK
-       equivalents) containing no declarative auxiliary/adverb or Error/Exception name.
-    3. Short compound noun-phrase continuation (1–3 tokens) before end-of-clause or
-       a scoping preposition, where no token is a declarative auxiliary/adverb,
-       Error/Exception name, past/participle verb (``-ed``/``-ing``), or 3rd-person
-       singular predicate followed by a direct object (e.g. ``miscalculates totals``,
-       ``throws ValueError``, ``returns None``).
-
-    Any other trailing construction fails closed (abstains).
-    """
-    if not trailing_toks:
-        return True
-    for tok in trailing_toks:
-        if tok.norm in _DECLARATIVE_AUX_OR_ADVERB_TOKENS:
-            return False
-        if _OBSERVED_ERROR_SUFFIX_RE.match(tok.raw):
-            return False
-
-    first = trailing_toks[0].norm
-    if first in _TRAILING_SCOPE_PREPOSITIONS:
-        # Scoped prepositional phrase (e.g. "for empty lists", "in src/a.py", "to clamp at 1")
-        return True
-
-    # Otherwise, only allow a short noun-phrase head (1–3 tokens) immediately followed
-    # by end-of-clause or a scoping preposition, with no verb-like morphology.
-    prep_idx = next(
-        (i for i, t in enumerate(trailing_toks) if t.norm in _TRAILING_SCOPE_PREPOSITIONS),
-        len(trailing_toks),
-    )
-    head = trailing_toks[:prep_idx]
-    if not (1 <= len(head) <= 3):
-        return False
-    for idx, tok in enumerate(head):
-        n = tok.norm
-        if len(n) > 3 and (n.endswith("ed") or n.endswith("ing")):
-            return False
-        # A trailing-s/es word followed by another head token (e.g. "miscalculates totals",
-        # "throws ValueError", "returns None") is treated fail-closed as a 3rd-person verb
-        # + object rather than a plural head noun.
-        if n.endswith("s") and not n.endswith("ss") and idx < len(head) - 1:
-            return False
-    return True
 
 
 def _extract_paths_from_text(text: str, limit: int = 8) -> tuple[str, ...]:
@@ -2457,147 +2056,6 @@ def _extract_symbols_from_test_output(output: str, limit: int = 8) -> tuple[str,
 def _extract_dirty_repo_paths(repo_root: str) -> tuple[str, ...]:
     dirty = _run_git_readonly(repo_root, ["status", "--porcelain=v1", "--untracked-files=no"])
     return _extract_porcelain_paths(dirty)
-
-
-def _collect_lexicon_phrases(entry: Any) -> tuple[tuple[str, ...], ...]:
-    phrases: list[tuple[str, ...]] = []
-    raw_items: list[str] = []
-    if isinstance(entry, Mapping):
-        for lang_forms in entry.values():
-            if isinstance(lang_forms, (list, tuple)):
-                for item in lang_forms:
-                    if isinstance(item, str) and item.strip():
-                        raw_items.append(item.strip())
-    elif isinstance(entry, (list, tuple)):
-        for item in entry:
-            if isinstance(item, str) and item.strip():
-                raw_items.append(item.strip())
-    for item in raw_items:
-        pt = tuple(t.norm for t in _tokenize_raw_codepoints(item))
-        if pt:
-            phrases.append(pt)
-    return tuple(sorted(set(phrases), key=lambda s: (-len(s), s)))
-
-
-def build_grounded_applies_when_claims(
-    task: str,
-    records: Mapping[str, Mapping[str, Any]],
-) -> dict[str, list[dict[str, Any]]]:
-    """Build conservative Step A ``applies_when`` claim proposals strictly grounded in ``task``.
-
-    Fail-closed construction grammar (aligned with GRACE CONTRACT_v2_applies_when §2.3.2):
-    - Splits clauses on punctuation and contrast words (``but``/``however``/``though``/``але``/``однак``)
-      without splitting inside quotes.
-    - Abstains on quoted text, markdown blockquotes, questions (``?`` or interrogative/modal openers),
-      explain-only openers, negations/prohibitions, conditionals, historical markers, and cancellations.
-    - Requires ``clause_prefix`` to be empty or an allowed imperative lead-in (``please`` / ``будь ласка``).
-    - Requires ``gap`` between ``ACTION_FORM`` and ``TARGET_FORM`` to be 0–2 allowed function words.
-    - Abstains when trailing tokens after ``TARGET_FORM`` indicate observed/declarative/diagnostic
-      system behavior rather than an imperative change request.
-
-    GRACE's authoritative Step B verifier remains solely responsible for final applicability
-    and v1 governance verdicts.
-    """
-    if not isinstance(task, str) or not task.strip() or not records:
-        return {}
-    if _MD_BLOCKQUOTE_RE.search(task):
-        return {}
-
-    clauses = _segment_clauses_preserving_quotes(task)
-
-    claims_by_id: dict[str, list[dict[str, Any]]] = {}
-    for record_id, record in records.items():
-        if not isinstance(record, Mapping):
-            continue
-        rule = record.get("applies_when")
-        if not isinstance(rule, Mapping):
-            continue
-        lexicon = rule.get("lexicon")
-        any_rules = rule.get("any")
-        if not isinstance(lexicon, Mapping) or not isinstance(any_rules, list):
-            continue
-        actions_map = lexicon.get("actions")
-        targets_map = lexicon.get("targets")
-        if not isinstance(actions_map, Mapping) or not isinstance(targets_map, Mapping):
-            continue
-
-        record_claims: list[dict[str, Any]] = []
-        seen_keys: set[tuple[str, str, int, int]] = set()
-        for pair in any_rules:
-            if not isinstance(pair, Mapping):
-                continue
-            action = pair.get("action")
-            target = pair.get("target")
-            if not isinstance(action, str) or not isinstance(target, str):
-                continue
-            action_phrases = _collect_lexicon_phrases(actions_map.get(action))
-            target_phrases = _collect_lexicon_phrases(targets_map.get(target))
-            if not action_phrases or not target_phrases:
-                continue
-
-            for c_start, c_end, trailing_punct in clauses:
-                clause_text = task[c_start:c_end]
-                if not clause_text.strip():
-                    continue
-                if trailing_punct == "?":
-                    continue
-                if any(q in clause_text for q in _DIRECT_QUOTE_CHARS):
-                    continue
-                toks = _tokenize_raw_codepoints(clause_text)
-                if not toks:
-                    continue
-                if toks[0].norm in _BLOCKING_CLAUSE_OPENERS:
-                    continue
-                if any(_contains_phrase(toks, phrase) for phrase in _BLOCKING_CLAUSE_PHRASES):
-                    continue
-
-                a_spans = _match_lexicon_token_spans(toks, action_phrases)
-                t_spans = _match_lexicon_token_spans(toks, target_phrases)
-                if not a_spans or not t_spans:
-                    continue
-
-                for a_ti_start, a_ti_end in a_spans:
-                    prefix_norms = tuple(t.norm for t in toks[:a_ti_start])
-                    if prefix_norms and prefix_norms not in _ALLOWED_LEAD_IN_PHRASES:
-                        continue
-                    for t_ti_start, t_ti_end in t_spans:
-                        if a_ti_end > t_ti_start:
-                            continue
-                        gap_toks = toks[a_ti_end:t_ti_start]
-                        if len(gap_toks) > 2 or any(
-                            gt.norm not in _ALLOWED_GAP_WORDS for gt in gap_toks
-                        ):
-                            continue
-                        trailing_toks = toks[t_ti_end:]
-                        if not _trailing_is_safe_imperative(trailing_toks):
-                            continue
-                        w_start = c_start + toks[a_ti_start].start
-                        w_end = c_start + toks[t_ti_end - 1].end
-                        key = (action, target, w_start, w_end)
-                        if key in seen_keys:
-                            continue
-                        witness_text = task[w_start:w_end]
-                        if not witness_text:
-                            continue
-                        seen_keys.add(key)
-                        record_claims.append(
-                            {
-                                "action": action,
-                                "target": target,
-                                "polarity": "affirmed",
-                                "intent": "change_request",
-                                "temporal_scope": "current_task",
-                                "witness": {
-                                    "text": witness_text,
-                                    "start": w_start,
-                                    "end": w_end,
-                                },
-                            }
-                        )
-                        break
-        if record_claims:
-            claims_by_id[record_id] = record_claims
-    return claims_by_id
 
 
 class GraceActivationAdapter:
@@ -2693,15 +2151,10 @@ class GraceActivationAdapter:
         if receipt.delivered and self._continuations_used < self.max_continuations_per_turn:
             self._continuations_used += 1
             continuation_added = True
-            if self.session._last_receipt is not None:
-                updated_receipt = replace(
-                    self.session._last_receipt,
-                    decision_preceded_delivery=decision_already_made,
-                    continuation_turns_added=1,
-                )
-                self.session._last_receipt = updated_receipt
-                if self.session._receipts:
-                    self.session._receipts[-1] = updated_receipt
+            self.session.annotate_active_receipt(
+                decision_preceded_delivery=decision_already_made,
+                continuation_turns_added=1,
+            )
             # Single-owner rendering: GraceSession.context_messages() renders the
             # governed <grace_memory> packet once into readonly_files; the
             # continuation prompt does NOT duplicate the packet bytes.
@@ -2810,15 +2263,10 @@ class GraceActivationAdapter:
         if receipt.delivered and self._continuations_used < self.max_continuations_per_turn:
             self._continuations_used += 1
             continuation_added = True
-            if self.session._last_receipt is not None:
-                updated_receipt = replace(
-                    self.session._last_receipt,
-                    decision_preceded_delivery=True,
-                    continuation_turns_added=1,
-                )
-                self.session._last_receipt = updated_receipt
-                if self.session._receipts:
-                    self.session._receipts[-1] = updated_receipt
+            self.session.annotate_active_receipt(
+                decision_preceded_delivery=True,
+                continuation_turns_added=1,
+            )
             # Single-owner rendering: GraceSession.context_messages() renders the
             # governed <grace_memory> packet once into readonly_files.
             continuation = (

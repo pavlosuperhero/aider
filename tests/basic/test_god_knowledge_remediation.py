@@ -30,7 +30,6 @@ from aider.grace import (
     GraceConfig,
     GraceQueryRequest,
     GraceSession,
-    build_grounded_applies_when_claims,
 )
 from aider.hooks import EditProposal, TestRunObservation
 from aider.io import InputOutput
@@ -337,59 +336,20 @@ def test_wp4_oracle_receipt_reflects_combined_budget_shedding(tmp_path: Path, mo
 # ---------------------------------------------------------------------------
 
 
-def test_wp2_grounded_claims_builder_extracts_exact_codepoint_witness_and_skips_unmatched() -> None:
-    """RC-04: Grounded Step A claim builder extracts exact code-point slices only for declared lexicon matches."""
-    record = {
-        "id": "R-002",
-        "applies_when": {
-            "schema_version": 1,
-            "lexicon": {
-                "actions": {"modify": {"en": ["change", "modify", "update"]}},
-                "targets": {"proposal_scoring": {"en": ["proposal scoring"]}},
-            },
-            "any": [{"action": "modify", "target": "proposal_scoring"}],
-        },
-    }
-
-    task = "Please update the proposal scoring weights."
-    claims = build_grounded_applies_when_claims(task, {"R-002": record})
-    assert "R-002" in claims
-    c = claims["R-002"][0]
-    assert c["action"] == "modify"
-    assert c["target"] == "proposal_scoring"
-    w = c["witness"]
-    assert task[w["start"] : w["end"]] == w["text"]
-    assert "update" in w["text"].lower()
-    assert "proposal scoring" in w["text"].lower()
-
-    # Unrelated task must produce zero claims
-    assert build_grounded_applies_when_claims("Fix logging format", {"R-002": record}) == {}
-
-
-def test_wp2_grace_session_inspects_rule_and_submits_claims_json_without_autoconfirming_legacy(
+def test_wp2_automatic_nl_claim_construction_disabled_preserves_previews_and_explicit_claims(
     tmp_path: Path,
 ) -> None:
-    """RC-04: GraceSession fetches applies_when rule on inspect_rule preview and submits --claims-json;
-    legacy trigger_not_confirmed preview is NEVER auto-confirmed."""
+    """Pass 04: DAEDAL disables automatic NL Step A claim synthesis (0 false confirmations,
+    0 extra get/query calls), preserves candidate_previews, and forwards explicit caller-supplied
+    claims_json and confirm_triggers verbatim to GRACE."""
     (tmp_path / "memory").mkdir()
     store = tmp_path / "memory" / "store.jsonl"
     store.write_text("", encoding="utf-8")
 
-    rule_record = {
-        "id": "R-RULE-1",
-        "type": "episode",
-        "applies_when": {
-            "schema_version": 1,
-            "lexicon": {
-                "actions": {"modify": {"en": ["change", "modify"]}},
-                "targets": {"proposal_scoring": {"en": ["proposal scoring"]}},
-            },
-            "any": [{"action": "modify", "target": "proposal_scoring"}],
-        },
-    }
+    get_calls: list[tuple[str, ...]] = []
 
     def responder(req: GraceQueryRequest) -> dict[str, Any]:
-        if req.claims_json is None:
+        if req.claims_json is None and not req.confirm_triggers:
             return make_payload(
                 withheld=[
                     {"record_id": "R-RULE-1", "reason": "no_witness"},
@@ -414,34 +374,80 @@ def test_wp2_grace_session_inspects_rule_and_submits_claims_json_without_autocon
                     },
                 ],
             )
-        parsed = json.loads(req.claims_json)
-        assert "R-RULE-1" in parsed
-        assert "R-LEGACY-1" not in parsed
-        assert req.confirm_triggers == ()
+        if req.claims_json is not None:
+            parsed = json.loads(req.claims_json)
+            assert "R-RULE-1" in parsed
+            assert "R-LEGACY-1" not in parsed
+            assert req.confirm_triggers == ()
+            return make_payload(
+                applicable_advice=[
+                    make_episode("R-RULE-1", confirmation_basis="deterministic_witness")
+                ],
+                withheld=[{"record_id": "R-LEGACY-1", "reason": "trigger_not_confirmed"}],
+            )
+        assert req.confirm_triggers == ("R-LEGACY-1",)
         return make_payload(
             applicable_advice=[
-                make_episode("R-RULE-1", confirmation_basis="deterministic_witness")
+                make_episode("R-LEGACY-1", confirmation_basis="explicit_confirm_trigger")
             ],
-            withheld=[{"record_id": "R-LEGACY-1", "reason": "trigger_not_confirmed"}],
         )
 
     transport = FakeGraceTransport(responder=responder)
-    transport.get = lambda store_path, ids, source_root=None: {
-        "status": "ok",
-        "record": rule_record,
-    }
+    transport.get = lambda store_path, ids, source_root=None: (
+        get_calls.append(tuple(ids)) or {"status": "ok", "record": {}}
+    )
 
     session = GraceSession(
         GraceConfig(enabled=True, mode="early", store_path=str(store), fail_open=False),
         transport=transport,
     )
-    receipt = session.prepare_turn("Change proposal scoring", repo_root=str(tmp_path))
 
+    # 1. Without explicit caller-supplied claims_json: abstains fail-closed, 1 query, 0 get calls
+    auto_receipt = session.prepare_turn(
+        "Update proposal scoring miscalculates.", repo_root=str(tmp_path)
+    )
+    assert len(transport.query_requests) == 1
+    assert get_calls == []
+    assert auto_receipt.delivered is False
+    assert auto_receipt.episode_ids == ()
+    assert auto_receipt.claims_proposed_ids == ()
+    assert auto_receipt.candidate_preview_ids == ("R-RULE-1", "R-LEGACY-1")
+
+    # 2. With explicit caller-supplied claims_json: forwarded verbatim to GRACE
+    explicit_claims = json.dumps(
+        {
+            "R-RULE-1": [
+                {
+                    "action": "modify",
+                    "target": "proposal_scoring",
+                    "polarity": "affirmed",
+                    "intent": "change_request",
+                    "temporal_scope": "current_task",
+                    "witness": {"text": "Change proposal scoring", "start": 0, "end": 23},
+                }
+            ]
+        }
+    )
+    explicit_receipt = session.prepare_turn(
+        "Change proposal scoring",
+        repo_root=str(tmp_path),
+        claims_json=explicit_claims,
+    )
     assert len(transport.query_requests) == 2
-    assert receipt.delivered is True
-    assert receipt.episode_ids == ("R-RULE-1",)
-    assert receipt.claims_proposed_ids == ("R-RULE-1",)
-    assert ("R-LEGACY-1", "trigger_not_confirmed") in receipt.withheld_reasons
+    assert get_calls == []
+    assert explicit_receipt.delivered is True
+    assert explicit_receipt.episode_ids == ("R-RULE-1",)
+    assert explicit_receipt.claims_proposed_ids == ("R-RULE-1",)
+    assert ("R-LEGACY-1", "trigger_not_confirmed") in explicit_receipt.withheld_reasons
+
+    # 3. With explicit caller-supplied confirm_triggers: forwarded verbatim to GRACE
+    legacy_receipt = session.prepare_turn(
+        "Change proposal scoring",
+        repo_root=str(tmp_path),
+        confirm_triggers=("R-LEGACY-1",),
+    )
+    assert legacy_receipt.delivered is True
+    assert legacy_receipt.episode_ids == ("R-LEGACY-1",)
 
 
 # ---------------------------------------------------------------------------
