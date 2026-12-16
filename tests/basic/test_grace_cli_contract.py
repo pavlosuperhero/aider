@@ -490,3 +490,82 @@ def test_real_cli_structured_applies_when_paired_controls(tmp_path: Path) -> Non
     assert any(
         rid == "R-002" and "digest_mismatch" in reason for rid, reason in stale.withheld_reasons
     )
+
+
+def test_real_cli_adversarial_a1_a2_a3_matrix() -> None:
+    """Corrective Pass 02: 27-case adversarial matrix (15 dev + 12 independent held-out)
+    against real GRACE v0.2.0 verify_applicability(). Enforces zero false confirmations."""
+    grace_repo = _locate_grace_v020_repo()
+    if str(grace_repo) not in sys.path:
+        sys.path.insert(0, str(grace_repo))
+    from aider.grace import build_grounded_applies_when_claims
+    from memory_core.applies_when import verify_applicability
+
+    record = {
+        "id": "R-ADV-1",
+        "applies_when": {
+            "schema_version": 1,
+            "lexicon": {
+                "actions": {
+                    "modify": {
+                        "en": ["change", "modify", "update"],
+                        "uk": ["змінити", "змінюй", "онови"],
+                    }
+                },
+                "targets": {
+                    "proposal_scoring": {
+                        "en": ["proposal scoring"],
+                        "uk": ["підрахунок proposal scoring"],
+                    }
+                },
+            },
+            "any": [{"action": "modify", "target": "proposal_scoring"}],
+        },
+    }
+
+    matrix = [
+        # Original 15 dev adversarial cases
+        ("positive_cmd", "Update the proposal scoring weights.", True),
+        ("negated_cmd", "Do not update the proposal scoring weights.", False),
+        ("prohibited_cmd", "Never modify proposal scoring under any circumstances.", False),
+        ("question", "Should we update proposal scoring?", False),
+        ("explain_only", "Explain how to update proposal scoring.", False),
+        ("hypothetical", "If we update proposal scoring, tests might break.", False),
+        ("observed_failure_prefix", "The service failed to update proposal scoring on startup.", False),
+        ("observed_failure_trailing", "Update proposal scoring failed with KeyError in CI.", False),
+        ("observed_past_behavior", "Update proposal scoring previously returned stale values.", False),
+        ("observed_bug_report", "Update proposal scoring throws ValueError on empty input.", False),
+        ("contrast_negated_second", "Update logging, but do not update proposal scoring.", False),
+        ("contrast_negated_first", "Do not update logging, but update proposal scoring.", True),
+        ("huge_gap", "Update the config file and also inspect why proposal scoring broke.", False),
+        ("quoted_mention", 'The ticket says "update proposal scoring" in the archive.', False),
+        ("double_mention", "Update proposal scoring. Also review proposal scoring.", False),
+        # Independent 12 held-out evaluation cases
+        ("eval_imperative_please", "Please modify proposal scoring for empty lists.", True),
+        ("eval_uk_imperative", "Будь ласка онови підрахунок proposal scoring.", True),
+        ("eval_uk_contrast_pos", "Не змінюй логування, але онови підрахунок proposal scoring.", True),
+        ("eval_uk_contrast_neg", "Онови логування, але не змінюй підрахунок proposal scoring.", False),
+        ("eval_negation_after_target", "Modify proposal scoring without breaking tests.", False),
+        ("eval_past_diagnostic", "Modify proposal scoring crashed during nightly build.", False),
+        ("eval_present_bug", "Change proposal scoring returns None for empty dicts.", False),
+        ("eval_copula_bug", "Update proposal scoring is broken on Python 3.12.", False),
+        ("eval_mixed_obs_and_req", "The cache is slow. Please change proposal scoring weights.", True),
+        ("eval_blockquote", "> Update proposal scoring immediately.", False),
+        ("eval_backtick_quote", "Run `update proposal scoring` only after migration.", False),
+        ("eval_ambiguous_modal", "Could we change proposal scoring next sprint?", False),
+    ]
+
+    false_confirmations = []
+    false_abstentions = []
+    for name, task, expected in matrix:
+        claims = build_grounded_applies_when_claims(task, {"R-ADV-1": record}).get("R-ADV-1", [])
+        res = verify_applicability(record, task, claims=claims) if claims else None
+        admitted = bool(res and res.applicability_verdict == "verified")
+        if not expected and admitted:
+            false_confirmations.append(name)
+        elif expected and not admitted:
+            false_abstentions.append(name)
+
+    assert false_confirmations == []
+    assert false_abstentions == []
+

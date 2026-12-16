@@ -633,4 +633,132 @@ def test_wp1_mode_comparison_adaptive_vs_strict_vs_always() -> None:
     assert len(calls) == 1
     assert p_always.last_search_record is not None
     assert p_always.last_search_record.status == "returned_unverified"
+    r_always = p_always.turn_receipt()
+    assert r_always.mode == "always"
+    assert r_always.focused_passage_ids == (f"{len(calls):024d}",)
+    assert r_always.delivered_passage_ids == (f"{len(calls):024d}",)
+
+
+def test_a4_a5_dispatch_lifecycle_normal_abort_retry_and_focused_retention(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A4 & A5: Verify rendered vs outbound vs dispatch_attempted vs response_received,
+    retry without duplicate receipts, and foundation shedding preserving focused passages."""
+    repo = git.Repo.init(tmp_path)
+    with repo.config_writer() as cfg:
+        cfg.set_value("user", "name", "Test")
+        cfg.set_value("user", "email", "test@example.invalid")
+    f = tmp_path / "app.py"
+    f.write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "memory").mkdir()
+    (tmp_path / "memory" / "facts.jsonl").write_text("", encoding="utf-8")
+    (tmp_path / "memory" / "episodes.jsonl").write_text("", encoding="utf-8")
+    (tmp_path / "memory" / "store.jsonl").write_text("", encoding="utf-8")
+    repo.index.add(["app.py", "memory/facts.jsonl", "memory/episodes.jsonl"])
+    repo.index.commit("init")
+    monkeypatch.chdir(tmp_path)
+
+    def oracle_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sources":
+            return httpx.Response(
+                200,
+                json={
+                    "sources": [
+                        {"source": "/data/clean-architecture/clean.html"},
+                        {"source": "/data/think-python/think.pdf"},
+                        {"source": "/data/network-protocol-rfcs/rfc9110.txt"},
+                    ]
+                },
+            )
+        src = json.loads(request.content).get("source")
+        pid = {"clean-architecture": "a" * 24, "think-python": "b" * 24}.get(src, "f" * 24)
+        return httpx.Response(
+            200,
+            json={"results": [_passage(pid, src, f"/data/{src}/doc.txt", "Short body")]},
+        )
+
+    oracle_session = create_oracle_provider(
+        OracleConfig(enabled=True, mode="adaptive", fail_open=True, max_context_tokens=20000),
+        transport=httpx.MockTransport(oracle_handler),
+    )
+    grace_transport = FakeGraceTransport(responses=[make_payload(selected=[make_fact("F-DISP-1")])])
+    grace_session = GraceSession(
+        GraceConfig(enabled=True, mode="early", store_path=str(tmp_path / "memory" / "store.jsonl")),
+        transport=grace_transport,
+    )
+
+    model = _make_model(monkeypatch, max_input_tokens=100000)
+    coder = Coder.create(
+        main_model=model,
+        edit_format="whole",
+        fnames=[str(f)],
+        io=InputOutput(yes=True, pretty=False, fancy_input=False),
+        oracle_provider=oracle_session,
+        grace_provider=grace_session,
+        auto_commits=False,
+        auto_lint=False,
+        auto_test=False,
+        stream=False,
+        map_tokens=0,
+        detect_urls=False,
+    )
+    msg = coder.get_oracle_message("Update app.py")
+
+    # Rendered before dispatch: dispatch_attempted must be False
+    assert grace_session.last_receipt.rendered is True
+    assert grace_session.last_receipt.included_in_outbound is False
+    assert grace_session.last_receipt.dispatch_attempted is False
+    assert grace_session.last_receipt.response_received is False
+
+    # Case 1: Abort before dispatch (check_tokens returns False)
+    coder.init_before_message()
+    monkeypatch.setattr(coder, "check_tokens", lambda msgs: False)
+    list(coder.send_message(msg))
+    assert grace_session.last_receipt.included_in_outbound is True
+    assert grace_session.last_receipt.dispatch_attempted is False
+    assert grace_session.last_receipt.response_received is False
+    assert oracle_session.turn_receipt().dispatch_attempted is False
+
+    # Case 2: Dispatch failure (send raises generic Exception)
+    coder.init_before_message()
+    monkeypatch.setattr(coder, "check_tokens", lambda msgs: True)
+    def fail_send(messages, functions=None):
+        raise RuntimeError("transport down")
+        yield  # pragma: no cover
+    monkeypatch.setattr(coder, "send", fail_send)
+    list(coder.send_message("retry turn"))
+    assert grace_session.last_receipt.dispatch_attempted is True
+    assert grace_session.last_receipt.dispatch_attempts == 1
+    assert grace_session.last_receipt.response_received is False
+
+    # Case 3: Successful dispatch -> response_received True, no duplicate receipt
+    coder.init_before_message()
+    receipt_count_before = len(grace_session.receipts)
+    def ok_send(messages, functions=None):
+        coder.partial_response_content = "ok"
+        coder.partial_response_function_call = None
+        return iter(())
+    monkeypatch.setattr(coder, "send", ok_send)
+    list(coder.send_message("success turn"))
+    assert grace_session.last_receipt.dispatch_attempted is True
+    assert grace_session.last_receipt.dispatch_attempts == 2
+    assert grace_session.last_receipt.response_received is True
+    assert len(grace_session.receipts) == receipt_count_before
+
+    # Case 4 (A5): Focused search followed by foundation budget shedding retains focused passage ID
+    reply = oracle_session.respond(
+        '<oracle_search>{"query":"RFC 9110","source":"network-protocol-rfcs"}</oracle_search>',
+        len,
+    )
+    assert reply is not None
+    oracle_session.apply_budget_shedding()
+    r = oracle_session.turn_receipt()
+    assert r.foundations_shed_by_budget is True
+    assert "a" * 24 not in r.delivered_passage_ids
+    assert "b" * 24 not in r.delivered_passage_ids
+    assert "f" * 24 in r.delivered_passage_ids
+    # Verify actual outbound message scan matches retained focused passage
+    oracle_session.record_outbound_messages([{"role": "user", "content": reply}])
+    assert oracle_session.turn_receipt().included_passage_ids == ("f" * 24,)
+
 

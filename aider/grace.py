@@ -15,12 +15,13 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -371,6 +372,12 @@ class GraceDeliveryReceipt:
     cache_rebuilt: bool = False
     budget_shed_ids: tuple[str, ...] = ()
     claims_proposed_ids: tuple[str, ...] = ()
+    rendered: bool = False
+    retained_after_budget: bool = False
+    included_in_outbound: bool = False
+    dispatch_attempted: bool = False
+    response_received: bool = False
+    dispatch_attempts: int = 0
 
 
 @dataclass(frozen=True)
@@ -1521,6 +1528,12 @@ class GraceSession:
             error=None,
             cache_rebuilt=cache_rebuilt,
             claims_proposed_ids=claims_proposed_ids,
+            rendered=bool(rendered),
+            retained_after_budget=bool(rendered),
+            included_in_outbound=False,
+            dispatch_attempted=False,
+            response_received=False,
+            dispatch_attempts=0,
         )
 
         self._active_context = rendered
@@ -1727,11 +1740,60 @@ class GraceSession:
                 wrapper_chars=wrapper_chars,
                 total_chars=governed_chars + wrapper_chars,
                 budget_shed_ids=self._last_receipt.budget_shed_ids + removed_ids,
+                retained_after_budget=bool(rendered),
             )
             self._last_receipt = updated
             self._receipts.append(updated)
             return updated
         return None
+
+    def record_outbound_messages(self, messages: list[dict[str, Any]]) -> GraceDeliveryReceipt | None:
+        """Verify whether the rendered GRACE packet is present in final outbound messages."""
+        if not self.config.enabled or self._last_receipt is None:
+            return self._last_receipt
+        present = bool(
+            self._active_context
+            and any(
+                isinstance(m, Mapping) and self._active_context in str(m.get("content", ""))
+                for m in messages
+            )
+        )
+        updated = replace(
+            self._last_receipt,
+            included_in_outbound=present,
+            retained_after_budget=present,
+        )
+        self._last_receipt = updated
+        if self._receipts:
+            self._receipts[-1] = updated
+        return updated
+
+    def record_dispatch_attempt(self) -> GraceDeliveryReceipt | None:
+        """Record one outbound provider dispatch attempt without duplicating receipts."""
+        if not self.config.enabled or self._last_receipt is None:
+            return self._last_receipt
+        updated = replace(
+            self._last_receipt,
+            dispatch_attempted=True,
+            dispatch_attempts=self._last_receipt.dispatch_attempts + 1,
+        )
+        self._last_receipt = updated
+        if self._receipts:
+            self._receipts[-1] = updated
+        return updated
+
+    def record_response_received(self) -> GraceDeliveryReceipt | None:
+        """Record that the provider returned a response for the dispatched messages."""
+        if not self.config.enabled or self._last_receipt is None:
+            return self._last_receipt
+        updated = replace(
+            self._last_receipt,
+            response_received=True,
+        )
+        self._last_receipt = updated
+        if self._receipts:
+            self._receipts[-1] = updated
+        return updated
 
     def context_messages(self) -> list[dict[str, str]]:
         """Return pinned GRACE memory messages after delivery-time freshness revalidation."""
@@ -1772,11 +1834,331 @@ class GraceSession:
         self.clear_turn_context()
 
 
-_CLAUSE_SEP_RE = re.compile(r"[.;!?\n]+")
+_CLAUSE_PUNCT_CHARS = frozenset({";", ".", "!", "?", "\n"})
+_DIRECT_QUOTE_CHARS = frozenset({'"', "`", "\u201c", "\u201d", "\u201e", "\u201f", "\u00ab", "\u00bb"})
+_MD_BLOCKQUOTE_RE = re.compile(r"(?:^|\n)[ \t]*>")
+_CONTRAST_WORDS = frozenset({"but", "however", "though", "але", "однак"})
+_ALLOWED_LEAD_IN_PHRASES = frozenset({("please",), ("будь", "ласка")})
+_ALLOWED_GAP_WORDS = frozenset(
+    {"the", "a", "an", "of", "for", "to", "in", "в", "у", "для", "до"}
+)
+_BLOCKING_CLAUSE_OPENERS = frozenset(
+    {
+        "what",
+        "why",
+        "how",
+        "does",
+        "should",
+        "could",
+        "would",
+        "can",
+        "may",
+        "explain",
+        "describe",
+        "що",
+        "чому",
+        "як",
+        "чи",
+        "можна",
+        "варто",
+        "поясни",
+        "опиши",
+    }
+)
+_BLOCKING_CLAUSE_PHRASES = (
+    # Negation & prohibition (EN + UK)
+    ("not",),
+    ("don't",),
+    ("do", "not"),
+    ("must", "not"),
+    ("never",),
+    ("no",),
+    ("without",),
+    ("avoid",),
+    ("refrain",),
+    ("prohibit",),
+    ("prohibited",),
+    ("forbid",),
+    ("forbidden",),
+    ("не",),
+    ("без",),
+    ("ніколи",),
+    ("заборонено",),
+    ("уникай",),
+    ("ні", "за", "яких", "умов"),
+    # Conditional / hypothetical (EN + UK)
+    ("if",),
+    ("suppose",),
+    ("what", "if"),
+    ("якщо",),
+    ("припустимо",),
+    # Historical (EN + UK)
+    ("historically",),
+    ("previously",),
+    ("was",),
+    ("were",),
+    ("changed",),
+    ("історично",),
+    ("раніше",),
+    ("було",),
+    # Cancellation / retraction (EN + UK)
+    ("cancel",),
+    ("scratch",),
+    ("ignore",),
+    ("disregard",),
+    ("never", "mind"),
+    ("nevermind",),
+    ("forget",),
+    ("abort",),
+    ("undo",),
+    ("actually",),
+    ("on", "second", "thought"),
+    ("скасуй",),
+    ("скасувати",),
+    ("відміни",),
+    ("відмінити",),
+    ("забудь",),
+    ("ігноруй",),
+    ("не", "треба"),
+    ("не", "потрібно"),
+    ("насправді",),
+    ("передумав",),
+    ("передумала",),
+)
+# Finite declarative / observed-behavior predicates in trailing text after TARGET_FORM.
+# If trailing text contains any of these, the clause may describe observed system behavior,
+# a bug report, or past behavior rather than an imperative change request -> fail closed.
+_OBSERVED_DECLARATIVE_TOKENS = frozenset(
+    {
+        # Copulas / auxiliaries indicating declarative statement rather than imperative
+        "is",
+        "are",
+        "am",
+        "has",
+        "have",
+        "had",
+        "does",
+        "did",
+        "been",
+        "being",
+        "seems",
+        "appears",
+        "became",
+        "becomes",
+        # Observed failure / runtime behavior verbs (present & past)
+        "fail",
+        "fails",
+        "failed",
+        "failing",
+        "throw",
+        "throws",
+        "threw",
+        "thrown",
+        "raise",
+        "raises",
+        "raised",
+        "return",
+        "returns",
+        "returned",
+        "crash",
+        "crashes",
+        "crashed",
+        "break",
+        "breaks",
+        "broke",
+        "broken",
+        "cause",
+        "causes",
+        "caused",
+        "produce",
+        "produces",
+        "produced",
+        "leak",
+        "leaks",
+        "leaked",
+        "hang",
+        "hangs",
+        "hung",
+        "trigger",
+        "triggers",
+        "triggered",
+        "emit",
+        "emits",
+        "emitted",
+        "drop",
+        "drops",
+        "dropped",
+        "skip",
+        "skips",
+        "skipped",
+        "ignore",
+        "ignores",
+        "ignored",
+        "accept",
+        "accepts",
+        "accepted",
+        "reject",
+        "rejects",
+        "rejected",
+        "still",
+        "currently",
+        "always",
+        "sometimes",
+        "often",
+        "recently",
+        "yesterday",
+        "traceback",
+        "exception",
+        # Ukrainian observed/declarative markers
+        "падає",
+        "впало",
+        "повертає",
+        "повернуло",
+        "викидає",
+        "кидає",
+        "зламано",
+        "працює",
+    }
+)
+_OBSERVED_ERROR_SUFFIX_RE = re.compile(r"^[A-Z][A-Za-z0-9_]*(?:Error|Exception|Warning)$")
 _PYTEST_NODE_RE = re.compile(
     r"(?:FAILED|ERROR)\s+[A-Za-z0-9_./-]+(?:::([A-Za-z_][A-Za-z0-9_]*))+"
 )
 _EXCEPTION_NAME_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Warning))\b")
+
+
+def _norm_token(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def _is_word_start(ch: str) -> bool:
+    cat = unicodedata.category(ch)
+    return bool(cat) and cat[0] in ("L", "N")
+
+
+def _is_word_cont(ch: str) -> bool:
+    cat = unicodedata.category(ch)
+    return bool(cat) and cat[0] in ("L", "N", "M")
+
+
+@dataclass(frozen=True)
+class _RawToken:
+    raw: str
+    norm: str
+    start: int
+    end: int
+
+
+def _tokenize_raw_codepoints(text: str) -> tuple[_RawToken, ...]:
+    """Tokenize raw text preserving exact Unicode code-point offsets."""
+    tokens: list[_RawToken] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if _is_word_start(ch):
+            start = i
+            i += 1
+            while i < n:
+                cur = text[i]
+                if _is_word_cont(cur):
+                    i += 1
+                elif cur == "'" and i + 1 < n and _is_word_start(text[i + 1]):
+                    i += 1
+                else:
+                    break
+            raw = text[start:i]
+            tokens.append(_RawToken(raw=raw, norm=_norm_token(raw), start=start, end=i))
+        else:
+            i += 1
+    return tuple(tokens)
+
+
+def _segment_clauses_preserving_quotes(text: str) -> list[tuple[int, int, str]]:
+    """Split text into clauses on punctuation and contrast words outside quotes."""
+    if not text:
+        return []
+    # First find punctuation boundaries outside direct quotes.
+    raw_segments: list[tuple[int, int, str]] = []
+    in_quote: str | None = None
+    seg_start = 0
+    for idx, ch in enumerate(text):
+        if ch in _DIRECT_QUOTE_CHARS:
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch or (in_quote == "\u201c" and ch == "\u201d") or (in_quote == "\u00ab" and ch == "\u00bb"):
+                in_quote = None
+            continue
+        if in_quote is None and ch in _CLAUSE_PUNCT_CHARS:
+            if idx > seg_start:
+                raw_segments.append((seg_start, idx, ch))
+            seg_start = idx + 1
+    if seg_start < len(text):
+        raw_segments.append((seg_start, len(text), ""))
+
+    # Then split each segment on contrast words outside quotes.
+    clauses: list[tuple[int, int, str]] = []
+    for s_start, s_end, trailing_punct in raw_segments:
+        seg_text = text[s_start:s_end]
+        if any(q in seg_text for q in _DIRECT_QUOTE_CHARS):
+            # Keep quoted segments intact so quote gate rejects them fail-closed.
+            clauses.append((s_start, s_end, trailing_punct))
+            continue
+        toks = _tokenize_raw_codepoints(seg_text)
+        sub_start = s_start
+        for tok in toks:
+            if tok.norm in _CONTRAST_WORDS:
+                cut = s_start + tok.start
+                if cut > sub_start:
+                    clauses.append((sub_start, cut, ""))
+                sub_start = s_start + tok.end
+        if sub_start < s_end:
+            clauses.append((sub_start, s_end, trailing_punct))
+    return clauses
+
+
+def _contains_phrase(toks: Sequence[_RawToken], phrase: tuple[str, ...]) -> bool:
+    plen = len(phrase)
+    if plen == 0 or len(toks) < plen:
+        return False
+    for i in range(len(toks) - plen + 1):
+        if all(toks[i + j].norm == phrase[j] for j in range(plen)):
+            return True
+    return False
+
+
+def _match_lexicon_token_spans(
+    toks: Sequence[_RawToken], forms: tuple[tuple[str, ...], ...]
+) -> list[tuple[int, int]]:
+    """Return leftmost-longest token index ranges (start_idx, end_idx_exclusive)."""
+    matches: list[tuple[int, int]] = []
+    n = len(toks)
+    for phrase in forms:
+        plen = len(phrase)
+        if plen == 0 or plen > n:
+            continue
+        for i in range(n - plen + 1):
+            if all(toks[i + j].norm == phrase[j] for j in range(plen)):
+                matches.append((i, i + plen))
+    matches.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+    filtered: list[tuple[int, int]] = []
+    for start, end in matches:
+        if any(s <= start and end <= e for s, e in filtered):
+            continue
+        filtered.append((start, end))
+    return filtered
+
+
+def _trailing_is_safe_imperative(trailing_toks: Sequence[_RawToken]) -> bool:
+    """Fail-closed check that trailing tokens after TARGET_FORM do not express observed behavior."""
+    if not trailing_toks:
+        return True
+    for tok in trailing_toks:
+        if tok.norm in _OBSERVED_DECLARATIVE_TOKENS:
+            return False
+        if _OBSERVED_ERROR_SUFFIX_RE.match(tok.raw):
+            return False
+    return True
 
 
 def _extract_paths_from_text(text: str, limit: int = 8) -> tuple[str, ...]:
@@ -1815,61 +2197,51 @@ def _extract_dirty_repo_paths(repo_root: str) -> tuple[str, ...]:
     return _extract_porcelain_paths(dirty)
 
 
-def _collect_lexicon_forms(entry: Any) -> tuple[str, ...]:
-    forms: list[str] = []
+def _collect_lexicon_phrases(entry: Any) -> tuple[tuple[str, ...], ...]:
+    phrases: list[tuple[str, ...]] = []
+    raw_items: list[str] = []
     if isinstance(entry, Mapping):
         for lang_forms in entry.values():
             if isinstance(lang_forms, (list, tuple)):
                 for item in lang_forms:
                     if isinstance(item, str) and item.strip():
-                        forms.append(item.strip())
+                        raw_items.append(item.strip())
     elif isinstance(entry, (list, tuple)):
         for item in entry:
             if isinstance(item, str) and item.strip():
-                forms.append(item.strip())
-    # Longest first for leftmost-longest preference.
-    return tuple(sorted(set(forms), key=lambda s: (-len(s), s)))
-
-
-def _find_whole_token_spans(text: str, forms: tuple[str, ...]) -> list[tuple[int, int]]:
-    spans: list[tuple[int, int]] = []
-    for form in forms:
-        pattern = re.compile(r"(?<!\w)" + re.escape(form) + r"(?!\w)", re.IGNORECASE)
-        for m in pattern.finditer(text):
-            spans.append((m.start(), m.end()))
-    # Leftmost-longest deduplication.
-    spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
-    filtered: list[tuple[int, int]] = []
-    for start, end in spans:
-        if any(s <= start and end <= e for s, e in filtered):
-            continue
-        filtered.append((start, end))
-    return filtered
+                raw_items.append(item.strip())
+    for item in raw_items:
+        pt = tuple(t.norm for t in _tokenize_raw_codepoints(item))
+        if pt:
+            phrases.append(pt)
+    return tuple(sorted(set(phrases), key=lambda s: (-len(s), s)))
 
 
 def build_grounded_applies_when_claims(
     task: str,
     records: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, list[dict[str, Any]]]:
-    """Build untrusted Step A ``applies_when`` claim proposals strictly grounded in ``task``.
+    """Build conservative Step A ``applies_when`` claim proposals strictly grounded in ``task``.
 
-    Never decides applicability: emits claims only when literal whole-token forms
-    from a record's own ``applies_when.lexicon`` occur in order within a single
-    clause of the unmodified ``task`` string. GRACE's authoritative Step B
-    verifier remains solely responsible for negation, intent, contradiction,
-    construction, and eligibility checks.
+    Fail-closed construction grammar (aligned with GRACE CONTRACT_v2_applies_when §2.3.2):
+    - Splits clauses on punctuation and contrast words (``but``/``however``/``though``/``але``/``однак``)
+      without splitting inside quotes.
+    - Abstains on quoted text, markdown blockquotes, questions (``?`` or interrogative/modal openers),
+      explain-only openers, negations/prohibitions, conditionals, historical markers, and cancellations.
+    - Requires ``clause_prefix`` to be empty or an allowed imperative lead-in (``please`` / ``будь ласка``).
+    - Requires ``gap`` between ``ACTION_FORM`` and ``TARGET_FORM`` to be 0–2 allowed function words.
+    - Abstains when trailing tokens after ``TARGET_FORM`` indicate observed/declarative/diagnostic
+      system behavior rather than an imperative change request.
+
+    GRACE's authoritative Step B verifier remains solely responsible for final applicability
+    and v1 governance verdicts.
     """
     if not isinstance(task, str) or not task.strip() or not records:
         return {}
+    if _MD_BLOCKQUOTE_RE.search(task):
+        return {}
 
-    clauses: list[tuple[int, int]] = []
-    cursor = 0
-    for sep in _CLAUSE_SEP_RE.finditer(task):
-        if sep.start() > cursor:
-            clauses.append((cursor, sep.start()))
-        cursor = sep.end()
-    if cursor < len(task):
-        clauses.append((cursor, len(task)))
+    clauses = _segment_clauses_preserving_quotes(task)
 
     claims_by_id: dict[str, list[dict[str, Any]]] = {}
     for record_id, record in records.items():
@@ -1896,23 +2268,49 @@ def build_grounded_applies_when_claims(
             target = pair.get("target")
             if not isinstance(action, str) or not isinstance(target, str):
                 continue
-            action_forms = _collect_lexicon_forms(actions_map.get(action))
-            target_forms = _collect_lexicon_forms(targets_map.get(target))
-            if not action_forms or not target_forms:
+            action_phrases = _collect_lexicon_phrases(actions_map.get(action))
+            target_phrases = _collect_lexicon_phrases(targets_map.get(target))
+            if not action_phrases or not target_phrases:
                 continue
 
-            for c_start, c_end in clauses:
+            for c_start, c_end, trailing_punct in clauses:
                 clause_text = task[c_start:c_end]
-                a_spans = _find_whole_token_spans(clause_text, action_forms)
-                t_spans = _find_whole_token_spans(clause_text, target_forms)
+                if not clause_text.strip():
+                    continue
+                if trailing_punct == "?":
+                    continue
+                if any(q in clause_text for q in _DIRECT_QUOTE_CHARS):
+                    continue
+                toks = _tokenize_raw_codepoints(clause_text)
+                if not toks:
+                    continue
+                if toks[0].norm in _BLOCKING_CLAUSE_OPENERS:
+                    continue
+                if any(_contains_phrase(toks, phrase) for phrase in _BLOCKING_CLAUSE_PHRASES):
+                    continue
+
+                a_spans = _match_lexicon_token_spans(toks, action_phrases)
+                t_spans = _match_lexicon_token_spans(toks, target_phrases)
                 if not a_spans or not t_spans:
                     continue
-                for a_start, a_end in a_spans:
-                    for t_start, t_end in t_spans:
-                        if a_end > t_start:
+
+                for a_ti_start, a_ti_end in a_spans:
+                    prefix_norms = tuple(t.norm for t in toks[:a_ti_start])
+                    if prefix_norms and prefix_norms not in _ALLOWED_LEAD_IN_PHRASES:
+                        continue
+                    for t_ti_start, t_ti_end in t_spans:
+                        if a_ti_end > t_ti_start:
                             continue
-                        w_start = c_start + a_start
-                        w_end = c_start + t_end
+                        gap_toks = toks[a_ti_end:t_ti_start]
+                        if len(gap_toks) > 2 or any(
+                            gt.norm not in _ALLOWED_GAP_WORDS for gt in gap_toks
+                        ):
+                            continue
+                        trailing_toks = toks[t_ti_end:]
+                        if not _trailing_is_safe_imperative(trailing_toks):
+                            continue
+                        w_start = c_start + toks[a_ti_start].start
+                        w_end = c_start + toks[t_ti_end - 1].end
                         key = (action, target, w_start, w_end)
                         if key in seen_keys:
                             continue

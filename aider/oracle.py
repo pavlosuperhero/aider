@@ -170,6 +170,64 @@ class OracleContextProvider:
         self.config = config
         self.transport = transport
         self.last_search_record: OracleSearchRecord | None = None
+        self._shed_by_budget: bool = False
+        self._included_passage_ids: tuple[str, ...] = ()
+        self._dispatch_attempted: bool = False
+        self._response_received: bool = False
+        self._dispatch_attempts: int = 0
+
+    def apply_budget_shedding(self) -> "OracleDeliveryReceipt":
+        self._shed_by_budget = True
+        return self.turn_receipt()
+
+    def record_outbound_messages(self, messages) -> "OracleDeliveryReceipt":
+        rec = self.last_search_record
+        known = rec.passage_ids if rec is not None else ()
+        if not known:
+            self._included_passage_ids = ()
+        else:
+            joined = "\n".join(
+                str(m.get("content", "")) for m in messages if isinstance(m, dict)
+            )
+            self._included_passage_ids = tuple(pid for pid in known if pid in joined)
+        return self.turn_receipt()
+
+    def record_dispatch_attempt(self) -> "OracleDeliveryReceipt":
+        self._dispatch_attempted = True
+        self._dispatch_attempts += 1
+        return self.turn_receipt()
+
+    def record_response_received(self) -> "OracleDeliveryReceipt":
+        self._response_received = True
+        return self.turn_receipt()
+
+    def turn_receipt(self) -> "OracleDeliveryReceipt":
+        rec = self.last_search_record
+        focused_ids = rec.passage_ids if rec is not None else ()
+        outcome = rec.status if rec is not None else "not_requested"
+        delivered_ids = () if self._shed_by_budget else focused_ids
+        return OracleDeliveryReceipt(
+            enabled=self.config.enabled,
+            mode=self.config.mode,
+            require_search=self.config.require_search,
+            foundation_passage_ids=(),
+            focused_passage_ids=focused_ids,
+            delivered_passage_ids=delivered_ids,
+            focused_searches_requested=1 if rec is not None else 0,
+            focused_searches_executed=1 if rec is not None else 0,
+            focused_outcome=outcome,
+            semantic_relevance_verified=False,
+            catalog_total_sources=0,
+            catalog_included_sources=0,
+            catalog_truncated=False,
+            shed_by_budget=self._shed_by_budget,
+            foundations_shed_by_budget=self._shed_by_budget,
+            included_passage_ids=self._included_passage_ids,
+            dispatch_attempted=self._dispatch_attempted,
+            response_received=self._response_received,
+            dispatch_attempts=self._dispatch_attempts,
+            searches=(rec,) if rec is not None else (),
+        )
 
     @staticmethod
     def _is_insufficient_evidence_message(message: object) -> bool:
@@ -179,6 +237,11 @@ class OracleContextProvider:
         return "sufficien" in lowered
 
     def retrieve(self, query, token_count):
+        self._shed_by_budget = False
+        self._included_passage_ids = ()
+        self._dispatch_attempted = False
+        self._response_received = False
+        self._dispatch_attempts = 0
         if not self.config.enabled:
             self.last_search_record = None
             return ""
@@ -405,6 +468,11 @@ class OracleDeliveryReceipt:
     catalog_included_sources: int = 0
     catalog_truncated: bool = False
     shed_by_budget: bool = False
+    foundations_shed_by_budget: bool = False
+    included_passage_ids: tuple[str, ...] = ()
+    dispatch_attempted: bool = False
+    response_received: bool = False
+    dispatch_attempts: int = 0
     searches: tuple[OracleSearchRecord, ...] = ()
 
 
@@ -443,6 +511,10 @@ class OracleSession:
         self._focused_searches: list[OracleSearchRecord] = []
         self._focused_searches_requested: int = 0
         self._shed_by_budget: bool = False
+        self._included_passage_ids: tuple[str, ...] = ()
+        self._dispatch_attempted: bool = False
+        self._response_received: bool = False
+        self._dispatch_attempts: int = 0
 
     def _record_evidence(self, context_xml):
         recorded = []
@@ -468,22 +540,42 @@ class OracleSession:
         return tuple(recorded)
 
     def apply_budget_shedding(self) -> OracleDeliveryReceipt:
-        """Record that combined context budget enforcement shed Oracle context."""
+        """Record that combined context budget enforcement shed pinned foundation messages."""
         self._shed_by_budget = True
         return self.turn_receipt()
 
+    def record_outbound_messages(self, messages) -> OracleDeliveryReceipt:
+        """Verify which Oracle passage IDs are actually present in final outbound messages."""
+        known = tuple(dict.fromkeys(self.foundation_passage_ids + tuple(self._focused_passage_ids)))
+        if not known:
+            self._included_passage_ids = ()
+        else:
+            joined = "\n".join(
+                str(m.get("content", "")) for m in messages if isinstance(m, dict)
+            )
+            self._included_passage_ids = tuple(pid for pid in known if pid in joined)
+        return self.turn_receipt()
+
+    def record_dispatch_attempt(self) -> OracleDeliveryReceipt:
+        """Record one outbound provider dispatch attempt without duplicating receipts."""
+        self._dispatch_attempted = True
+        self._dispatch_attempts += 1
+        return self.turn_receipt()
+
+    def record_response_received(self) -> OracleDeliveryReceipt:
+        """Record that the provider returned a response for the dispatched messages."""
+        self._response_received = True
+        return self.turn_receipt()
+
     def turn_receipt(self) -> OracleDeliveryReceipt:
-        """Return a structured receipt separating generic, focused, delivered, and relevance state."""
+        """Return a structured receipt separating generic, focused, retained, and dispatched state."""
         focused_ids = tuple(self._focused_passage_ids)
         if not self._focused_searches:
             focused_outcome = "not_requested"
         else:
             focused_outcome = self._focused_searches[-1].status
-        delivered_ids = (
-            ()
-            if self._shed_by_budget or not self.ready
-            else tuple(dict.fromkeys(self.foundation_passage_ids + focused_ids))
-        )
+        retained_foundations = () if (self._shed_by_budget or not self.ready) else self.foundation_passage_ids
+        delivered_ids = tuple(dict.fromkeys(retained_foundations + focused_ids))
         return OracleDeliveryReceipt(
             enabled=self.config.enabled,
             mode=self.config.mode,
@@ -499,6 +591,11 @@ class OracleSession:
             catalog_included_sources=len(self.catalog_filters),
             catalog_truncated=self.catalog_truncated,
             shed_by_budget=self._shed_by_budget,
+            foundations_shed_by_budget=self._shed_by_budget,
+            included_passage_ids=self._included_passage_ids,
+            dispatch_attempted=self._dispatch_attempted,
+            response_received=self._response_received,
+            dispatch_attempts=self._dispatch_attempts,
             searches=tuple(self._focused_searches),
         )
 
@@ -529,6 +626,10 @@ class OracleSession:
         self._focused_searches = []
         self._focused_searches_requested = 0
         self._shed_by_budget = False
+        self._included_passage_ids = ()
+        self._dispatch_attempted = False
+        self._response_received = False
+        self._dispatch_attempts = 0
         if not self.config.enabled:
             return ""
         if self.ready:

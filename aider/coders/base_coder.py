@@ -2787,6 +2787,11 @@ class Coder:
 
         chunks = self.format_messages()
         messages = chunks.all_messages()
+        for _prov in (self.oracle_provider, self.grace_provider):
+            if _prov is not None and callable(
+                getattr(type(_prov), "record_outbound_messages", None)
+            ):
+                _prov.record_outbound_messages(messages)
         if (
             self.last_context_budget_ledger is not None
             and self.last_context_budget_ledger.budget_exceeded_by_mandatory
@@ -2828,7 +2833,17 @@ class Coder:
         try:
             while True:
                 try:
+                    for _prov in (self.oracle_provider, self.grace_provider):
+                        if _prov is not None and callable(
+                            getattr(type(_prov), "record_dispatch_attempt", None)
+                        ):
+                            _prov.record_dispatch_attempt()
                     yield from self.send(messages, functions=self.functions)
+                    for _prov in (self.oracle_provider, self.grace_provider):
+                        if _prov is not None and callable(
+                            getattr(type(_prov), "record_response_received", None)
+                        ):
+                            _prov.record_response_received()
                     break
                 except litellm_ex.exceptions_tuple() as err:
                     ex_info = litellm_ex.get_ex_info(err)
