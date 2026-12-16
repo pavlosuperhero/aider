@@ -377,10 +377,13 @@ class _ScriptedOpenAIServer:
                     if empty_choices:
                         choices = []
                     else:
+                        msg_obj: dict[str, Any] = {"role": "assistant", "content": content}
+                        if "tool_calls" in step:
+                            msg_obj["tool_calls"] = step["tool_calls"]
                         choices = [
                             {
                                 "index": 0,
-                                "message": {"role": "assistant", "content": content},
+                                "message": msg_obj,
                                 "finish_reason": finish,
                             }
                         ]
@@ -927,3 +930,224 @@ def test_pass04_missing_finish_reason_at_coder_boundary_records_unknown_not_stop
     assert invs[0].response_observed is True
     assert invs[0].response_complete is False
     assert invs[0].finish_reason == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Pass 04 Final Two-Defect Corrections:
+# 1. GRACE cache vs turn-specific budget isolation + EVENT revalidation
+# 2. Response observation preservation on tool_calls / local_error / interrupt
+# ---------------------------------------------------------------------------
+
+
+def test_pass04_final_grace_cache_and_budget_isolation_across_early_turns(
+    tmp_path: Path,
+) -> None:
+    """Pass 04 Final #1: Cached governed selection is immutable and isolated from
+    turn-specific budget shedding. Consecutive EARLY turns with larger, smaller, and
+    unchanged budgets each restore A+B before applying their own budget, while
+    preserving finalized receipts, turn identity, and freshness checks on shed files."""
+    (tmp_path / "memory").mkdir()
+    store = tmp_path / "memory" / "store.jsonl"
+    store.write_text("", encoding="utf-8")
+    src_b = tmp_path / "src" / "b.py"
+    src_b.parent.mkdir()
+    src_b.write_text("x = 1\n", encoding="utf-8")
+
+    fact_a = make_fact("F-A")
+    fact_b = make_fact("F-B")
+    fact_b["sources"] = [{"path": "src/b.py", "line": 1}]
+
+    transport = FakeGraceTransport(
+        responses=[
+            make_payload(selected=[fact_a, fact_b]),
+            make_payload(selected=[fact_a]),
+        ]
+    )
+    session = GraceSession(
+        GraceConfig(enabled=True, mode="early", store_path=str(store)),
+        transport=transport,
+    )
+
+    # Turn 1: retrieves A+B, budget shedding removes B
+    assert session.begin_turn() == 1
+    r1_init = session.prepare_turn("Same task", repo_root=str(tmp_path))
+    assert r1_init.admitted_ids == ("F-A", "F-B")
+    r1_shed = session.apply_budget_shedding((session.active_records[0],))
+    assert r1_shed is not None
+    assert r1_shed.admitted_ids == ("F-A",)
+    assert r1_shed.budget_shed_ids == ("F-B",)
+    finalized_t1_shed = session.last_receipt
+
+    # Turn 2 (larger budget — no shedding): cache hit restores complete A+B!
+    assert session.begin_turn() == 2
+    r2 = session.prepare_turn("Same task", repo_root=str(tmp_path))
+    assert r2.turn_id == 2
+    assert r2.admitted_ids == ("F-A", "F-B")
+    assert r2.budget_shed_ids == ()
+    assert tuple(r.id for r in session.active_records) == ("F-A", "F-B")
+    assert len(transport.query_requests) == 1  # cache hit, no redundant query!
+
+    # Turn 3 (smaller budget — sheds both A and B): cache hit restores A+B, then sheds both
+    assert session.begin_turn() == 3
+    r3 = session.prepare_turn("Same task", repo_root=str(tmp_path))
+    assert r3.turn_id == 3
+    assert r3.admitted_ids == ("F-A", "F-B")
+    r3_shed = session.apply_budget_shedding(())
+    assert r3_shed is not None
+    assert r3_shed.admitted_ids == ()
+    assert r3_shed.budget_shed_ids == ("F-A", "F-B")
+    assert len(transport.query_requests) == 1
+
+    # Turn 4 (unchanged budget — sheds B again): cache hit restores A+B, then sheds B
+    assert session.begin_turn() == 4
+    r4 = session.prepare_turn("Same task", repo_root=str(tmp_path))
+    assert r4.turn_id == 4
+    assert r4.admitted_ids == ("F-A", "F-B")
+    r4_shed = session.apply_budget_shedding((session.active_records[0],))
+    assert r4_shed is not None
+    assert r4_shed.admitted_ids == ("F-A",)
+    assert r4_shed.budget_shed_ids == ("F-B",)
+    assert len(transport.query_requests) == 1
+
+    # Turn 1 finalized receipt remained completely untouched!
+    assert finalized_t1_shed in session.receipts
+    assert finalized_t1_shed.turn_id == 1
+    assert finalized_t1_shed.admitted_ids == ("F-A",)
+    assert finalized_t1_shed.budget_shed_ids == ("F-B",)
+
+    # Turn 5: mutating src/b.py (cited by shed F-B!) MUST invalidate cache and re-query GRACE
+    src_b.write_text("x = 2\n", encoding="utf-8")
+    assert session.begin_turn() == 5
+    r5 = session.prepare_turn("Same task", repo_root=str(tmp_path))
+    assert r5.turn_id == 5
+    assert len(transport.query_requests) == 2
+    assert r5.admitted_ids == ("F-A",)
+
+
+def test_pass04_final_event_annotations_preserved_across_freshness_revalidation(
+    tmp_path: Path,
+) -> None:
+    """Pass 04 Final: EVENT annotations (decision_preceded_delivery, continuation_turns_added)
+    survive mid-turn freshness revalidation without incrementing turn_id."""
+    (tmp_path / "memory").mkdir()
+    store = tmp_path / "memory" / "store.jsonl"
+    store.write_text("", encoding="utf-8")
+    src = tmp_path / "src" / "app.py"
+    src.parent.mkdir()
+    src.write_text("def score(): return 1\n", encoding="utf-8")
+
+    fact = make_fact("F-EV")
+    fact["sources"] = [{"path": "src/app.py", "line": 1}]
+    transport = FakeGraceTransport(
+        responses=[
+            make_payload(selected=[fact]),
+            make_payload(selected=[fact]),
+        ]
+    )
+    session = GraceSession(
+        GraceConfig(enabled=True, mode="event", store_path=str(store)),
+        transport=transport,
+    )
+    adapter = GraceActivationAdapter(session)
+
+    assert session.begin_turn() == 1
+    obs = TestRunObservation.create(
+        command="pytest tests/test_app.py",
+        cwd=str(tmp_path),
+        exit_status=1,
+        output="FAILED tests/test_app.py::test_score - AssertionError\n",
+    )
+    res = adapter.on_test_failure(obs, task="Fix scoring", repo_root=str(tmp_path))
+    assert res is not None and res.continuation
+    assert session.active_turn_receipt is not None
+    assert session.active_turn_receipt.decision_preceded_delivery is True
+    assert session.active_turn_receipt.continuation_turns_added == 1
+
+    # Mutate cited source file before outbound delivery -> triggers freshness revalidation
+    src.write_text("def score(): return 2\n", encoding="utf-8")
+    refreshed = session.revalidate_before_delivery()
+    assert refreshed is not None
+    assert session.turn_id == 1
+    assert refreshed.turn_id == 1
+    assert refreshed.decision_preceded_delivery is True
+    assert refreshed.continuation_turns_added == 1
+    assert len(transport.query_requests) == 2
+
+
+def test_pass04_final_response_observation_preserved_on_tool_calls_local_error_and_interrupt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Pass 04 Final #2: Real localhost HTTP controls for tool_calls without textual content:
+    (a) normal completion -> response_observed=True, finish_reason='tool_calls', local_outcome='ok', complete=True;
+    (b) local exception after observation -> response_observed=True, finish_reason='tool_calls', local_outcome='local_error', complete=False;
+    (c) KeyboardInterrupt without textual content -> response_observed=True, finish_reason='tool_calls', local_outcome='interrupted', complete=False."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-local-key")
+    pid = "c" * 24
+
+    def oracle_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"results": [_passage(pid, "RFC 9110", "/data/network-protocol-rfcs/rfc9110.txt", "Strip auth")]},
+        )
+
+    tool_call_step = {
+        "status": 200,
+        "finish_reason": "tool_calls",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "noop_tool", "arguments": "{}"},
+            }
+        ],
+    }
+
+    with _ScriptedOpenAIServer([tool_call_step, tool_call_step, tool_call_step]) as srv:
+        with LocalHttpCaptureProxy(srv.base_url, max_generation_calls=3) as proxy:
+            oracle_prov = create_oracle_provider(
+                OracleConfig(enabled=True, mode="always", source_ids=("network-protocol-rfcs",), max_context_tokens=20000),
+                transport=httpx.MockTransport(oracle_handler),
+            )
+            coder = _make_local_coder(
+                tmp_path,
+                proxy.base_url,
+                stream=False,
+                oracle_provider=oracle_prov,
+            )
+            msg = coder.get_oracle_message("Call tool without text")
+
+            # (a) Normal completion with tool_calls and content=None
+            list(coder.send_message(msg))
+            inv_ok = oracle_prov.invocation_history[-1]
+            assert inv_ok.response_observed is True
+            assert inv_ok.finish_reason == "tool_calls"
+            assert inv_ok.local_outcome == "ok"
+            assert inv_ok.response_complete is True
+            assert inv_ok.error_type is None
+
+            # (b) Local exception raised AFTER provider response observed (with empty text)
+            orig_assistant_output = coder.io.assistant_output
+            def boom_output(*args, **kwargs):
+                raise RuntimeError("post_response_render_crash")
+            monkeypatch.setattr(coder.io, "assistant_output", boom_output)
+            list(coder.send_message(msg))
+            inv_err = oracle_prov.invocation_history[-1]
+            assert inv_err.response_observed is True
+            assert inv_err.finish_reason == "tool_calls"
+            assert inv_err.local_outcome == "local_error"
+            assert inv_err.response_complete is False
+            assert inv_err.error_type == "RuntimeError"
+
+            # (c) KeyboardInterrupt raised AFTER provider response observed (with empty text)
+            def interrupt_output(*args, **kwargs):
+                raise KeyboardInterrupt()
+            monkeypatch.setattr(coder.io, "assistant_output", interrupt_output)
+            list(coder.send_message(msg))
+            monkeypatch.setattr(coder.io, "assistant_output", orig_assistant_output)
+            inv_int = oracle_prov.invocation_history[-1]
+            assert inv_int.response_observed is True
+            assert inv_int.finish_reason == "tool_calls"
+            assert inv_int.local_outcome == "interrupted"
+            assert inv_int.response_complete is False
+            assert inv_int.error_type == "KeyboardInterrupt"

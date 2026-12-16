@@ -399,6 +399,7 @@ class GraceInvocationRecord:
     response_observed: bool = False
     response_complete: bool = False
     finish_reason: str | None = None
+    local_outcome: str | None = None
     error_type: str | None = None
     http_status: int | None = None
 
@@ -1284,6 +1285,10 @@ class GraceSession:
         )
         self._active_context: str = ""
         self._active_records: tuple[GraceRecord, ...] = ()
+        self._cached_context: str = ""
+        self._cached_records: tuple[GraceRecord, ...] = ()
+        self._cached_watched_source_paths: tuple[str, ...] = ()
+        self._cached_base_receipt: GraceDeliveryReceipt | None = None
         self._active_turn_receipt: GraceDeliveryReceipt | None = None
         self._active_turn_receipt_index: int | None = None
         self._last_receipt: GraceDeliveryReceipt | None = None
@@ -1451,7 +1456,8 @@ class GraceSession:
             )
             return self._record_new_receipt(receipt, active=False, append_history=False)
 
-        watched = self._watched_source_paths if os.path.abspath(repo_root) == os.path.abspath(self._last_repo_root or repo_root) else ()
+        cached_watched = self._cached_watched_source_paths or self._watched_source_paths
+        watched = cached_watched if os.path.abspath(repo_root) == os.path.abspath(self._last_repo_root or repo_root) else ()
         fingerprint = compute_worktree_fingerprint(repo_root, watched_paths=watched)
         store_path = self._resolve_store_path(repo_root)
         has_canonical = _has_canonical_memory_bank(repo_root)
@@ -1491,10 +1497,14 @@ class GraceSession:
             claims_json,
             tuple(confirm_triggers),
         )
-        if self._cache_key == cache_key and self._last_receipt is not None:
-            if self._active_turn_receipt is None and self._last_receipt.turn_id != self._turn_counter:
+        if self._cache_key == cache_key and self._cached_base_receipt is not None:
+            if self._active_turn_receipt is None and self._cached_base_receipt.turn_id != self._turn_counter:
+                # Restore the full governed selection before this turn's budget projection.
+                self._active_context = self._cached_context
+                self._active_records = self._cached_records
+                self._watched_source_paths = self._cached_watched_source_paths
                 turn_receipt = replace(
-                    self._last_receipt,
+                    self._cached_base_receipt,
                     turn_id=self._turn_counter,
                     event_type=event_type,
                     delivery_position=delivery_position,
@@ -1508,8 +1518,8 @@ class GraceSession:
                     last_finish_reason=None,
                     dispatch_attempts=0,
                 )
-                return self._record_new_receipt(turn_receipt, active=bool(self._active_context))
-            return self._last_receipt
+                return self._record_new_receipt(turn_receipt, active=bool(self._cached_context))
+            return self._active_turn_receipt or self._last_receipt
 
         request = GraceQueryRequest(
             task=task,
@@ -1647,6 +1657,10 @@ class GraceSession:
         self._active_context = rendered
         self._active_records = admitted_records
         self._watched_source_paths = watched_sources
+        self._cached_context = rendered
+        self._cached_records = admitted_records
+        self._cached_watched_source_paths = watched_sources
+        self._cached_base_receipt = receipt
         self._active_fingerprint = final_fingerprint
         self._last_query_kwargs = {
             "task": task,
@@ -1731,6 +1745,16 @@ class GraceSession:
         prior_event_type = (query_kwargs or {}).get("event_type", "initial_turn")
         prior_delivery_pos = (query_kwargs or {}).get("delivery_position", "readonly_files")
         prior_ids = tuple(r.id for r in self._active_records)
+        prior_decision_preceded = (
+            self._active_turn_receipt.decision_preceded_delivery
+            if self._active_turn_receipt is not None
+            else False
+        )
+        prior_continuations = (
+            self._active_turn_receipt.continuation_turns_added
+            if self._active_turn_receipt is not None
+            else 0
+        )
 
         self.invalidate()
         if query_kwargs is None:
@@ -1764,6 +1788,13 @@ class GraceSession:
                 if not self.config.fail_open:
                     raise
                 refreshed = self._last_receipt
+            if refreshed is not None and (prior_decision_preceded or prior_continuations):
+                annotated = self.annotate_active_receipt(
+                    decision_preceded_delivery=prior_decision_preceded,
+                    continuation_turns_added=prior_continuations,
+                )
+                if annotated is not None:
+                    refreshed = annotated
             if refreshed is not None and missing_sources and self._active_records:
                 # If GRACE re-admitted records whose cited sources are still missing/unreadable on disk, abstain.
                 still_missing = self._sources_missing_or_unreadable()
@@ -1934,6 +1965,7 @@ class GraceSession:
         response_observed: bool,
         response_complete: bool,
         finish_reason: str | None = None,
+        local_outcome: str | None = None,
         error_type: str | None = None,
         http_status: int | None = None,
     ) -> GraceInvocationRecord | None:
@@ -1947,6 +1979,7 @@ class GraceSession:
                 response_observed=response_observed,
                 response_complete=response_complete,
                 finish_reason=finish_reason,
+                local_outcome=local_outcome,
                 error_type=error_type,
                 http_status=http_status,
             )
@@ -2005,6 +2038,10 @@ class GraceSession:
         """Clear active context and detach active turn receipt without advancing turn_id."""
         self._active_context = ""
         self._active_records = ()
+        self._cached_context = ""
+        self._cached_records = ()
+        self._cached_watched_source_paths = ()
+        self._cached_base_receipt = None
         self._active_turn_receipt = None
         self._active_turn_receipt_index = None
         self._cache_key = None

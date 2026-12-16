@@ -227,6 +227,7 @@ class OracleInvocationRecord:
     response_observed: bool = False
     response_complete: bool = False
     finish_reason: str | None = None
+    local_outcome: str | None = None
     error_type: str | None = None
     http_status: int | None = None
 
@@ -317,6 +318,7 @@ class OracleContextProvider:
         response_observed: bool,
         response_complete: bool,
         finish_reason: str | None = None,
+        local_outcome: str | None = None,
         error_type: str | None = None,
         http_status: int | None = None,
     ) -> OracleInvocationRecord | None:
@@ -332,6 +334,7 @@ class OracleContextProvider:
             response_observed=response_observed,
             response_complete=response_complete,
             finish_reason=finish_reason,
+            local_outcome=local_outcome,
             error_type=error_type,
             http_status=http_status,
         )
@@ -778,6 +781,7 @@ class OracleSession:
         response_observed: bool,
         response_complete: bool,
         finish_reason: str | None = None,
+        local_outcome: str | None = None,
         error_type: str | None = None,
         http_status: int | None = None,
     ) -> OracleInvocationRecord | None:
@@ -793,6 +797,7 @@ class OracleSession:
             response_observed=response_observed,
             response_complete=response_complete,
             finish_reason=finish_reason,
+            local_outcome=local_outcome,
             error_type=error_type,
             http_status=http_status,
         )

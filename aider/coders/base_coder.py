@@ -2888,6 +2888,7 @@ class Coder:
                                 response_observed=observed,
                                 response_complete=response_complete,
                                 finish_reason=actual_finish_reason,
+                                local_outcome="ok",
                             )
                         elif _prov is not None and callable(
                             getattr(type(_prov), "record_response_received", None)
@@ -2899,14 +2900,21 @@ class Coder:
                     http_status = getattr(err, "status_code", None)
                     if not isinstance(http_status, int):
                         http_status = None
+                    observed = bool(
+                        self._last_send_response_observed
+                        or http_status is not None
+                        or self.partial_response_content
+                        or self.partial_response_function_call
+                    )
                     for _prov in (self.oracle_provider, self.grace_provider):
                         if _prov is not None and callable(
                             getattr(type(_prov), "record_invocation_outcome", None)
                         ):
                             _prov.record_invocation_outcome(
-                                response_observed=(http_status is not None),
+                                response_observed=observed,
                                 response_complete=False,
-                                finish_reason="error",
+                                finish_reason=self._last_send_finish_reason or "error",
+                                local_outcome="transport_error",
                                 error_type=type(err).__name__,
                                 http_status=http_status,
                             )
@@ -2939,14 +2947,20 @@ class Coder:
                     is_continuation = False
                     continue
                 except KeyboardInterrupt:
+                    observed = bool(
+                        self._last_send_response_observed
+                        or self.partial_response_content
+                        or self.partial_response_function_call
+                    )
                     for _prov in (self.oracle_provider, self.grace_provider):
                         if _prov is not None and callable(
                             getattr(type(_prov), "record_invocation_outcome", None)
                         ):
                             _prov.record_invocation_outcome(
-                                response_observed=bool(self.partial_response_content),
+                                response_observed=observed,
                                 response_complete=False,
-                                finish_reason="interrupted",
+                                finish_reason=self._last_send_finish_reason or "interrupted",
+                                local_outcome="interrupted",
                                 error_type="KeyboardInterrupt",
                             )
                     interrupted = True
@@ -2960,6 +2974,7 @@ class Coder:
                                 response_observed=True,
                                 response_complete=False,
                                 finish_reason="length",
+                                local_outcome="length_truncated",
                             )
                     # We hit the output limit!
                     if not self.main_model.info.get("supports_assistant_prefill"):
@@ -2976,14 +2991,20 @@ class Coder:
                         )
                     is_continuation = True
                 except Exception as err:
+                    observed = bool(
+                        self._last_send_response_observed
+                        or self.partial_response_content
+                        or self.partial_response_function_call
+                    )
                     for _prov in (self.oracle_provider, self.grace_provider):
                         if _prov is not None and callable(
                             getattr(type(_prov), "record_invocation_outcome", None)
                         ):
                             _prov.record_invocation_outcome(
-                                response_observed=bool(self.partial_response_content),
+                                response_observed=observed,
                                 response_complete=False,
-                                finish_reason="local_error",
+                                finish_reason=self._last_send_finish_reason or "local_error",
+                                local_outcome="local_error",
                                 error_type=type(err).__name__,
                             )
                     self.mdstream = None
