@@ -84,7 +84,8 @@ REQUIRED_SEARCH_REMINDER = (
 NO_FOCUSED_RESULTS = "Oracle returned no matching passages for that focused question. "
 
 REFRESH_SUFFIX = (
-    "\n\nContinue in the normal Aider edit format. Apply the returned evidence within its "
-    "scope. A per-operation timeout does not establish an end-to-end deadline. Cite the "
+    "\n\nContinue in the normal Aider edit format. Returned passages are unverified candidates: "
+    "check whether they actually support the task before applying them within their scope. "
+    "A per-operation timeout does not establish an end-to-end deadline. Cite the "
     "actual passage ID, source URI, and available page or lines for supported claims."
 )

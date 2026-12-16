@@ -2524,6 +2524,10 @@ class Coder:
                 if sum(ledger_sections.values()) > max_input and active_oracle_msgs and not oracle_mandatory:
                     active_oracle_msgs = []
                     shed_blocks.append("oracle_context")
+                    if provider is not None and callable(
+                        getattr(type(provider), "apply_budget_shedding", None)
+                    ):
+                        provider.apply_budget_shedding()
                     ledger_sections = _measure_sections(
                         active_oracle_msgs,
                         active_grace_msgs,

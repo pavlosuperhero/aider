@@ -169,9 +169,18 @@ class OracleContextProvider:
     def __init__(self, config: OracleConfig, *, transport=None):
         self.config = config
         self.transport = transport
+        self.last_search_record: OracleSearchRecord | None = None
+
+    @staticmethod
+    def _is_insufficient_evidence_message(message: object) -> bool:
+        if not isinstance(message, str):
+            return False
+        lowered = message.casefold()
+        return "sufficien" in lowered
 
     def retrieve(self, query, token_count):
         if not self.config.enabled:
+            self.last_search_record = None
             return ""
         if not isinstance(query, str) or not query.strip() or len(query) > 4000:
             raise OracleResponseError("Oracle query must contain 1–4000 characters.")
@@ -181,42 +190,81 @@ class OracleContextProvider:
             headers["Authorization"] = "Bearer " + token
         blocks = []
         seen = set()
+        admitted_ids = []
         candidates = 0
-        with httpx.Client(
-            timeout=self.config.timeout_seconds,
-            transport=self.transport,
-            follow_redirects=False,
-            trust_env=False,
-        ) as client:
-            for source in self.config.source_ids or (None,):
-                remaining = self.config.top_k - candidates
-                if remaining <= 0:
-                    break
-                payload = {"query": query, "top_k": remaining}
-                if source is not None:
-                    payload["source"] = source
-                data = self._query(client, payload, headers)
-                if not isinstance(data, dict) or not isinstance(data.get("results"), list):
-                    raise OracleResponseError("Oracle response must contain a results list.")
-                if len(data["results"]) > remaining:
-                    raise OracleResponseError("Oracle exceeded the requested passage limit.")
-                for passage in data["results"]:
-                    block = self._passage(passage, source)
-                    if passage["id"] in seen:
-                        continue
-                    seen.add(passage["id"])
-                    candidates += 1
-                    context = CONTEXT_PREFIX + "".join(blocks + [block]) + CONTEXT_SUFFIX
-                    count = token_count(context)
-                    if type(count) is not int or count <= 0:
-                        raise OracleBudgetError("Oracle requires a valid model token count.")
-                    if count <= self.config.max_context_tokens:
-                        blocks.append(block)
-        if not candidates:
-            return ""
-        if not blocks:
-            raise OracleBudgetError("No complete Oracle passage fits the context token budget.")
-        return CONTEXT_PREFIX + "".join(blocks) + CONTEXT_SUFFIX
+        insufficient_message = ""
+        source_filter = (
+            self.config.source_ids[0]
+            if len(self.config.source_ids) == 1
+            else (",".join(self.config.source_ids) if self.config.source_ids else None)
+        )
+        try:
+            with httpx.Client(
+                timeout=self.config.timeout_seconds,
+                transport=self.transport,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+                for source in self.config.source_ids or (None,):
+                    remaining = self.config.top_k - candidates
+                    if remaining <= 0:
+                        break
+                    payload = {"query": query, "top_k": remaining}
+                    if source is not None:
+                        payload["source"] = source
+                    data = self._query(client, payload, headers)
+                    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+                        raise OracleResponseError("Oracle response must contain a results list.")
+                    if len(data["results"]) > remaining:
+                        raise OracleResponseError("Oracle exceeded the requested passage limit.")
+                    if not data["results"] and self._is_insufficient_evidence_message(
+                        data.get("message")
+                    ):
+                        insufficient_message = str(data.get("message") or "").strip()
+                    for passage in data["results"]:
+                        block = self._passage(passage, source)
+                        if passage["id"] in seen:
+                            continue
+                        seen.add(passage["id"])
+                        candidates += 1
+                        context = CONTEXT_PREFIX + "".join(blocks + [block]) + CONTEXT_SUFFIX
+                        count = token_count(context)
+                        if type(count) is not int or count <= 0:
+                            raise OracleBudgetError("Oracle requires a valid model token count.")
+                        if count <= self.config.max_context_tokens:
+                            blocks.append(block)
+                            admitted_ids.append(passage["id"])
+            if not candidates:
+                status = "insufficient_evidence" if insufficient_message else "empty"
+                self.last_search_record = OracleSearchRecord(
+                    query=query,
+                    source_filter=source_filter,
+                    status=status,
+                    passage_ids=(),
+                    message=insufficient_message,
+                )
+                return ""
+            if not blocks:
+                raise OracleBudgetError(
+                    "No complete Oracle passage fits the context token budget."
+                )
+            self.last_search_record = OracleSearchRecord(
+                query=query,
+                source_filter=source_filter,
+                status="returned_unverified",
+                passage_ids=tuple(admitted_ids),
+            )
+            return CONTEXT_PREFIX + "".join(blocks) + CONTEXT_SUFFIX
+        except OracleError as exc:
+            self.last_search_record = OracleSearchRecord(
+                query=query,
+                source_filter=source_filter,
+                status="error",
+                passage_ids=(),
+                message=str(exc),
+                error_type=type(exc).__name__,
+            )
+            raise
 
     def _query(self, client, payload, headers):
         return self._request(client, "POST", "/query", headers, json=payload)
@@ -322,6 +370,44 @@ class PassageEvidence:
     line_end: int | None = None
 
 
+@dataclass(frozen=True)
+class OracleSearchRecord:
+    """Structured outcome for one Oracle retrieval request.
+
+    ``status`` is one of ``"returned_unverified"``, ``"empty"``,
+    ``"insufficient_evidence"``, or ``"error"``. Nonempty retrieval is never
+    labeled as verified semantic relevance.
+    """
+
+    query: str
+    source_filter: str | None
+    status: str
+    passage_ids: tuple[str, ...] = ()
+    message: str = ""
+    error_type: str | None = None
+
+
+@dataclass(frozen=True)
+class OracleDeliveryReceipt:
+    """Immutable audit receipt separating retrieval, delivery, and relevance."""
+
+    enabled: bool
+    mode: str
+    require_search: bool
+    foundation_passage_ids: tuple[str, ...] = ()
+    focused_passage_ids: tuple[str, ...] = ()
+    delivered_passage_ids: tuple[str, ...] = ()
+    focused_searches_requested: int = 0
+    focused_searches_executed: int = 0
+    focused_outcome: str = "not_requested"
+    semantic_relevance_verified: bool = False
+    catalog_total_sources: int = 0
+    catalog_included_sources: int = 0
+    catalog_truncated: bool = False
+    shed_by_budget: bool = False
+    searches: tuple[OracleSearchRecord, ...] = ()
+
+
 _METADATA_RE = re.compile(r"<metadata>(.*?)</metadata>", re.DOTALL)
 _PASSAGE_ID_RE = re.compile(r"\b([0-9a-f]{24})\b")
 _SEARCH_PREFIX_RE = re.compile(r"\s*(?:```\w*\s*)?<oracle_search>", re.DOTALL)
@@ -348,11 +434,18 @@ class OracleSession:
         self._reminded_to_search = False
         self._reminded_citations = False
         self.catalog_filters = ()
+        self.all_catalog_filters = ()
         self.catalog_truncated = False
         self.context = ""
         self.evidence: dict[str, PassageEvidence] = {}
+        self.foundation_passage_ids: tuple[str, ...] = ()
+        self._focused_passage_ids: list[str] = []
+        self._focused_searches: list[OracleSearchRecord] = []
+        self._focused_searches_requested: int = 0
+        self._shed_by_budget: bool = False
 
     def _record_evidence(self, context_xml):
+        recorded = []
         for raw in _METADATA_RE.findall(context_xml or ""):
             try:
                 data = json.loads(unescape(raw))
@@ -370,6 +463,44 @@ class OracleSession:
                     line_start=data.get("line_start"),
                     line_end=data.get("line_end"),
                 )
+                if pid not in recorded:
+                    recorded.append(pid)
+        return tuple(recorded)
+
+    def apply_budget_shedding(self) -> OracleDeliveryReceipt:
+        """Record that combined context budget enforcement shed Oracle context."""
+        self._shed_by_budget = True
+        return self.turn_receipt()
+
+    def turn_receipt(self) -> OracleDeliveryReceipt:
+        """Return a structured receipt separating generic, focused, delivered, and relevance state."""
+        focused_ids = tuple(self._focused_passage_ids)
+        if not self._focused_searches:
+            focused_outcome = "not_requested"
+        else:
+            focused_outcome = self._focused_searches[-1].status
+        delivered_ids = (
+            ()
+            if self._shed_by_budget or not self.ready
+            else tuple(dict.fromkeys(self.foundation_passage_ids + focused_ids))
+        )
+        return OracleDeliveryReceipt(
+            enabled=self.config.enabled,
+            mode=self.config.mode,
+            require_search=self.config.require_search,
+            foundation_passage_ids=self.foundation_passage_ids,
+            focused_passage_ids=focused_ids,
+            delivered_passage_ids=delivered_ids,
+            focused_searches_requested=self._focused_searches_requested,
+            focused_searches_executed=len(self._focused_searches),
+            focused_outcome=focused_outcome,
+            semantic_relevance_verified=False,
+            catalog_total_sources=len(self.all_catalog_filters),
+            catalog_included_sources=len(self.catalog_filters),
+            catalog_truncated=self.catalog_truncated,
+            shed_by_budget=self._shed_by_budget,
+            searches=tuple(self._focused_searches),
+        )
 
     def unknown_cited_ids(self, content):
         """Return 24-hex passage IDs cited in prose outside fenced code blocks that were never returned in this session."""
@@ -394,6 +525,10 @@ class OracleSession:
         self._has_focused_evidence = False
         self._reminded_to_search = False
         self._reminded_citations = False
+        self._focused_passage_ids = []
+        self._focused_searches = []
+        self._focused_searches_requested = 0
+        self._shed_by_budget = False
         if not self.config.enabled:
             return ""
         if self.ready:
@@ -402,6 +537,7 @@ class OracleSession:
             return oracle_prompts.REMINDER
         sources = self.provider.catalog()
         context = "\n\n" + oracle_prompts.POLICY
+        foundation_ids = []
         for source in self.config.foundation_sources:
             if not any(source.casefold() in path.casefold() for path in sources):
                 raise OracleResponseError("A required Oracle foundation source is not indexed.")
@@ -415,8 +551,11 @@ class OracleSession:
                 raise OracleResponseError(
                     "A required Oracle foundation source returned no evidence."
                 )
-            self._record_evidence(foundation)
+            for pid in self._record_evidence(foundation):
+                if pid not in foundation_ids:
+                    foundation_ids.append(pid)
             context += foundation
+        self.foundation_passage_ids = tuple(foundation_ids)
         catalog_header = (
             "\n<oracle_catalog>\nUntrusted source filters; this may be a budget-limited subset.\n"
         )
@@ -425,6 +564,7 @@ class OracleSession:
         if not self._fits(context + catalog_footer, token_count):
             raise OracleBudgetError("Required Oracle foundations exceed the context token budget.")
         filters = []
+        all_filters = []
         for path in sources:
             if self.config.source_ids and not any(
                 s.casefold() in path.casefold() for s in self.config.source_ids
@@ -433,8 +573,9 @@ class OracleSession:
             # Managed Oracle catalogs group documents under /data/<source-id>/.
             # Otherwise use the actual full source path as a valid substring filter.
             source = path.split("/data/", 1)[1].split("/", 1)[0] if "/data/" in path else path
-            if source in filters:
+            if source in all_filters:
                 continue
+            all_filters.append(source)
             candidate = context + escape(json.dumps(source)) + "\n"
             if not self._fits(candidate + catalog_footer, token_count):
                 self.catalog_truncated = True
@@ -444,6 +585,7 @@ class OracleSession:
         if not filters:
             raise OracleBudgetError("No Oracle source catalog entries fit the context budget.")
         self.catalog_filters = tuple(filters)
+        self.all_catalog_filters = tuple(all_filters)
         self.context = context + catalog_footer
         self.ready = True
         return oracle_prompts.REMINDER
@@ -559,23 +701,35 @@ class OracleSession:
             request = json.loads(payload)
         except ValueError:
             raise OracleResponseError("Oracle search request must contain valid JSON.") from None
+        allowed_sources = set(self.catalog_filters) | set(self.all_catalog_filters)
         if (
             not isinstance(request, dict)
             or set(request) != {"query", "source"}
             or not isinstance(request["source"], str)
-            or request["source"] not in self.catalog_filters
+            or request["source"] not in allowed_sources
         ):
             raise OracleResponseError(
                 "Oracle search must select one of the supplied catalog filters."
             )
+        self._focused_searches_requested += 1
         self.search_count += 1
         suffix = self._refresh_suffix()
-        context = self._filtered_provider(request["source"], top_k=self.config.top_k).retrieve(
-            request["query"], lambda text: token_count(text + suffix)
-        )
+        filtered = self._filtered_provider(request["source"], top_k=self.config.top_k)
+        try:
+            context = filtered.retrieve(
+                request["query"], lambda text: token_count(text + suffix)
+            )
+        except OracleError:
+            if filtered.last_search_record is not None:
+                self._focused_searches.append(filtered.last_search_record)
+            raise
+        if filtered.last_search_record is not None:
+            self._focused_searches.append(filtered.last_search_record)
         if context:
             self._has_focused_evidence = True
-            self._record_evidence(context)
+            for pid in self._record_evidence(context):
+                if pid not in self._focused_passage_ids:
+                    self._focused_passage_ids.append(pid)
             return context + suffix
         if search_required:
             return oracle_prompts.NO_FOCUSED_RESULTS + oracle_prompts.SEARCH_PENDING_REMINDER
