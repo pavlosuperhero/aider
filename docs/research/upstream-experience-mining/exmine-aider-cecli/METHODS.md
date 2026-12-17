@@ -1,0 +1,18 @@
+# ExMine admission checklist
+
+The reusable extraction and tracking method lives in the [Git experience-mining methodology in GRACE](https://github.com/pavlosuperhero/reasoning-bank-skill/blob/8c78b171a627606508500ae43b237f8c614ffaa1/docs/EXPERIENCE_MINING.md). This file covers only the DAEDAL candidate handoff and the boundary before admission.
+
+Archiving a historical finding is distinct from admitting it into a runtime store. The archive uses candidate records with pinned upstream URLs and may contain reference solutions. It is not the canonical bank, an eligibility decision or a held-out dataset. Changing a status or moving files does not establish applicability.
+
+1. Keep original IDs and evidence; propose a new scoped record only after checking duplication or supersession in the target bank. For a present-day DAEDAL Fact bind the actual target revision, source path/locator and digest, and verify the claim there. Preserve historical upstream evidence as historical.
+2. For an Episode, state where the mechanism applies and where it does not. Use a verified legacy trigger or a structured rule plus its intended witness when appropriate; retrieve is not confirm. Check one matching scenario and a near miss or negated scenario, including evidence drift and dependencies where relevant. Never assume free-form automatic confirmation from DAEDAL #39.
+3. Split tests by causal lineage and cutoff before using any candidate. A source-bearing record can be kept for historical replay or review, but it must not give its own fix to a transfer task. An unrelated transfer target must be independently vetted; shorter prompts alone are not success.
+4. Build a disposable derived store and verify the candidate’s actual behavior on the pinned GRACE version, checking selected/advised/withheld outputs plus positive and negative controls. Record the results before an owner-reviewed canonical change; do not hand-edit the derived store.
+
+| First admission review | Archive and current link | Next check | Not yet authorized by this packet |
+| --- | --- | --- | --- |
+| Exit status vs diagnostic text | [L324](episodes.candidates.jsonl#L324), [#41](https://github.com/pavlosuperhero/aider/issues/41) | Assert the outer scorer distinguishes successful silence, failed silence and failed output. Screen a different failure lineage for transfer. | Advice for the original Aider task; a verified canonical Fact. |
+| Empty output vs no match | [L343](episodes.candidates.jsonl#L343), [#42](https://github.com/pavlosuperhero/aider/issues/42) | Verify intended path, valid empty result, miss and dry run on pinned DAEDAL. Check if behavior differs on an implementation that uses a tagged result. | Same-lineage injection or claiming the upstream patch fixed DAEDAL. |
+| Tool-only reply vs text projection | [L341](episodes.candidates.jsonl#L341), [#43](https://github.com/pavlosuperhero/aider/issues/43) | Test producer → three text readers and preserved structured payload. Keep Cecli list-valued messages an analogy, not a duplicate. | Generalizing nullable-text handling to all multimodal payloads. |
+
+References: [GRACE skill and lifecycle](https://github.com/pavlosuperhero/reasoning-bank-skill/blob/d767a084e30d3ac536d3ba9aeb541be28ac0655a/reasoning-bank/SKILL.md), [structured applicability contract](https://github.com/pavlosuperhero/reasoning-bank-skill/blob/d767a084e30d3ac536d3ba9aeb541be28ac0655a/memory_core/CONTRACT_v2_applies_when.md), [schema-v3 preview vs advice](https://github.com/pavlosuperhero/reasoning-bank-skill/blob/d767a084e30d3ac536d3ba9aeb541be28ac0655a/memory_core/CONTRACT_cli_response_v3.md).
