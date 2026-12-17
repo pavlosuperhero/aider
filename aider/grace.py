@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -369,6 +369,39 @@ class GraceDeliveryReceipt:
     continuation_turns_added: int = 0
     error: str | None = None
     cache_rebuilt: bool = False
+    budget_shed_ids: tuple[str, ...] = ()
+    claims_proposed_ids: tuple[str, ...] = ()
+    rendered: bool = False
+    retained_after_budget: bool = False
+    included_in_outbound: bool = False
+    dispatch_attempted: bool = False
+    response_received: bool = False
+    response_complete: bool = False
+    last_finish_reason: str | None = None
+    dispatch_attempts: int = 0
+    turn_id: int = 0
+
+
+@dataclass(frozen=True)
+class GraceInvocationRecord:
+    """Immutable per-attempt transport and exposure record for one model call."""
+
+    turn_id: int
+    invocation_id: int
+    attempt_index: int
+    is_retry: bool
+    is_continuation: bool
+    message_count: int
+    messages_sha256: str
+    admitted_ids: tuple[str, ...] = ()
+    included_in_outbound: bool = False
+    historical_context_present: bool = False
+    response_observed: bool = False
+    response_complete: bool = False
+    finish_reason: str | None = None
+    local_outcome: str | None = None
+    error_type: str | None = None
+    http_status: int | None = None
 
 
 @dataclass(frozen=True)
@@ -388,6 +421,10 @@ class GraceActivationEvent:
     decision_preceded_delivery: bool
     continuation_added: bool
     deduplicated: bool
+    observed_paths: tuple[str, ...] = ()
+    observed_symbols: tuple[str, ...] = ()
+    observed_changed_paths: tuple[str, ...] = ()
+    unmapped_observation_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1248,18 +1285,103 @@ class GraceSession:
         )
         self._active_context: str = ""
         self._active_records: tuple[GraceRecord, ...] = ()
+        self._cached_context: str = ""
+        self._cached_records: tuple[GraceRecord, ...] = ()
+        self._cached_watched_source_paths: tuple[str, ...] = ()
+        self._cached_base_receipt: GraceDeliveryReceipt | None = None
+        self._active_turn_receipt: GraceDeliveryReceipt | None = None
+        self._active_turn_receipt_index: int | None = None
         self._last_receipt: GraceDeliveryReceipt | None = None
         self._last_result: GraceQueryResult | None = None
         self._cache_key: tuple[Any, ...] | None = None
         self._intervening_turns: int = 0
         self._intervening_tokens: int = 0
         self._receipts: list[GraceDeliveryReceipt] = []
+        self._invocation_history: list[GraceInvocationRecord] = []
+        self._turn_counter: int = 0
         self._last_task: str = ""
         self._last_repo_root: str = ""
         self._watched_source_paths: tuple[str, ...] = ()
         self._active_fingerprint: str = ""
         self._last_query_kwargs: dict[str, Any] | None = None
         self._revalidating: bool = False
+
+    @property
+    def turn_id(self) -> int:
+        return self._turn_counter
+
+    @property
+    def invocation_history(self) -> tuple[GraceInvocationRecord, ...]:
+        return tuple(self._invocation_history)
+
+    @property
+    def active_turn_receipt(self) -> GraceDeliveryReceipt | None:
+        return self._active_turn_receipt
+
+    def _record_new_receipt(
+        self, receipt: GraceDeliveryReceipt, *, active: bool, append_history: bool = True
+    ) -> GraceDeliveryReceipt:
+        """Single authoritative writer for registering a new receipt."""
+        self._last_receipt = receipt
+        if append_history:
+            self._receipts.append(receipt)
+            idx = len(self._receipts) - 1
+        else:
+            idx = None
+        if active:
+            self._active_turn_receipt = receipt
+            self._active_turn_receipt_index = idx
+        else:
+            self._active_turn_receipt = None
+            self._active_turn_receipt_index = None
+        return receipt
+
+    def _update_active_receipt(self, **changes: Any) -> GraceDeliveryReceipt | None:
+        """Single authoritative writer for updating the active turn's receipt.
+
+        Finalized historical receipts (when ``_active_turn_receipt`` is None) are never mutated.
+        """
+        if self._active_turn_receipt is None:
+            return None
+        updated = replace(self._active_turn_receipt, **changes)
+        self._active_turn_receipt = updated
+        self._last_receipt = updated
+        if (
+            self._active_turn_receipt_index is not None
+            and 0 <= self._active_turn_receipt_index < len(self._receipts)
+        ):
+            self._receipts[self._active_turn_receipt_index] = updated
+        return updated
+
+    def annotate_active_receipt(
+        self,
+        *,
+        decision_preceded_delivery: bool | None = None,
+        continuation_turns_added: int | None = None,
+    ) -> GraceDeliveryReceipt | None:
+        """Update event-delivery metadata through the single authoritative receipt owner."""
+        changes: dict[str, Any] = {}
+        if decision_preceded_delivery is not None:
+            changes["decision_preceded_delivery"] = decision_preceded_delivery
+        if continuation_turns_added is not None:
+            changes["continuation_turns_added"] = continuation_turns_added
+        if not changes:
+            return self._active_turn_receipt
+        return self._update_active_receipt(**changes)
+
+    def begin_turn(self) -> int:
+        """Start a new logical turn identically across EARLY and EVENT modes.
+
+        Finalizes any prior active turn receipt so subsequent invocations cannot
+        mutate historical receipts. Does not run during cache invalidation or
+        mid-turn freshness revalidation.
+        """
+        self._turn_counter += 1
+        self._active_turn_receipt = None
+        self._active_turn_receipt_index = None
+        if self.config.mode == "event":
+            self.clear_turn_context()
+        return self._turn_counter
 
     @property
     def active_context(self) -> str:
@@ -1329,12 +1451,13 @@ class GraceSession:
                 wrapper_chars=0,
                 total_chars=0,
                 delivery_position=delivery_position,
+                turn_id=self._turn_counter,
                 error=None,
             )
-            self._last_receipt = receipt
-            return receipt
+            return self._record_new_receipt(receipt, active=False, append_history=False)
 
-        watched = self._watched_source_paths if os.path.abspath(repo_root) == os.path.abspath(self._last_repo_root or repo_root) else ()
+        cached_watched = self._cached_watched_source_paths or self._watched_source_paths
+        watched = cached_watched if os.path.abspath(repo_root) == os.path.abspath(self._last_repo_root or repo_root) else ()
         fingerprint = compute_worktree_fingerprint(repo_root, watched_paths=watched)
         store_path = self._resolve_store_path(repo_root)
         has_canonical = _has_canonical_memory_bank(repo_root)
@@ -1358,11 +1481,10 @@ class GraceSession:
                 wrapper_chars=0,
                 total_chars=0,
                 delivery_position=delivery_position,
+                turn_id=self._turn_counter,
                 error="missing_canonical_bank",
             )
-            self._last_receipt = receipt
-            self._receipts.append(receipt)
-            return receipt
+            return self._record_new_receipt(receipt, active=False)
 
         cache_key = (
             os.path.abspath(repo_root),
@@ -1375,8 +1497,29 @@ class GraceSession:
             claims_json,
             tuple(confirm_triggers),
         )
-        if self._cache_key == cache_key and self._last_receipt is not None:
-            return self._last_receipt
+        if self._cache_key == cache_key and self._cached_base_receipt is not None:
+            if self._active_turn_receipt is None and self._cached_base_receipt.turn_id != self._turn_counter:
+                # Restore the full governed selection before this turn's budget projection.
+                self._active_context = self._cached_context
+                self._active_records = self._cached_records
+                self._watched_source_paths = self._cached_watched_source_paths
+                turn_receipt = replace(
+                    self._cached_base_receipt,
+                    turn_id=self._turn_counter,
+                    event_type=event_type,
+                    delivery_position=delivery_position,
+                    decision_preceded_delivery=False,
+                    continuation_turns_added=0,
+                    budget_shed_ids=(),
+                    included_in_outbound=False,
+                    dispatch_attempted=False,
+                    response_received=False,
+                    response_complete=False,
+                    last_finish_reason=None,
+                    dispatch_attempts=0,
+                )
+                return self._record_new_receipt(turn_receipt, active=bool(self._cached_context))
+            return self._active_turn_receipt or self._last_receipt
 
         request = GraceQueryRequest(
             task=task,
@@ -1395,6 +1538,14 @@ class GraceSession:
         )
 
         cache_rebuilt = False
+        claims_proposed_ids: tuple[str, ...] = ()
+        if claims_json is not None:
+            try:
+                parsed_claims = json.loads(claims_json)
+                if isinstance(parsed_claims, Mapping):
+                    claims_proposed_ids = tuple(str(k) for k in parsed_claims.keys())
+            except ValueError:
+                pass
         try:
             if not has_store and has_canonical:
                 self.transport.rebuild_cache(repo_root)
@@ -1428,12 +1579,11 @@ class GraceSession:
                 wrapper_chars=0,
                 total_chars=0,
                 delivery_position=delivery_position,
+                turn_id=self._turn_counter,
                 error=str(exc),
                 cache_rebuilt=cache_rebuilt,
             )
-            self._last_receipt = receipt
-            self._receipts.append(receipt)
-            return receipt
+            return self._record_new_receipt(receipt, active=False)
 
         combined_records = result.selected + result.applicable_advice
         admitted_records, blocks, budget_dropped = _select_records_within_budget(
@@ -1492,11 +1642,25 @@ class GraceSession:
             continuation_turns_added=0,
             error=None,
             cache_rebuilt=cache_rebuilt,
+            claims_proposed_ids=claims_proposed_ids,
+            rendered=bool(rendered),
+            retained_after_budget=bool(rendered),
+            included_in_outbound=False,
+            dispatch_attempted=False,
+            response_received=False,
+            response_complete=False,
+            last_finish_reason=None,
+            dispatch_attempts=0,
+            turn_id=self._turn_counter,
         )
 
         self._active_context = rendered
         self._active_records = admitted_records
         self._watched_source_paths = watched_sources
+        self._cached_context = rendered
+        self._cached_records = admitted_records
+        self._cached_watched_source_paths = watched_sources
+        self._cached_base_receipt = receipt
         self._active_fingerprint = final_fingerprint
         self._last_query_kwargs = {
             "task": task,
@@ -1511,12 +1675,36 @@ class GraceSession:
             "delivery_position": delivery_position,
         }
         self._last_result = result
-        self._last_receipt = receipt
         self._cache_key = final_cache_key
         self._intervening_turns = 0
         self._intervening_tokens = 0
-        self._receipts.append(receipt)
-        return receipt
+        return self._record_new_receipt(receipt, active=True, append_history=True)
+
+    def _fetch_records_for_claims(
+        self,
+        store_path: str,
+        record_ids: tuple[str, ...],
+        repo_root: str,
+    ) -> dict[str, Mapping[str, Any]]:
+        """Fetch full canonical records for ``inspect_rule`` previews (fail-closed)."""
+        if not record_ids:
+            return {}
+        try:
+            raw = self.transport.get(store_path, record_ids, source_root=repo_root)
+        except (GraceError, NotImplementedError, AttributeError):
+            return {}
+        if not isinstance(raw, Mapping) or raw.get("status") != "ok":
+            return {}
+        records_by_id: dict[str, Mapping[str, Any]] = {}
+        single = raw.get("record")
+        if isinstance(single, Mapping) and isinstance(single.get("id"), str):
+            records_by_id[single["id"]] = single
+        many = raw.get("records")
+        if isinstance(many, list):
+            for rec in many:
+                if isinstance(rec, Mapping) and isinstance(rec.get("id"), str):
+                    records_by_id[rec["id"]] = rec
+        return records_by_id
 
     def _sources_missing_or_unreadable(self) -> tuple[str, ...]:
         if not self._last_repo_root or not self._watched_source_paths:
@@ -1557,6 +1745,16 @@ class GraceSession:
         prior_event_type = (query_kwargs or {}).get("event_type", "initial_turn")
         prior_delivery_pos = (query_kwargs or {}).get("delivery_position", "readonly_files")
         prior_ids = tuple(r.id for r in self._active_records)
+        prior_decision_preceded = (
+            self._active_turn_receipt.decision_preceded_delivery
+            if self._active_turn_receipt is not None
+            else False
+        )
+        prior_continuations = (
+            self._active_turn_receipt.continuation_turns_added
+            if self._active_turn_receipt is not None
+            else 0
+        )
 
         self.invalidate()
         if query_kwargs is None:
@@ -1576,11 +1774,10 @@ class GraceSession:
                 wrapper_chars=0,
                 total_chars=0,
                 delivery_position=prior_delivery_pos,
+                turn_id=self._turn_counter,
                 error="stale_evidence_invalidated",
             )
-            self._last_receipt = receipt
-            self._receipts.append(receipt)
-            return receipt
+            return self._record_new_receipt(receipt, active=False)
 
         self._revalidating = True
         try:
@@ -1591,6 +1788,13 @@ class GraceSession:
                 if not self.config.fail_open:
                     raise
                 refreshed = self._last_receipt
+            if refreshed is not None and (prior_decision_preceded or prior_continuations):
+                annotated = self.annotate_active_receipt(
+                    decision_preceded_delivery=prior_decision_preceded,
+                    continuation_turns_added=prior_continuations,
+                )
+                if annotated is not None:
+                    refreshed = annotated
             if refreshed is not None and missing_sources and self._active_records:
                 # If GRACE re-admitted records whose cited sources are still missing/unreadable on disk, abstain.
                 still_missing = self._sources_missing_or_unreadable()
@@ -1615,11 +1819,10 @@ class GraceSession:
                         wrapper_chars=0,
                         total_chars=0,
                         delivery_position=prior_delivery_pos,
+                        turn_id=self._turn_counter,
                         error=f"missing_source_evidence:{','.join(still_missing)}",
                     )
-                    self._last_receipt = abstain
-                    self._receipts.append(abstain)
-                    return abstain
+                    return self._record_new_receipt(abstain, active=False)
             return refreshed
         finally:
             self._revalidating = False
@@ -1656,12 +1859,12 @@ class GraceSession:
         self._active_records = tuple(kept_records)
         self._watched_source_paths = _extract_record_source_paths(self._active_records)
 
-        if self._last_receipt is not None:
-            updated_withheld = self._last_receipt.withheld_reasons + tuple(
+        if self._active_turn_receipt is not None:
+            updated_withheld = self._active_turn_receipt.withheld_reasons + tuple(
                 (rid, shed_reason) for rid in removed_ids
             )
             updated = replace(
-                self._last_receipt,
+                self._active_turn_receipt,
                 delivered=bool(rendered),
                 packet_sha256=packet_sha256,
                 admitted_ids=tuple(r.id for r in self._active_records),
@@ -1671,11 +1874,144 @@ class GraceSession:
                 governed_chars=governed_chars,
                 wrapper_chars=wrapper_chars,
                 total_chars=governed_chars + wrapper_chars,
+                budget_shed_ids=self._active_turn_receipt.budget_shed_ids + removed_ids,
+                retained_after_budget=bool(rendered),
             )
-            self._last_receipt = updated
-            self._receipts.append(updated)
-            return updated
+            return self._record_new_receipt(updated, active=True, append_history=True)
         return None
+
+    @staticmethod
+    def _messages_sha256(messages: list[dict[str, Any]]) -> str:
+        canonical = [
+            {"role": str(m.get("role", "")), "content": str(m.get("content", ""))}
+            for m in (messages or ())
+            if isinstance(m, Mapping)
+        ]
+        encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _detect_outbound_exposure(
+        self, messages: list[dict[str, Any]]
+    ) -> tuple[bool, bool]:
+        """Return ``(active_packet_present, historical_packet_present)`` in non-assistant messages."""
+        non_assistant = [
+            str(m.get("content", ""))
+            for m in (messages or ())
+            if isinstance(m, Mapping) and str(m.get("role", "")) != "assistant"
+        ]
+        active_present = bool(
+            self._active_context and any(self._active_context in txt for txt in non_assistant)
+        )
+        historical_present = bool(
+            not active_present and any("<grace_memory>" in txt for txt in non_assistant)
+        )
+        return active_present, historical_present
+
+    def record_outbound_messages(self, messages: list[dict[str, Any]]) -> GraceDeliveryReceipt | None:
+        """Verify active GRACE packet presence in final outbound messages without mutating prior turns."""
+        if not self.config.enabled or self._active_turn_receipt is None:
+            return self._active_turn_receipt
+        active_present, _ = self._detect_outbound_exposure(messages)
+        return self._update_active_receipt(
+            included_in_outbound=active_present,
+            retained_after_budget=active_present,
+        )
+
+    def record_invocation_attempt(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        invocation_id: int,
+        attempt_index: int,
+        is_retry: bool = False,
+        is_continuation: bool = False,
+    ) -> GraceInvocationRecord | None:
+        """Record one immutable per-attempt snapshot; never mutates finalized prior-turn receipts."""
+        if not self.config.enabled:
+            return None
+        active_present, historical_present = self._detect_outbound_exposure(messages)
+        admitted = (
+            self._active_turn_receipt.admitted_ids
+            if self._active_turn_receipt is not None and active_present
+            else ()
+        )
+        entry = GraceInvocationRecord(
+            turn_id=self._turn_counter,
+            invocation_id=invocation_id,
+            attempt_index=attempt_index,
+            is_retry=is_retry,
+            is_continuation=is_continuation,
+            message_count=len(messages or ()),
+            messages_sha256=self._messages_sha256(messages),
+            admitted_ids=admitted,
+            included_in_outbound=active_present,
+            historical_context_present=historical_present,
+        )
+        self._invocation_history.append(entry)
+        if self._active_turn_receipt is not None:
+            self._update_active_receipt(
+                included_in_outbound=active_present,
+                retained_after_budget=active_present,
+                dispatch_attempted=True,
+                dispatch_attempts=self._active_turn_receipt.dispatch_attempts + 1,
+            )
+        return entry
+
+    def record_invocation_outcome(
+        self,
+        *,
+        response_observed: bool,
+        response_complete: bool,
+        finish_reason: str | None = None,
+        local_outcome: str | None = None,
+        error_type: str | None = None,
+        http_status: int | None = None,
+    ) -> GraceInvocationRecord | None:
+        """Record response lifecycle outcome on the latest invocation and active turn receipt."""
+        if not self.config.enabled:
+            return None
+        updated_inv: GraceInvocationRecord | None = None
+        if self._invocation_history:
+            updated_inv = replace(
+                self._invocation_history[-1],
+                response_observed=response_observed,
+                response_complete=response_complete,
+                finish_reason=finish_reason,
+                local_outcome=local_outcome,
+                error_type=error_type,
+                http_status=http_status,
+            )
+            self._invocation_history[-1] = updated_inv
+        if self._active_turn_receipt is not None:
+            rec_received = self._active_turn_receipt.response_received or response_observed
+            rec_complete = self._active_turn_receipt.response_complete or response_complete
+            self._update_active_receipt(
+                response_received=rec_received,
+                response_complete=rec_complete,
+                last_finish_reason=finish_reason,
+            )
+        return updated_inv
+
+    def record_dispatch_attempt(self) -> GraceDeliveryReceipt | None:
+        """Record one outbound provider dispatch attempt on the active turn receipt only."""
+        if not self.config.enabled or self._active_turn_receipt is None:
+            return self._active_turn_receipt
+        return self._update_active_receipt(
+            dispatch_attempted=True,
+            dispatch_attempts=self._active_turn_receipt.dispatch_attempts + 1,
+        )
+
+    def record_response_received(self) -> GraceDeliveryReceipt | None:
+        """Record that the provider returned a response on the active turn receipt only."""
+        if not self.config.enabled or self._active_turn_receipt is None:
+            return self._active_turn_receipt
+        return self._update_active_receipt(
+            response_received=True,
+            response_complete=True,
+            last_finish_reason=self._active_turn_receipt.last_finish_reason or "stop",
+        )
 
     def context_messages(self) -> list[dict[str, str]]:
         """Return pinned GRACE memory messages after delivery-time freshness revalidation."""
@@ -1693,17 +2029,21 @@ class GraceSession:
         """Track turns and tokens elapsed since the last GRACE delivery."""
         self._intervening_turns += 1
         self._intervening_tokens += max(0, int(tokens))
-        if self._last_receipt is not None:
-            self._last_receipt = replace(
-                self._last_receipt,
-                intervening_turns=self._intervening_turns,
-                intervening_tokens=self._intervening_tokens,
-            )
+        self._update_active_receipt(
+            intervening_turns=self._intervening_turns,
+            intervening_tokens=self._intervening_tokens,
+        )
 
     def clear_turn_context(self) -> None:
-        """Clear turn-scoped active context at a new user turn boundary."""
+        """Clear active context and detach active turn receipt without advancing turn_id."""
         self._active_context = ""
         self._active_records = ()
+        self._cached_context = ""
+        self._cached_records = ()
+        self._cached_watched_source_paths = ()
+        self._cached_base_receipt = None
+        self._active_turn_receipt = None
+        self._active_turn_receipt_index = None
         self._cache_key = None
         self._watched_source_paths = ()
         self._active_fingerprint = ""
@@ -1712,8 +2052,11 @@ class GraceSession:
         self._intervening_tokens = 0
 
     def invalidate(self) -> None:
-        """Clear cached GRACE context and worktree key."""
+        """Clear cached GRACE context and worktree key without advancing turn_id."""
         self.clear_turn_context()
+
+
+_EXCEPTION_NAME_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Warning))\b")
 
 
 def _extract_paths_from_text(text: str, limit: int = 8) -> tuple[str, ...]:
@@ -1725,6 +2068,31 @@ def _extract_paths_from_text(text: str, limit: int = 8) -> tuple[str, ...]:
             if len(seen) >= limit:
                 break
     return tuple(seen)
+
+
+def _extract_symbols_from_test_output(output: str, limit: int = 8) -> tuple[str, ...]:
+    """Extract concrete observed pytest node symbols and exception names from test output."""
+    seen: list[str] = []
+    for line in (output or "").splitlines():
+        if "::" in line and ("FAILED" in line or "ERROR" in line):
+            node_part = line.split(" - ", 1)[0]
+            for seg in node_part.split("::")[1:]:
+                sym = seg.split("[", 1)[0].strip()
+                if sym and sym.isidentifier() and sym not in seen:
+                    seen.append(sym)
+                    if len(seen) >= limit:
+                        return tuple(seen)
+    for exc_name in _EXCEPTION_NAME_RE.findall(output or ""):
+        if exc_name not in seen:
+            seen.append(exc_name)
+            if len(seen) >= limit:
+                break
+    return tuple(seen)
+
+
+def _extract_dirty_repo_paths(repo_root: str) -> tuple[str, ...]:
+    dirty = _run_git_readonly(repo_root, ["status", "--porcelain=v1", "--untracked-files=no"])
+    return _extract_porcelain_paths(dirty)
 
 
 class GraceActivationAdapter:
@@ -1820,15 +2188,10 @@ class GraceActivationAdapter:
         if receipt.delivered and self._continuations_used < self.max_continuations_per_turn:
             self._continuations_used += 1
             continuation_added = True
-            if self.session._last_receipt is not None:
-                updated_receipt = replace(
-                    self.session._last_receipt,
-                    decision_preceded_delivery=decision_already_made,
-                    continuation_turns_added=1,
-                )
-                self.session._last_receipt = updated_receipt
-                if self.session._receipts:
-                    self.session._receipts[-1] = updated_receipt
+            self.session.annotate_active_receipt(
+                decision_preceded_delivery=decision_already_made,
+                continuation_turns_added=1,
+            )
             # Single-owner rendering: GraceSession.context_messages() renders the
             # governed <grace_memory> packet once into readonly_files; the
             # continuation prompt does NOT duplicate the packet bytes.
@@ -1841,6 +2204,7 @@ class GraceActivationAdapter:
                 io.tool_output("GRACE: continuing after delivering event-scoped repository memory.")
             result = ResponseHookResult(continuation)
 
+        unmapped = ("shell_commands",) if shell_commands else ()
         self._events.append(
             GraceActivationEvent(
                 event_type="edit_proposal",
@@ -1856,6 +2220,9 @@ class GraceActivationAdapter:
                 decision_preceded_delivery=decision_already_made,
                 continuation_added=continuation_added,
                 deduplicated=False,
+                observed_paths=paths,
+                observed_changed_paths=paths,
+                unmapped_observation_fields=unmapped,
             )
         )
         return result
@@ -1881,6 +2248,8 @@ class GraceActivationAdapter:
         command = str(getattr(observation, "command", ""))
         output = str(getattr(observation, "output", ""))
         extracted_paths = _extract_paths_from_text(output)
+        extracted_symbols = _extract_symbols_from_test_output(output)
+        dirty_paths = _extract_dirty_repo_paths(repo_root)
         evidence_digest = self._digest(
             {
                 "event": "test_failure",
@@ -1906,6 +2275,10 @@ class GraceActivationAdapter:
                     decision_preceded_delivery=True,
                     continuation_added=False,
                     deduplicated=True,
+                    observed_paths=extracted_paths,
+                    observed_symbols=extracted_symbols,
+                    observed_changed_paths=dirty_paths,
+                    unmapped_observation_fields=("test_command", "test_exit_status"),
                 )
             )
             return None
@@ -1915,6 +2288,8 @@ class GraceActivationAdapter:
             task,
             repo_root=repo_root,
             paths=extracted_paths,
+            symbols=extracted_symbols,
+            changed_paths=dirty_paths,
             event_type="test_failure",
             delivery_position="readonly_files",
         )
@@ -1925,15 +2300,10 @@ class GraceActivationAdapter:
         if receipt.delivered and self._continuations_used < self.max_continuations_per_turn:
             self._continuations_used += 1
             continuation_added = True
-            if self.session._last_receipt is not None:
-                updated_receipt = replace(
-                    self.session._last_receipt,
-                    decision_preceded_delivery=True,
-                    continuation_turns_added=1,
-                )
-                self.session._last_receipt = updated_receipt
-                if self.session._receipts:
-                    self.session._receipts[-1] = updated_receipt
+            self.session.annotate_active_receipt(
+                decision_preceded_delivery=True,
+                continuation_turns_added=1,
+            )
             # Single-owner rendering: GraceSession.context_messages() renders the
             # governed <grace_memory> packet once into readonly_files.
             continuation = (
@@ -1960,6 +2330,10 @@ class GraceActivationAdapter:
                 decision_preceded_delivery=True,
                 continuation_added=continuation_added,
                 deduplicated=False,
+                observed_paths=extracted_paths,
+                observed_symbols=extracted_symbols,
+                observed_changed_paths=dirty_paths,
+                unmapped_observation_fields=("test_command", "test_exit_status"),
             )
         )
         return result

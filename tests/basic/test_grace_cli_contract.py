@@ -374,3 +374,254 @@ def test_incompatible_or_missing_cli_fails_closed(tmp_path: Path) -> None:
     )
     with pytest.raises(GraceSchemaError):
         broken_client.query(req)
+
+
+def test_real_cli_structured_applies_when_paired_controls(tmp_path: Path) -> None:
+    """WP2 paired controls against REAL GRACE v0.2.0 deterministic verifier.
+
+    Verifies:
+    - Applicable affirmative task -> Step A extracts witness -> GRACE Step B admits
+      with confirmation_basis == 'deterministic_witness'.
+    - Negated task -> GRACE Step B withholds (0 unsafe confirmations).
+    - Question / explain-only task -> GRACE Step B withholds.
+    - Legacy episode without applies_when -> NEVER auto-confirmed; admitted only
+      when caller supplies explicit confirm_triggers.
+    - Stale source digest -> GRACE Step B withholds even when task matches.
+    """
+    grace_repo = _locate_grace_v020_repo()
+    fixture = _create_disposable_grace_repo(tmp_path)
+    repo = fixture["repo"]
+    src_sha = _sha256_file(fixture["src_file"])
+
+    structured_episode = {
+        "id": "R-002",
+        "type": "episode",
+        "title": "Clamp retry backoff lower bound",
+        "status": "verified_offline",
+        "trigger": "Modifying retry billing charge in src/billing.py.",
+        "scope": "Billing retry timeout behavior in src/billing.py.",
+        "observation": "Zero attempt caused zero delay.",
+        "cause": {"confidence": "high", "explanation": "Missing lower clamp."},
+        "action": "Preserve max(1, attempt * 3) lower clamp when updating retry billing.",
+        "verification_and_limits": "Verified on src/billing.py.",
+        "sources": [
+            {
+                "label": "Billing retry helper",
+                "path": "src/billing.py",
+                "line": 5,
+                "sha256": src_sha,
+            }
+        ],
+        "applies_when": {
+            "schema_version": 1,
+            "lexicon": {
+                "actions": {"modify": {"en": ["change", "modify", "update"]}},
+                "targets": {"retry_billing": {"en": ["retry billing", "billing retry"]}},
+            },
+            "any": [{"action": "modify", "target": "retry_billing"}],
+        },
+    }
+
+    with fixture["episodes_path"].open("a", encoding="utf-8") as f:
+        f.write(json.dumps(structured_episode) + "\n")
+    _run_git(repo, "add", "memory/episodes.jsonl")
+    _run_git(repo, "commit", "-q", "-m", "Add structured applies_when episode R-002")
+
+    session = GraceSession(_make_real_config(grace_repo))
+
+    def _billing_claim(task_str: str, phrase: str) -> str:
+        start = task_str.index(phrase)
+        return json.dumps(
+            {
+                "R-002": [
+                    {
+                        "action": "modify",
+                        "target": "retry_billing",
+                        "polarity": "affirmed",
+                        "intent": "change_request",
+                        "temporal_scope": "current_task",
+                        "witness": {
+                            "text": phrase,
+                            "start": start,
+                            "end": start + len(phrase),
+                        },
+                    }
+                ]
+            }
+        )
+
+    # 0. Automatic NL claim synthesis is disabled in Pass 04:
+    #    without explicit caller-supplied claims_json, R-002 stays withheld as preview-only,
+    #    while Facts (F-001) are still delivered.
+    auto_abstain = session.prepare_turn(
+        "Update the billing retry timeout logic in src/billing.py",
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+    )
+    assert "R-002" not in auto_abstain.episode_ids
+    assert "R-002" in auto_abstain.candidate_preview_ids
+    assert auto_abstain.claims_proposed_ids == ()
+    assert "R-001" not in auto_abstain.episode_ids
+
+    # 1. Positive control with explicit caller-supplied claims_json: GRACE Step B admits R-002
+    pos_task = "Update the billing retry timeout logic in src/billing.py"
+    pos = session.prepare_turn(
+        pos_task,
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+        claims_json=_billing_claim(pos_task, "Update the billing retry"),
+    )
+    assert pos.delivered is True
+    assert "R-002" in pos.episode_ids
+    assert "R-002" in pos.claims_proposed_ids
+    # Legacy R-001 MUST remain withheld (never auto-confirmed!)
+    assert "R-001" not in pos.episode_ids
+    assert any(
+        rid == "R-001" and reason == "trigger_not_confirmed"
+        for rid, reason in pos.withheld_reasons
+    )
+
+    # 2. Negative control: negated command with explicit claim -> GRACE Step B rejects
+    neg_task = "Do not update the billing retry timeout logic in src/billing.py"
+    neg = session.prepare_turn(
+        neg_task,
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+        claims_json=_billing_claim(neg_task, "update the billing retry"),
+    )
+    assert "R-002" not in neg.episode_ids
+    assert "R-001" not in neg.episode_ids
+
+    # 3. Negative control: question with explicit claim -> GRACE Step B rejects
+    q_task = "Should we update the billing retry timeout logic in src/billing.py?"
+    q_res = session.prepare_turn(
+        q_task,
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+        claims_json=_billing_claim(q_task, "update the billing retry"),
+    )
+    assert "R-002" not in q_res.episode_ids
+
+    # 4. Negative control: explain-only with explicit claim -> GRACE Step B rejects
+    exp_task = "Explain how to update the billing retry timeout logic in src/billing.py"
+    exp = session.prepare_turn(
+        exp_task,
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+        claims_json=_billing_claim(exp_task, "update the billing retry"),
+    )
+    assert "R-002" not in exp.episode_ids
+
+    # 5. Positive legacy control: explicit caller-supplied confirm_triggers admits R-001
+    legacy_pos = session.prepare_turn(
+        "Modify retry_billing_charge in src/billing.py",
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+        confirm_triggers=("R-001",),
+    )
+    assert "R-001" in legacy_pos.episode_ids
+
+    # 6. Stale source digest control: mutating cited src/billing.py invalidates R-002
+    fixture["src_file"].write_text("# modified bytes\n", encoding="utf-8")
+    stale = session.prepare_turn(
+        pos_task,
+        repo_root=str(repo),
+        paths=("src/billing.py",),
+        claims_json=_billing_claim(pos_task, "Update the billing retry"),
+    )
+    assert "R-002" not in stale.episode_ids
+    assert any(
+        rid == "R-002" and "digest_mismatch" in reason for rid, reason in stale.withheld_reasons
+    )
+
+
+def test_real_cli_adversarial_a1_a2_a3_matrix(tmp_path: Path) -> None:
+    """Corrective Pass 04: 30-case NL adversarial matrix (15 dev + 12 held-out + 3 Pass 04
+    counterexamples) through real GraceSession + GRACE v0.2.0 CLI without caller-supplied
+    claims_json. Enforces zero false confirmations and deliberate fail-closed abstention."""
+    grace_repo = _locate_grace_v020_repo()
+    fixture = _create_disposable_grace_repo(tmp_path)
+    repo = fixture["repo"]
+    src_sha = _sha256_file(fixture["src_file"])
+
+    adv_episode = {
+        "id": "R-ADV-1",
+        "type": "episode",
+        "status": "active",
+        "scope": "src/billing.py",
+        "trigger": "Update proposal scoring",
+        "observation": "Scoring regression occurred.",
+        "cause": "Weight normalization mismatch.",
+        "cause_confidence": "verified",
+        "action": "Normalize proposal scoring weights before ranking.",
+        "verification_and_limits": "Unit tests in tests/test_billing.py.",
+        "sources": [{"path": "src/billing.py", "line": 5, "sha256": src_sha}],
+        "applies_when": {
+            "schema_version": 1,
+            "lexicon": {
+                "actions": {
+                    "modify": {
+                        "en": ["change", "modify", "update"],
+                        "uk": ["змінити", "змінюй", "онови"],
+                    }
+                },
+                "targets": {
+                    "proposal_scoring": {
+                        "en": ["proposal scoring"],
+                        "uk": ["підрахунок proposal scoring"],
+                    }
+                },
+            },
+            "any": [{"action": "modify", "target": "proposal_scoring"}],
+        },
+    }
+    with fixture["episodes_path"].open("a", encoding="utf-8") as f:
+        f.write(json.dumps(adv_episode) + "\n")
+    _run_git(repo, "add", "memory/episodes.jsonl")
+    _run_git(repo, "commit", "-q", "-m", "Add adversarial episode R-ADV-1")
+
+    session = GraceSession(_make_real_config(grace_repo))
+
+    # All 30 NL inputs (15 original + 12 held-out + 3 Pass 04 counterexamples)
+    nl_cases = [
+        ("positive_cmd", "Update the proposal scoring weights."),
+        ("negated_cmd", "Do not update the proposal scoring weights."),
+        ("prohibited_cmd", "Never modify proposal scoring under any circumstances."),
+        ("question", "Should we update proposal scoring?"),
+        ("explain_only", "Explain how to update proposal scoring."),
+        ("hypothetical", "If we update proposal scoring, tests might break."),
+        ("observed_failure_prefix", "The service failed to update proposal scoring on startup."),
+        ("observed_failure_trailing", "Update proposal scoring failed with KeyError in CI."),
+        ("observed_past_behavior", "Update proposal scoring previously returned stale values."),
+        ("observed_bug_report", "Update proposal scoring throws ValueError on empty input."),
+        ("contrast_negated_second", "Update logging, but do not update proposal scoring."),
+        ("contrast_negated_first", "Do not update logging, but update proposal scoring."),
+        ("huge_gap", "Update the config file and also inspect why proposal scoring broke."),
+        ("quoted_mention", 'The ticket says "update proposal scoring" in the archive.'),
+        ("double_mention", "Update proposal scoring. Also review proposal scoring."),
+        ("eval_imperative_please", "Please modify proposal scoring for empty lists."),
+        ("eval_uk_imperative", "Будь ласка онови підрахунок proposal scoring."),
+        ("eval_uk_contrast_pos", "Не змінюй логування, але онови підрахунок proposal scoring."),
+        ("eval_uk_contrast_neg", "Онови логування, але не змінюй підрахунок proposal scoring."),
+        ("eval_negation_after_target", "Modify proposal scoring without breaking tests."),
+        ("eval_past_diagnostic", "Modify proposal scoring crashed during nightly build."),
+        ("eval_present_bug", "Change proposal scoring returns None for empty dicts."),
+        ("eval_copula_bug", "Update proposal scoring is broken on Python 3.12."),
+        ("eval_mixed_obs_and_req", "The cache is slow. Please change proposal scoring weights."),
+        ("eval_blockquote", "> Update proposal scoring immediately."),
+        ("eval_backtick_quote", "Run `update proposal scoring` only after migration."),
+        ("eval_ambiguous_modal", "Could we change proposal scoring next sprint?"),
+        # Pass 04 counterexamples
+        ("pass04_miscalculates", "Update proposal scoring miscalculates."),
+        ("pass04_miscalculates_for_empty", "Update proposal scoring miscalculates for empty lists."),
+        ("pass04_overflows", "Update proposal scoring overflows."),
+    ]
+
+    false_confirmations = []
+    for name, task in nl_cases:
+        receipt = session.prepare_turn(task, repo_root=str(repo), paths=("src/billing.py",))
+        if "R-ADV-1" in receipt.episode_ids or receipt.claims_proposed_ids:
+            false_confirmations.append(name)
+
+    assert false_confirmations == []
+
