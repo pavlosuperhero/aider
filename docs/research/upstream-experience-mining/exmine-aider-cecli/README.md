@@ -10,6 +10,7 @@ Tracker: [DAEDAL #31](https://github.com/pavlosuperhero/aider/issues/31). This r
 
 ## Files
 
+- [Methodology and GRACE admission checklist](METHODS.md): extracting causal knowledge from Git, contract-first PR review, and the three-case admission queue.
 - [Fact candidates](facts.candidates.jsonl): observed claims, scope, pinned sources, and tracking.
 - [Episode candidates](episodes.candidates.jsonl): trigger, observation, causal mechanism, action, verification limits, and exclusions.
 - [SHA-256 checksums](SHA256SUMS): verify byte identity of both source-backed exports.
