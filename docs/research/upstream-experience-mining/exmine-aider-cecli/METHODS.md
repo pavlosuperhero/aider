@@ -1,21 +1,6 @@
-# ExMine and contract-first PR review
+# ExMine admission checklist
 
-## A. Recover engineering experience from Git
-
-1. **Freeze input.** Pin repository refs and observation cutoff. Inventory reachable history and record missing issue/PR data. Deduplicate shared commits by object ID, then track reverts, cherry-picks and equivalent patches separately. Keep the intake queue and disposition ledger; filenames and keywords only generate leads.
-2. **Reconstruct the behavior.** Compare the parent, introducing change, later consumer and fix. Record the valid inputs/outputs and side effects before the change, the exact caller that reused the behavior, the condition that broke the assumption, and the observable result. Distinguish introduction, first documented symptom and fix dates; do not infer runtime recurrence from intervening time or follow-up commits.
-3. **Try to disprove it.** Inspect caller and callee, ancestry, alternatives, and what the regression fixture actually asserts. Use the nearest negative control: for an empty-output bug, test successful silence as well as failed silence. Separate source support, focused execution, real runtime evidence and portability. Check whether the remedy restores the contract, merely hides the symptom, or adds another tail.
-4. **Write two linked records.** A Fact is one checkable claim with scope and immutable sources. An Episode is a reusable trigger, observation, mechanism, action, verification limit and exclusion. Mark unresolved causality explicitly. Keep a raw evidence journal separate from final classification and do not treat a path/name match as causal proof.
-5. **Review each 100–200 dispositioned leads.** Recheck counts, sample negative/unresolved cases against original diffs, verify source/record joins and duplicate anchors, and ask whether the batch still answers the original causal question. For a current DAEDAL issue, recheck current DAEDAL code and existing issues before opening a ticket. Link both ways and propose acceptance at the consumer boundary.
-
-## B. Review a PR for contracts and tech debt
-
-1. **Pin the exact base and head.** Start with prior findings and trace affected callers, adapters, outputs and evidence consumers. Write the invariant as behavior: e.g. “the passage and completed response must belong to the same invocation attempt.” Do not infer that a type, name or comment proves the behavior.
-2. **Challenge the composition.** Apply the same focused controls to base/head when relevant: positive case, near miss, empty-but-valid input, failure/interrupt, second call and retry. For context and receipts separate admitted, rendered, retained, included in a prepared payload, dispatched, and observed/completed. Do not join values from different turns, invocations or attempts to prove one success.
-3. **Check verification at the right boundary.** A fake can isolate a predicate but cannot prove real transport or final acceptance. Prefer direct production-entry tests where feasible. Compare environmental failures with a matched baseline. Record what was run, what was only traced, and what remains unknown.
-4. **Classify, then recommend the smallest adequate change.** Distinguish introduced regressions, inherited gaps and deferred features. Identify duplicated ownership, mismatched state lifetimes and names that hide changed contracts. Add a regression check at the affected consumer, not a new subsystem by default. Report SHA, contract, counterexample, effect and remaining limits; re-run only the checks invalidated by each follow-up.
-
-## C. Promote selectively to GRACE
+The reusable extraction and tracking method lives in the [Git experience-mining methodology in GRACE](https://github.com/pavlosuperhero/reasoning-bank-skill/blob/8c78b171a627606508500ae43b237f8c614ffaa1/docs/EXPERIENCE_MINING.md). This file covers only the DAEDAL candidate handoff and the boundary before admission.
 
 Archiving a historical finding is distinct from admitting it into a runtime store. The archive uses candidate records with pinned upstream URLs and may contain reference solutions. It is not the canonical bank, an eligibility decision or a held-out dataset. Changing a status or moving files does not establish applicability.
 
